@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use myco_core::config::Config;
+use myco_core::shot_actions::{self, BindingProfile, ProfileId, SwitchPlan};
 use myco_core::{autostart, hotkey, shell};
+use pickboard_ui_kit::{Role as UiRole, Theme as UiTheme};
 
 use crate::icons;
 use crate::theme;
@@ -85,6 +87,10 @@ pub enum Rec {
     ShotRedo,
     ShotBack,
     ShotClose,
+    /// 新方案可选绑定：快速保存 / 识别 / 当前屏
+    ShotQuickSave,
+    ShotOcr,
+    ShotScreen,
 }
 
 pub struct SettingsState {
@@ -109,6 +115,8 @@ pub struct SettingsState {
     probed: Vec<String>,
     /// 这次录制是什么时候开始的：长时间收不到按键要给个提示。
     rec_start: Option<Instant>,
+    /// 方案切换预览：变更列表 + 冲突，等待用户确认。
+    pub scheme_preview: Option<SwitchPlan>,
 }
 
 impl SettingsState {
@@ -126,6 +134,7 @@ impl SettingsState {
             conflicts: HashMap::new(),
             probed: Vec::new(),
             rec_start: None,
+            scheme_preview: None,
         }
     }
 }
@@ -500,6 +509,12 @@ fn reset_tab(state: &mut SettingsState, tab: Tab) {
             state.draft.key_shot_redo = d.key_shot_redo;
             state.draft.key_shot_back = d.key_shot_back;
             state.draft.key_shot_close = d.key_shot_close;
+            state.draft.shot_profile = d.shot_profile.clone();
+            state.draft.key_shot_quick_save = d.key_shot_quick_save.clone();
+            state.draft.key_shot_ocr = d.key_shot_ocr.clone();
+            state.draft.key_shot_screen = d.key_shot_screen.clone();
+            state.draft.shot_bindings_prev = d.shot_bindings_prev.clone();
+            state.scheme_preview = None;
             state.probed.clear();
         }
         Tab::Maintenance | Tab::About => {}
@@ -815,7 +830,130 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
 
 // ---------------------------------------------------------------- 热键
 
+/// 当前生效方案的中文名。
+pub(crate) fn scheme_label(cfg: &Config) -> &'static str {
+    ProfileId::parse(&cfg.shot_profile)
+        .unwrap_or(ProfileId::Legacy)
+        .label()
+}
+
+/// 预览切换：只计算变更列表与冲突，不改配置。
+pub(crate) fn scheme_preview(cfg: &Config, to: ProfileId) -> SwitchPlan {
+    let current = BindingProfile::from_config(cfg);
+    current.plan_switch(to, &shot_actions::global_hotkeys(cfg))
+}
+
+/// 应用切换（含冲突保护）。被冲突阻止时返回可读原因，配置保持原样。
+pub(crate) fn apply_scheme_switch(cfg: &mut Config, to: ProfileId) -> Result<SwitchPlan, String> {
+    let plan = scheme_preview(cfg, to);
+    if plan.blocked() {
+        return Err(plan.conflicts.join("；"));
+    }
+    if !shot_actions::switch_in_config(cfg, to) {
+        return Err("方案切换被冲突阻止，配置未改动".to_owned());
+    }
+    Ok(plan)
+}
+
+/// 恢复切换前的原方案（含自定义键）。
+pub(crate) fn restore_scheme(cfg: &mut Config) -> Result<ProfileId, String> {
+    shot_actions::restore_in_config(cfg).ok_or_else(|| "没有可恢复的原方案".to_owned())
+}
+
+fn danger_color(dark: bool) -> egui::Color32 {
+    let [r, g, b] = UiRole::Danger.rgb(if dark { UiTheme::Dark } else { UiTheme::Light });
+    egui::Color32::from_rgb(r, g, b)
+}
+
 fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
+    let p = theme::current(ui);
+    let danger = danger_color(p.dark);
+    section(ui, icons::CROP, "截图动作方案", |ui| {
+        ui.horizontal(|ui| {
+            ui.label(format!("当前方案：{}", scheme_label(&state.draft)));
+            let is_quick = ProfileId::parse(&state.draft.shot_profile) == Some(ProfileId::Quick);
+            if !is_quick
+                && icons::text_button(
+                    ui,
+                    icons::RELOAD,
+                    "预览切换到快捷截图",
+                    "先看变更列表与冲突，确认后才切换",
+                )
+                .clicked()
+            {
+                state.scheme_preview = Some(scheme_preview(&state.draft, ProfileId::Quick));
+            }
+            if !state.draft.shot_bindings_prev.is_empty()
+                && icons::text_button(
+                    ui,
+                    icons::UNDO,
+                    "恢复原方案",
+                    "恢复切换前的按键绑定（包括你自定义过的键）",
+                )
+                .clicked()
+            {
+                match restore_scheme(&mut state.draft) {
+                    Ok(id) => {
+                        state.scheme_preview = None;
+                        state.status = Some((format!("已恢复{}", id.label()), true));
+                    }
+                    Err(err) => state.status = Some((err, false)),
+                }
+            }
+        });
+        if let Some(plan) = state.scheme_preview.clone() {
+            egui::Frame::new()
+                .fill(p.sel)
+                .stroke(egui::Stroke::new(1.0, p.accent))
+                .corner_radius(7)
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{} → {}", plan.from.label(), plan.to.label()))
+                            .strong(),
+                    );
+                    for line in plan.describe_changes().lines() {
+                        ui.label(egui::RichText::new(line).small());
+                    }
+                    for conflict in &plan.conflicts {
+                        ui.label(
+                            egui::RichText::new(format!("冲突：{conflict}"))
+                                .small()
+                                .color(danger),
+                        );
+                    }
+                    ui.horizontal(|ui| {
+                        if !plan.blocked()
+                            && icons::text_button(
+                                ui,
+                                icons::CHECK2,
+                                "确认切换",
+                                "应用这份变更列表；原方案会保存供恢复",
+                            )
+                            .clicked()
+                        {
+                            match apply_scheme_switch(&mut state.draft, plan.to) {
+                                Ok(_) => {
+                                    state.scheme_preview = None;
+                                    state.status = Some(("已切换方案，正在生效".to_owned(), true));
+                                    state.dirty_at = Some(Instant::now());
+                                }
+                                Err(err) => state.status = Some((err, false)),
+                            }
+                        }
+                        if icons::text_button(ui, icons::X_LG, "取消", "不应用这次切换").clicked()
+                        {
+                            state.scheme_preview = None;
+                        }
+                    });
+                });
+        }
+        hint(
+            ui,
+            "切换前先列出变更与冲突；只改截图窗口内的动作键，不会新增或改动全局热键。确认后可从「恢复原方案」一键还原。",
+        );
+    });
+
     section(ui, icons::KEYBOARD, "全局热键", |ui| {
         egui::Grid::new("hotkey-grid")
             .num_columns(3)
@@ -855,17 +993,26 @@ fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             .show(ui, |ui| {
                 key_row(ui, state, Rec::ShotConfirm, "确认并复制", "Enter");
                 key_row(ui, state, Rec::ShotCopy, "只复制", "Ctrl+C");
-                key_row(ui, state, Rec::ShotSave, "保存到文件", "Ctrl+S");
-                key_row(ui, state, Rec::ShotPin, "贴到屏幕上", "Ctrl+P");
-                key_row(ui, state, Rec::ShotScroll, "滚动长截图", "Ctrl+Shift+S");
+                key_row(ui, state, Rec::ShotSave, "另存为（选择位置）", "Ctrl+S");
+                key_row(
+                    ui,
+                    state,
+                    Rec::ShotQuickSave,
+                    "快速保存（已验证目录）",
+                    "未绑定",
+                );
+                key_row(ui, state, Rec::ShotPin, "贴图到屏幕", "Ctrl+T");
+                key_row(ui, state, Rec::ShotScroll, "滚动长截图", "L");
+                key_row(ui, state, Rec::ShotOcr, "识别文字（OCR）", "Shift+C");
+                key_row(ui, state, Rec::ShotScreen, "当前屏 / 虚拟桌面", "Ctrl+A");
                 key_row(ui, state, Rec::ShotUndo, "撤销", "Ctrl+Z");
                 key_row(ui, state, Rec::ShotRedo, "重做", "Ctrl+Y");
-                key_row(ui, state, Rec::ShotBack, "重选区域", "Backspace");
+                key_row(ui, state, Rec::ShotBack, "退回重选 / 返回", "Backspace");
                 key_row(ui, state, Rec::ShotClose, "退出截图", "Esc");
             });
         hint(
             ui,
-            "截图窗口是独立进程，这些键在每次截图开始时从配置读，改完下一次截图就生效。",
+            "以上是当前方案实际生效的绑定；留空表示未绑定。截图窗口每次开始都从配置读取，改完下一次截图生效。",
         );
     });
 }
@@ -889,6 +1036,9 @@ fn field_mut<'a>(draft: &'a mut Config, rec: Rec) -> &'a mut String {
         Rec::ShotRedo => &mut draft.key_shot_redo,
         Rec::ShotBack => &mut draft.key_shot_back,
         Rec::ShotClose => &mut draft.key_shot_close,
+        Rec::ShotQuickSave => &mut draft.key_shot_quick_save,
+        Rec::ShotOcr => &mut draft.key_shot_ocr,
+        Rec::ShotScreen => &mut draft.key_shot_screen,
     }
 }
 
@@ -988,7 +1138,9 @@ fn key_row(ui: &mut egui::Ui, state: &mut SettingsState, rec: Rec, label: &str, 
     let p = theme::current(ui);
     let recording = state.recording == Some(rec);
     let spec = field_mut(&mut state.draft, rec).clone();
-    let bad = !hotkey::valid_loose(&spec);
+    // 截图动作可选绑定允许留空（未绑定）；其余键仍要求可解析。
+    let optional = matches!(rec, Rec::ShotQuickSave | Rec::ShotOcr | Rec::ShotScreen);
+    let bad = !(optional && spec.trim().is_empty()) && !hotkey::valid_loose(&spec);
 
     ui.label(label);
     {
@@ -1389,5 +1541,105 @@ mod live_tests {
         let mut c = Config::default();
         c.jpg_quality = 250;
         assert!(c.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod shot_bindings_tests {
+    use super::*;
+    use myco_core::config::Config;
+    use myco_core::shot_actions::ShotAction;
+
+    fn legacy_custom() -> Config {
+        let mut c = Config::legacy_default();
+        c.key_shot_pin = "Ctrl+Alt+P".to_owned();
+        c
+    }
+
+    #[test]
+    fn shot_bindings_preview_lists_changes_before_switching() {
+        let cfg = legacy_custom();
+        let plan = scheme_preview(&cfg, ProfileId::Quick);
+        assert_eq!(plan.from, ProfileId::Legacy);
+        assert_eq!(plan.to, ProfileId::Quick);
+        assert!(!plan.blocked());
+        assert!(plan
+            .changes
+            .iter()
+            .any(|c| c.action == ShotAction::QuickSave
+                && c.from.is_empty()
+                && c.to == "Ctrl+Shift+S"));
+        assert!(plan
+            .changes
+            .iter()
+            .any(|c| c.action == ShotAction::Pin && c.to == "Ctrl+T"));
+        assert!(plan.describe_changes().contains("贴图"));
+        assert_eq!(plan.conflicts.len(), 0);
+        // 预览不改配置
+        assert_eq!(cfg.shot_profile, "legacy");
+        assert_eq!(cfg.key_shot_pin, "Ctrl+Alt+P");
+    }
+
+    #[test]
+    fn shot_bindings_apply_and_restore_original_custom_keys() {
+        let mut cfg = legacy_custom();
+        let plan = apply_scheme_switch(&mut cfg, ProfileId::Quick).unwrap();
+        assert_eq!(plan.to, ProfileId::Quick);
+        assert_eq!(cfg.shot_profile, "quick");
+        assert_eq!(cfg.key_shot_pin, "Ctrl+T");
+        assert_eq!(cfg.key_shot_quick_save, "Ctrl+Shift+S");
+        assert_eq!(cfg.key_shot_scroll, "L");
+        assert_eq!(cfg.key_shot_ocr, "Shift+C");
+        assert_eq!(cfg.key_shot_screen, "Ctrl+A");
+        assert!(cfg.validate().is_ok());
+        // 恢复原方案：自定义键 Ctrl+Alt+P 原样回来
+        let id = restore_scheme(&mut cfg).unwrap();
+        assert_eq!(id, ProfileId::Legacy);
+        assert_eq!(cfg.shot_profile, "legacy");
+        assert_eq!(cfg.key_shot_pin, "Ctrl+Alt+P");
+        assert_eq!(cfg.key_shot_quick_save, "");
+        assert!(cfg.shot_bindings_prev.is_empty());
+        assert!(restore_scheme(&mut cfg).is_err());
+    }
+
+    #[test]
+    fn shot_bindings_conflict_blocks_switch_and_keeps_config() {
+        let mut cfg = legacy_custom();
+        // 把全局截图热键改成和快捷方案的贴图 Ctrl+T 相同
+        cfg.capture_hotkey = "Ctrl+T".to_owned();
+        assert!(cfg.validate().is_ok(), "旧配置本身合法");
+        let before = cfg.clone();
+        let plan = scheme_preview(&cfg, ProfileId::Quick);
+        assert!(plan.blocked());
+        assert!(plan
+            .conflicts
+            .iter()
+            .any(|c| c.contains("贴图") && c.contains("Ctrl+T")));
+        let err = apply_scheme_switch(&mut cfg, ProfileId::Quick).unwrap_err();
+        assert!(err.contains("Ctrl+T"));
+        assert_eq!(cfg, before, "冲突时配置不得部分改动");
+    }
+
+    #[test]
+    fn shot_bindings_hints_follow_effective_profile() {
+        let legacy = legacy_custom();
+        let quick = {
+            let mut c = legacy.clone();
+            apply_scheme_switch(&mut c, ProfileId::Quick).unwrap();
+            c
+        };
+        let lh = BindingProfile::from_config(&legacy);
+        let qh = BindingProfile::from_config(&quick);
+        // 提示使用实际生效绑定
+        assert!(lh.hint(ShotAction::Pin).contains("Ctrl+Alt+P"));
+        assert!(qh.hint(ShotAction::Pin).contains("Ctrl+T"));
+        assert!(lh.hint(ShotAction::QuickSave).contains("未绑定"));
+        assert!(qh.hint(ShotAction::QuickSave).contains("Ctrl+Shift+S"));
+        assert!(qh.hint(ShotAction::Ocr).contains("Shift+C"));
+        assert!(lh.hint(ShotAction::ScrollCapture).contains("Ctrl+Shift+S"));
+        assert_eq!(scheme_label(&legacy), "原版习惯");
+        assert_eq!(scheme_label(&quick), "快捷截图");
+        // 面板内快捷键与新可选字段互不影响
+        assert!(quick.validate().is_ok());
     }
 }

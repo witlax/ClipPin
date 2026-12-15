@@ -10,6 +10,8 @@
 mod annotate;
 mod glass;
 mod handoff;
+mod interaction;
+mod selection;
 mod toolbar;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
@@ -21,7 +23,12 @@ use myco_capture::dib::Dib;
 use myco_capture::screen::{capture_screen, save_image, Frame};
 use myco_core::config::Config;
 use myco_core::paths;
+use myco_core::shot_actions::{BindingProfile, InputEvent, ShotAction};
 use myco_core::{clipboard, ipc};
+
+use interaction::{
+    FinishAction, FinishRules, LayerStep, Phase as UiPhase, ToolKindExt, UiSnapshot,
+};
 
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute;
@@ -118,18 +125,6 @@ enum Phase {
     Scrolling,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Finish {
-    /// 复制到剪贴板（回车 / Ctrl+C）。
-    Copy,
-    /// 存文件（Ctrl+S）。
-    Save,
-    /// 贴到桌面（Ctrl+P）。
-    Pin,
-    /// 识别文字（OCR）。
-    Ocr,
-}
-
 use toolbar::{Btn, Group};
 
 /// 滚动长截图的累积状态。
@@ -195,16 +190,42 @@ struct App {
     bar_offset: (i32, i32),
     /// 正在拖工具栏：记下鼠标按下时相对工具栏左上角的偏移。
     bar_drag: Option<(i32, i32)>,
-    /// 正在挪选区：记下按下时的选区 + 起点。
-    sel_grab: Option<(i32, i32, i32, i32, i32, i32)>,
+    /// 选区/标注对象的拖动状态（纯几何见 `selection`）。
+    drag: Option<selection::Drag>,
+    /// 「退回重选」时保留的标注快照，撤销可恢复，确认放弃才丢弃。
+    snapshot: Option<SavedWork>,
+    toolbar_visible: bool,
+    exit_guard: bool,
+    discard_armed: bool,
+    /// 0=未按当前屏键 1=已选当前屏 2=已选虚拟桌面（Ctrl+A 循环用）。
+    screen_stage: u8,
+    /// 双击序列守卫：一次双击只提交一次复制。
+    dbl: selection::DoubleClickTracker,
+    started: std::time::Instant,
     /// 光标下识别到的窗口矩形，选择阶段画高亮、单击选整窗。
     win_hover: Option<(i32, i32, i32, i32)>,
     hint: Option<String>,
 }
 
+/// 退回重选时保存的标注工作，恢复时原样放回。
+#[derive(Clone)]
+struct SavedWork {
+    shapes: Vec<Shape>,
+    redo: Vec<Shape>,
+    next_number: u32,
+    sel: Option<(i32, i32, i32, i32)>,
+}
+
+/// 输入法组合状态：候选阶段的 Enter 不得复制截图。
+static IME_COMPOSING: AtomicBool = AtomicBool::new(false);
+
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
 
 impl App {
+    fn ime_clear(&self) {
+        IME_COMPOSING.store(false, Ordering::Relaxed);
+    }
+
     /// 当前颜色：前 5 个来自调色板，第 6 个是取色器抓的自定义色。
     fn color(&self) -> [u8; 3] {
         PALETTE
@@ -268,8 +289,241 @@ impl App {
     }
 }
 
+/// 把右键/Esc 的分层动作应用到真实窗口状态；返回 true 表示应退出覆盖层。
+fn apply_layer_to_app(app: &mut App, before: &UiSnapshot, step: LayerStep, hwnd: HWND) -> bool {
+    match step {
+        LayerStep::ClosePopup => {
+            app.popup = None;
+            app.hint = Some("已收起弹层".to_owned());
+        }
+        LayerStep::CancelText => {
+            app.text_at = None;
+            app.text_buf.clear();
+            app.text_edit = None;
+            app.ime_clear();
+            app.dragging = false;
+            app.hint = Some("已取消文字输入".to_owned());
+        }
+        LayerStep::CancelDraft => {
+            app.draft = None;
+            app.dragging = false;
+            unsafe {
+                ReleaseCapture();
+            }
+            app.hint = Some("已取消当前草稿".to_owned());
+        }
+        LayerStep::CancelObject => {
+            app.selected = None;
+            app.hint = Some("已取消选中对象".to_owned());
+        }
+        LayerStep::ToMoveTool => {
+            app.tool = Tool::Move;
+            app.popup = None;
+            app.selected = None;
+            app.hint = Some("已回到移动工具".to_owned());
+        }
+        LayerStep::Reselect => {
+            app.snapshot = Some(SavedWork {
+                shapes: app.shapes.clone(),
+                redo: app.redo.clone(),
+                next_number: app.next_number,
+                sel: app.sel,
+            });
+            app.phase = Phase::Selecting;
+            app.sel = None;
+            app.tool = Tool::Move;
+            app.selected = None;
+            app.draft = None;
+            app.text_at = None;
+            app.text_buf.clear();
+            app.text_edit = None;
+            app.dragging = false;
+            app.popup = None;
+            app.drag = None;
+            app.toolbar_visible = false;
+            app.exit_guard = false;
+            app.discard_armed = false;
+            app.hint = Some("已退回重选，标注已保留（Ctrl+Z 可恢复）".to_owned());
+        }
+        LayerStep::DiscardGuard => {
+            app.discard_armed = true;
+            app.exit_guard = false;
+            app.hint = Some("标注已保留：再按一次右键/退出键放弃并退出".to_owned());
+        }
+        LayerStep::GuardExit => {
+            app.exit_guard = true;
+            app.hint = Some("还有未提交标注：再按 Esc 放弃并退出".to_owned());
+        }
+        LayerStep::ExitScroll => {
+            finish_scroll(app, hwnd);
+            app.hint = Some("已退出滚动模式".to_owned());
+        }
+        LayerStep::Exit => {
+            app.snapshot = None;
+            app.discard_armed = false;
+            app.exit_guard = false;
+            return true;
+        }
+        _ => {
+            sync_app_after_step(app, before, step);
+        }
+    }
+    false
+}
+
 fn zero<T>() -> T {
     unsafe { std::mem::zeroed() }
+}
+
+fn ui_phase(p: Phase) -> UiPhase {
+    match p {
+        Phase::Selecting => UiPhase::Selecting,
+        Phase::Annotating => UiPhase::Annotating,
+        Phase::Scrolling => UiPhase::Scrolling,
+    }
+}
+
+fn tool_kind(tool: Tool) -> ToolKindExt {
+    match tool {
+        Tool::Move => ToolKindExt::Move,
+        Tool::Rect | Tool::Ellipse | Tool::Arrow => ToolKindExt::Shape,
+        Tool::Pen | Tool::Highlight | Tool::Mosaic => ToolKindExt::Brush,
+        Tool::Text => ToolKindExt::Text,
+        Tool::Number => ToolKindExt::Number,
+        Tool::Picker => ToolKindExt::Picker,
+    }
+}
+
+fn snapshot_of(app: &App) -> UiSnapshot {
+    UiSnapshot {
+        phase: ui_phase(app.phase),
+        popup_open: app.popup.is_some(),
+        text_editing: app.text_at.is_some(),
+        ime_composing: IME_COMPOSING.load(Ordering::Relaxed),
+        dragging: app.dragging,
+        tool_move: app.tool == Tool::Move,
+        selected_object: app.selected.is_some(),
+        has_draft: app.draft.is_some(),
+        shapes_count: app.shapes.len(),
+        has_snapshot: app.snapshot.is_some(),
+        scroll_active: app.phase == Phase::Scrolling,
+        exit_guard: app.exit_guard,
+        discard_armed: app.discard_armed,
+        toolbar_visible: app.toolbar_visible,
+        screen_stage: app.screen_stage,
+        exit_requested: false,
+    }
+}
+
+/// 把 Win32 按键转成 `shot_actions` 认识的规范写法；不认识的键返回 None。
+fn key_spec(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<String> {
+    let name = match vk {
+        0x1B => "Esc".to_owned(),
+        0x0D => "Enter".to_owned(),
+        0x08 => "Backspace".to_owned(),
+        0x09 => "Tab".to_owned(),
+        0x20 => "Space".to_owned(),
+        0x2E => "Delete".to_owned(),
+        0x2D => "Insert".to_owned(),
+        0x24 => "Home".to_owned(),
+        0x23 => "End".to_owned(),
+        0x21 => "PageUp".to_owned(),
+        0x22 => "PageDown".to_owned(),
+        0x25 => "Left".to_owned(),
+        0x26 => "Up".to_owned(),
+        0x27 => "Right".to_owned(),
+        0x28 => "Down".to_owned(),
+        0xDB => "[".to_owned(),
+        0xDD => "]".to_owned(),
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk)?.to_ascii_uppercase().to_string(),
+        0x70..=0x7B => format!("F{}", vk - 0x70 + 1),
+        _ => return None,
+    };
+    let mut spec = String::new();
+    if ctrl {
+        spec.push_str("Ctrl+");
+    }
+    if alt {
+        spec.push_str("Alt+");
+    }
+    if shift {
+        spec.push_str("Shift+");
+    }
+    spec.push_str(&name);
+    Some(spec)
+}
+
+fn mods_from_keys() -> selection::Modifiers {
+    selection::Modifiers {
+        shift: shift_down(),
+        alt: alt_down(),
+        ctrl: ctrl_down(),
+    }
+}
+
+fn space_down() -> bool {
+    unsafe {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SPACE};
+        GetKeyState(VK_SPACE as i32) < 0
+    }
+}
+
+/// 当前屏的物理矩形（覆盖层本地坐标）。
+fn current_monitor_rect(app: &App, pt: (i32, i32)) -> (i32, i32, i32, i32) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let screen_pt = POINT {
+        x: pt.0 + app.origin.0,
+        y: pt.1 + app.origin.1,
+    };
+    let mon = unsafe { MonitorFromPoint(screen_pt, MONITOR_DEFAULTTONEAREST) };
+    if mon.is_null() {
+        return (0, 0, app.width, app.height);
+    }
+    let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(mon, &mut mi) } == 0 {
+        return (0, 0, app.width, app.height);
+    }
+    let r = mi.rcMonitor;
+    (
+        (r.left - app.origin.0).clamp(0, app.width),
+        (r.top - app.origin.1).clamp(0, app.height),
+        (r.right - app.origin.0).clamp(0, app.width),
+        (r.bottom - app.origin.1).clamp(0, app.height),
+    )
+}
+
+/// 把 `interaction::apply_step` 的结果同步回 App 的真实字段。
+/// 快照的保存/恢复由调用方处理，这里只改界面状态。
+fn sync_app_after_step(app: &mut App, before: &UiSnapshot, step: LayerStep) {
+    let mut ui = snapshot_of(app);
+    ui.phase = before.phase;
+    ui.popup_open = before.popup_open;
+    ui.text_editing = before.text_editing;
+    ui.dragging = before.dragging;
+    ui.has_draft = before.has_draft;
+    ui.tool_move = before.tool_move;
+    ui.selected_object = before.selected_object;
+    ui.toolbar_visible = before.toolbar_visible;
+    ui.exit_guard = before.exit_guard;
+    ui.discard_armed = before.discard_armed;
+    let visual = interaction::apply_step(&mut ui, step);
+    app.phase = match ui.phase {
+        UiPhase::Selecting => Phase::Selecting,
+        UiPhase::Annotating => Phase::Annotating,
+        UiPhase::Scrolling => Phase::Scrolling,
+    };
+    app.popup = if ui.popup_open { app.popup } else { None };
+    app.dragging = ui.dragging;
+    app.toolbar_visible = ui.toolbar_visible;
+    app.exit_guard = ui.exit_guard;
+    app.discard_armed = ui.discard_armed;
+    if ui.tool_move {
+        app.tool = Tool::Move;
+    }
+    app.hint = visual.hint;
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -336,7 +590,14 @@ fn main() -> Result<()> {
         popup: None,
         bar_offset: (0, 0),
         bar_drag: None,
-        sel_grab: None,
+        drag: None,
+        snapshot: None,
+        toolbar_visible: true,
+        exit_guard: false,
+        discard_armed: false,
+        screen_stage: 0,
+        dbl: selection::DoubleClickTracker::default(),
+        started: std::time::Instant::now(),
         win_hover: None,
 
         hint: None,
@@ -499,14 +760,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
         // 工具栏按「复制/保存/贴图」时，回投一条消息再收尾：
         // 不能在按钮处理里直接 DestroyWindow，那样 paint 还没结束。
         WM_FINISH => {
-            let finish = match iparam as u8 {
-                0 => Finish::Copy,
-                1 => Finish::Save,
-                3 => Finish::Ocr,
-                _ => Finish::Pin,
-            };
+            let finish = FinishAction::parse_tag(iparam as u8).unwrap_or(FinishAction::Copy);
             finish_capture(hwnd, finish);
             0
+        }
+        WM_IME_STARTCOMPOSITION => {
+            IME_COMPOSING.store(true, Ordering::Relaxed);
+            DefWindowProcW(hwnd, msg, iparam, lparam)
+        }
+        WM_IME_ENDCOMPOSITION => {
+            IME_COMPOSING.store(false, Ordering::Relaxed);
+            DefWindowProcW(hwnd, msg, iparam, lparam)
         }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = zero();
@@ -572,13 +836,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     } else {
                         app.win_hover = None;
                     }
-                    // 挪选区：按住选区内部拖，整体跟着走（夹在画布内）
-                    if let Some((x0, y0, x1, y1, px, py)) = app.sel_grab {
-                        let (dx, dy) = (pt.0 - px, pt.1 - py);
-                        let (w, h) = (x1 - x0, y1 - y0);
-                        let nx = (x0 + dx).clamp(0, (app.width - w).max(0));
-                        let ny = (y0 + dy).clamp(0, (app.height - h).max(0));
-                        app.sel = Some((nx, ny, nx + w, ny + h));
+                    // 选区拖动/缩放：纯几何层统一处理 Shift 锁轴/正方形、Alt 中心、空格暂移与边界夹取
+                    if let Some(drag) = app.drag {
+                        let bounds = (0, 0, app.width, app.height);
+                        let rect = selection::update_drag(
+                            drag,
+                            pt,
+                            bounds,
+                            mods_from_keys(),
+                            space_down(),
+                        );
+                        app.sel = Some(rect);
                     }
                     if app.dragging {
                         match app.phase {
@@ -642,23 +910,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             Phase::Selecting => {
                                 app.anchor = Some(pt);
                                 app.sel = None;
-
+                                app.drag = Some(selection::begin_selecting_drag(pt));
                                 app.dragging = true;
                                 SetCapture(hwnd);
                             }
                             Phase::Annotating => match app.tool {
                                 Tool::Move => {
-                                    // 选区内按下 = 整体挪；选外面按下不动，免得误清标注
+                                    // 选区内按下 = 整体挪；贴近边/角 = 缩放；选外面不动
                                     if let Some(sel) = app.sel {
-                                        let inside = pt.0 >= sel.0
-                                            && pt.0 <= sel.2
-                                            && pt.1 >= sel.1
-                                            && pt.1 <= sel.3;
-                                        if inside {
-                                            commit_text(&mut app);
-                                            app.selected = None;
-                                            app.sel_grab =
-                                                Some((sel.0, sel.1, sel.2, sel.3, pt.0, pt.1));
+                                        if let Some(drag) = selection::begin_move_drag(sel, pt, 8) {
+                                            if matches!(drag.kind, selection::DragKind::Move { .. })
+                                            {
+                                                commit_text(&mut app);
+                                                app.selected = None;
+                                            }
+                                            app.drag = Some(drag);
                                             app.dragging = true;
                                             SetCapture(hwnd);
                                         }
@@ -729,7 +995,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     app.dragging = false;
                     // 拖完工具栏就松手：偏移已经记在 bar_offset 里
                     let was_bar_drag = app.bar_drag.take().is_some();
-                    app.sel_grab = None;
+                    let finished_drag = app.drag.take();
 
                     ReleaseCapture();
                     if was_bar_drag {
@@ -739,16 +1005,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     match app.phase {
                         Phase::Selecting => {
                             if let Some(anchor) = app.anchor.take() {
-                                let rect = normalize(anchor, pt);
+                                let bounds = (0, 0, app.width, app.height);
+                                let drag = finished_drag
+                                    .unwrap_or_else(|| selection::begin_selecting_drag(anchor));
+                                let rect = selection::update_drag(
+                                    drag,
+                                    pt,
+                                    bounds,
+                                    mods_from_keys(),
+                                    false,
+                                );
                                 if rect.2 - rect.0 >= 4 && rect.3 - rect.1 >= 4 {
                                     app.sel = Some(rect);
                                     app.phase = Phase::Annotating;
                                     app.tool = Tool::Move;
+                                    app.toolbar_visible = true;
+                                    app.screen_stage = 0;
                                 } else if let Some(window) = app.win_hover {
                                     // 没拖动 = 点了一下窗口，直接框住整个窗口
-                                    app.sel = Some(window);
+                                    app.sel =
+                                        selection::select_window(window, bounds).or(Some(window));
                                     app.phase = Phase::Annotating;
                                     app.tool = Tool::Move;
+                                    app.toolbar_visible = true;
                                 } else {
                                     app.sel = None;
                                 }
@@ -776,33 +1055,123 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             0
         }
         WM_LBUTTONDBLCLK => {
-            // 双击 = 整个虚拟桌面
+            let pt = mouse_point(lparam);
+            let mut finish: Option<FinishAction> = None;
             if let Some(app) = APP.get() {
                 if let Ok(mut app) = app.lock() {
                     if app.phase == Phase::Selecting {
+                        // 选择阶段双击 = 整个虚拟桌面
                         app.sel = Some((0, 0, app.width, app.height));
                         app.phase = Phase::Annotating;
                         app.tool = Tool::Move;
+                        app.toolbar_visible = true;
                         app.anchor = None;
+                    } else if app.phase == Phase::Annotating {
+                        let over_bar = toolbar::layout(&app).is_some_and(|bar| bar.contains(pt));
+                        let profile = BindingProfile::from_config(&app.config);
+                        let now = app.started.elapsed().as_millis() as u64;
+                        let out = if over_bar {
+                            interaction::double_click_on_control()
+                        } else {
+                            let hit_object = app.hit_shape(pt).is_some();
+                            interaction::double_click_step(
+                                &snapshot_of(&app),
+                                !hit_object,
+                                &profile,
+                                &mut app.dbl,
+                                now,
+                                pt,
+                            )
+                        };
+                        if out.1 == Some(ShotAction::Copy) {
+                            finish = Some(FinishAction::Copy);
+                        }
                     }
                 }
+            }
+            if let Some(finish) = finish {
+                finish_capture(hwnd, finish);
+                return 0;
             }
             InvalidateRect(hwnd, std::ptr::null(), 0);
             0
         }
         WM_RBUTTONUP => {
-            // 右键：正在打字就先取消输入；标注中退回选区；选区中退出
+            // 右键逐层：收弹层 → 取消输入/草稿/对象 → 回移动工具 → 退回重选(保留快照) → 确认放弃 → 退出
             let mut quit = false;
             if let Some(app) = APP.get() {
                 if let Ok(mut app) = app.lock() {
-                    if app.text_at.is_some() {
-                        app.text_at = None;
-                        app.text_buf.clear();
-                    } else if app.phase == Phase::Annotating && app.shapes.is_empty() {
-                        app.phase = Phase::Selecting;
-                        app.sel = None;
-                    } else {
-                        quit = true;
+                    let before = snapshot_of(&app);
+                    let step = interaction::right_click_step(&before);
+                    match step {
+                        LayerStep::ClosePopup => {
+                            app.popup = None;
+                            app.hint = Some("已收起弹层".to_owned());
+                        }
+                        LayerStep::CancelText => {
+                            app.text_at = None;
+                            app.text_buf.clear();
+                            app.text_edit = None;
+                            app.dragging = false;
+                            app.hint = Some("已取消文字输入".to_owned());
+                        }
+                        LayerStep::CancelDraft => {
+                            app.draft = None;
+                            app.dragging = false;
+                            ReleaseCapture();
+                            app.hint = Some("已取消当前草稿".to_owned());
+                        }
+                        LayerStep::CancelObject => {
+                            app.selected = None;
+                            app.hint = Some("已取消选中对象".to_owned());
+                        }
+                        LayerStep::ToMoveTool => {
+                            app.tool = Tool::Move;
+                            app.popup = None;
+                            app.selected = None;
+                            app.hint = Some("已回到移动工具".to_owned());
+                        }
+                        LayerStep::Reselect => {
+                            app.snapshot = Some(SavedWork {
+                                shapes: app.shapes.clone(),
+                                redo: app.redo.clone(),
+                                next_number: app.next_number,
+                                sel: app.sel,
+                            });
+                            app.phase = Phase::Selecting;
+                            app.sel = None;
+                            app.tool = Tool::Move;
+                            app.selected = None;
+                            app.draft = None;
+                            app.text_at = None;
+                            app.text_buf.clear();
+                            app.text_edit = None;
+                            app.dragging = false;
+                            app.popup = None;
+                            app.drag = None;
+                            app.toolbar_visible = false;
+                            app.exit_guard = false;
+                            app.discard_armed = false;
+                            app.hint = Some("已退回重选，标注已保留（Ctrl+Z 可恢复）".to_owned());
+                        }
+                        LayerStep::DiscardGuard => {
+                            app.discard_armed = true;
+                            app.exit_guard = false;
+                            app.hint = Some("标注已保留：再按一次右键放弃并退出".to_owned());
+                        }
+                        LayerStep::ExitScroll => {
+                            finish_scroll(&mut app, hwnd);
+                            app.hint = Some("已退出滚动模式".to_owned());
+                        }
+                        LayerStep::Exit => {
+                            app.snapshot = None;
+                            app.discard_armed = false;
+                            app.exit_guard = false;
+                            quit = true;
+                        }
+                        _ => {
+                            sync_app_after_step(&mut app, &before, step);
+                        }
                     }
                 }
             }
@@ -815,16 +1184,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
         }
         WM_KEYDOWN => {
             if let Some(app_holder) = APP.get() {
-                let mut finish = None;
+                let mut finish: Option<FinishAction> = None;
                 let mut quit = false;
                 if let Ok(mut app) = app_holder.lock() {
                     let ctrl = ctrl_down();
                     let shift = shift_down();
                     let alt = alt_down();
                     let key = iparam as u32;
-                    // 截图内的快捷键全部走配置，用户想换成别的组合随时能改
+                    let repeat = ((lparam >> 30) & 1) != 0;
                     let cfg = app.config.clone();
-                    let hit = |spec: &str| cfg.shot_hit(spec, ctrl, shift, alt, key);
                     if std::env::var("MYCO_KEY_DEBUG").is_ok() {
                         use std::io::Write;
                         let _ = std::fs::OpenOptions::new()
@@ -834,90 +1202,206 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             .and_then(|mut f| {
                                 writeln!(
                                     f,
-                                    "key=0x{key:02x} ctrl={ctrl} shift={shift} alt={alt} save={} close={} phase={:?} cfg={:?}",
-                                    cfg.key_shot_save,
-                                    cfg.key_shot_close,
-                                    app.phase,
-                                    myco_core::paths::config_path()
+                                    "key=0x{key:02x} ctrl={ctrl} shift={shift} alt={alt} profile={} phase={:?}",
+                                    cfg.shot_profile, app.phase
                                 )
                             });
                     }
-                    if hit(&cfg.key_shot_close) || key == KEY_ESCAPE {
-                        if app.text_at.is_some() {
+                    let ime = IME_COMPOSING.load(Ordering::Relaxed);
+                    if ime {
+                        // 中文输入法组合期间，按键与候选 Enter 全部归输入法，不复制/不退出
+                        if key == KEY_ESCAPE {
                             app.text_at = None;
                             app.text_buf.clear();
                             app.text_edit = None;
-                        } else if app.selected.is_some() {
-                            app.selected = None;
-                        } else if app.phase == Phase::Scrolling {
-                            finish_scroll(&mut app, hwnd);
-                        } else {
-                            quit = true;
-                        }
-                    } else if app.phase == Phase::Scrolling {
-                        // 滚动模式下只认结束键，其余留给下方窗口
-                        if hit(&cfg.key_shot_confirm) || hit(&cfg.key_shot_save) {
-                            finish_scroll(&mut app, hwnd);
-                        }
-                    } else if app.phase == Phase::Selecting {
-                        if hit(&cfg.key_shot_confirm) {
-                            app.sel = Some((0, 0, app.width, app.height));
-                            app.phase = Phase::Annotating;
+                            app.ime_clear();
+                            app.hint = Some("已取消文字输入".to_owned());
                         }
                     } else if app.text_at.is_some() {
-                        // 打字阶段只认 Esc/Backspace/回车，其余交给 WM_CHAR
-                        if key == KEY_RETURN {
+                        // 文字编辑：只认 Esc/回车，其余交给 WM_CHAR；Ctrl+C 等不穿透成截图动作
+                        if key == KEY_ESCAPE {
+                            app.text_at = None;
+                            app.text_buf.clear();
+                            app.text_edit = None;
+                            app.hint = Some("已取消文字输入".to_owned());
+                        } else if key == KEY_RETURN {
                             commit_text(&mut app);
                         }
-                    } else if hit(&cfg.key_shot_confirm) {
-                        finish = Some(Finish::Copy);
-                    } else if hit(&cfg.key_shot_copy) {
-                        finish = Some(Finish::Copy);
-                    } else if hit(&cfg.key_shot_scroll) {
-                        if !start_scroll(&mut app, hwnd) {
-                            app.hint = Some("长截图需要先框选一块区域".to_owned());
-                        }
-                    } else if hit(&cfg.key_shot_save) {
-                        finish = Some(Finish::Save);
-                    } else if hit(&cfg.key_shot_pin) {
-                        finish = Some(Finish::Pin);
-                    } else if hit(&cfg.key_shot_undo) {
-                        if let Some(shape) = app.shapes.pop() {
-                            app.renumber();
-                            app.redo.push(shape);
-                        }
-                    } else if hit(&cfg.key_shot_redo) {
-                        if let Some(shape) = app.redo.pop() {
-                            app.shapes.push(shape);
-                            app.renumber();
-                        }
-                    } else if hit(&cfg.key_shot_back) {
-                        app.sel = None;
-                        app.shapes.clear();
-                        app.redo.clear();
-                        app.scroll_result = None;
-                        app.selected = None;
-                        app.text_edit = None;
-                        app.next_number = 1;
-                        app.phase = Phase::Selecting;
-                    } else {
-                        match key {
-                            KEY_DELETE => {
+                    } else if let Some(spec) = key_spec(key, ctrl, shift, alt) {
+                        let profile = BindingProfile::from_config(&cfg);
+                        let before = snapshot_of(&app);
+                        let resolved = interaction::resolve_ui(
+                            &before,
+                            tool_kind(app.tool),
+                            &InputEvent::Key { spec, repeat },
+                            &profile,
+                        );
+                        match resolved.action {
+                            ShotAction::Ime => {}
+                            ShotAction::DismissPopup => {
+                                app.popup = None;
+                                app.hint = Some("已收起弹层".to_owned());
+                            }
+                            ShotAction::Close
+                            | ShotAction::ExitScroll
+                            | ShotAction::CancelDraft => {
+                                let step = if before.phase == UiPhase::Scrolling {
+                                    LayerStep::ExitScroll
+                                } else if resolved.action == ShotAction::CancelDraft {
+                                    LayerStep::CancelDraft
+                                } else {
+                                    interaction::escape_step(&before)
+                                };
+                                quit = apply_layer_to_app(&mut app, &before, step, hwnd);
+                            }
+                            ShotAction::Back => {
+                                if before.phase == UiPhase::Selecting
+                                    && before.has_snapshot
+                                    && !before.discard_armed
+                                {
+                                    app.discard_armed = true;
+                                    app.hint =
+                                        Some("标注已保留：再按一次返回键放弃并退出".to_owned());
+                                } else if before.phase == UiPhase::Selecting {
+                                    quit = true;
+                                } else {
+                                    let step = interaction::right_click_step(&before);
+                                    quit = apply_layer_to_app(&mut app, &before, step, hwnd);
+                                }
+                            }
+                            ShotAction::Confirm => {
+                                if before.phase == UiPhase::Scrolling {
+                                    finish_scroll(&mut app, hwnd);
+                                    app.hint = Some("已结束滚动并生成标注底图".to_owned());
+                                } else if before.phase == UiPhase::Selecting {
+                                    app.sel = Some((0, 0, app.width, app.height));
+                                    app.phase = Phase::Annotating;
+                                    app.tool = Tool::Move;
+                                    app.toolbar_visible = true;
+                                    app.screen_stage = 2;
+                                } else {
+                                    finish = Some(FinishAction::Copy);
+                                }
+                            }
+                            ShotAction::Copy => finish = Some(FinishAction::Copy),
+                            ShotAction::SaveAs => finish = Some(FinishAction::SaveAs),
+                            ShotAction::QuickSave => finish = Some(FinishAction::QuickSave),
+                            ShotAction::Pin => finish = Some(FinishAction::Pin),
+                            ShotAction::Ocr => finish = Some(FinishAction::Ocr),
+                            ShotAction::ScrollCapture => {
+                                if !start_scroll(&mut app, hwnd) {
+                                    app.hint = Some("长截图需要先框选一块区域".to_owned());
+                                }
+                            }
+                            ShotAction::Undo => {
+                                if app.phase == Phase::Selecting && app.snapshot.is_some() {
+                                    if let Some(saved) = app.snapshot.take() {
+                                        app.shapes = saved.shapes;
+                                        app.redo = saved.redo;
+                                        app.next_number = saved.next_number;
+                                        app.sel = saved.sel;
+                                        app.phase = Phase::Annotating;
+                                        app.tool = Tool::Move;
+                                        app.toolbar_visible = true;
+                                        app.exit_guard = false;
+                                        app.discard_armed = false;
+                                        app.hint = Some("已恢复标注".to_owned());
+                                    }
+                                } else if let Some(shape) = app.shapes.pop() {
+                                    app.renumber();
+                                    app.redo.push(shape);
+                                }
+                                app.selected = None;
+                            }
+                            ShotAction::Redo => {
+                                if let Some(shape) = app.redo.pop() {
+                                    app.shapes.push(shape);
+                                    app.renumber();
+                                }
+                                app.selected = None;
+                            }
+                            ShotAction::DeleteSelected => {
                                 app.delete_selected();
                             }
-                            // 1-9 选工具
-                            0x31..=0x39 if !ctrl => {
-                                app.tool =
-                                    Tool::ALL[((key - 0x31) as usize).min(Tool::ALL.len() - 1)];
-                                app.text_at = None;
+                            ShotAction::Deselect => {
+                                app.selected = None;
+                                app.hint = Some("已取消选中对象".to_owned());
                             }
-                            // Ctrl+1..6 选颜色（6 号是做取色器抓的自定义色）
-                            0x31..=0x36 if ctrl => {
-                                app.color_index = (key - 0x31) as usize;
+                            ShotAction::Fullscreen => {
+                                let rect = current_monitor_rect(&app, app.cursor);
+                                if rect.2 - rect.0 > 1 && rect.3 - rect.1 > 1 {
+                                    app.sel = Some(rect);
+                                    app.phase = Phase::Annotating;
+                                    app.tool = Tool::Move;
+                                    app.toolbar_visible = true;
+                                    app.screen_stage = 1;
+                                    app.hint = Some("已选中当前屏（再按选虚拟桌面）".to_owned());
+                                }
                             }
-                            KEY_BRACKET_LEFT => app.width_px = (app.width_px - 1).max(1),
-                            KEY_BRACKET_RIGHT => app.width_px = (app.width_px + 1).min(12),
-                            _ => {}
+                            ShotAction::VirtualDesktop => {
+                                app.sel = Some((0, 0, app.width, app.height));
+                                app.phase = Phase::Annotating;
+                                app.tool = Tool::Move;
+                                app.toolbar_visible = true;
+                                app.screen_stage = 2;
+                                app.hint = Some("已选中虚拟桌面".to_owned());
+                            }
+                            ShotAction::Nudge => {
+                                if let Some(sel) = app.sel {
+                                    let bounds = (0, 0, app.width, app.height);
+                                    app.sel = Some(selection::nudge_rect(
+                                        sel,
+                                        resolved.delta.0,
+                                        resolved.delta.1,
+                                        bounds,
+                                    ));
+                                }
+                            }
+                            ShotAction::Resize => {
+                                if let Some(sel) = app.sel {
+                                    let bounds = (0, 0, app.width, app.height);
+                                    app.sel = Some(selection::resize_edge(
+                                        sel,
+                                        resolved.edge,
+                                        resolved.delta,
+                                        bounds,
+                                    ));
+                                }
+                            }
+                            ShotAction::ToggleToolbar => {
+                                app.toolbar_visible = !app.toolbar_visible;
+                                app.popup = None;
+                                app.hint = Some(if app.toolbar_visible {
+                                    "工具栏已显示".to_owned()
+                                } else {
+                                    "工具栏已隐藏，按空格再显示".to_owned()
+                                });
+                            }
+                            ShotAction::TextInput => {}
+                            _ => {
+                                // 未绑定到动作表的按键保留原有局部快捷：
+                                // 1-9 选工具、Ctrl+1..6 选色、[ ] 调粗细。
+                                match key {
+                                    KEY_DELETE => {
+                                        app.delete_selected();
+                                    }
+                                    0x31..=0x39 if !ctrl && !alt => {
+                                        app.tool = Tool::ALL
+                                            [((key - 0x31) as usize).min(Tool::ALL.len() - 1)];
+                                        app.text_at = None;
+                                    }
+                                    0x31..=0x36 if ctrl => {
+                                        app.color_index = (key - 0x31) as usize;
+                                    }
+                                    KEY_BRACKET_LEFT => {
+                                        app.width_px = (app.width_px - 1).max(1);
+                                    }
+                                    KEY_BRACKET_RIGHT => {
+                                        app.width_px = (app.width_px + 1).min(12);
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
                     }
                 }
@@ -971,13 +1455,44 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             let delta = ((iparam >> 16) as i16) as i32;
             if let Some(app) = APP.get() {
                 if let Ok(mut app) = app.lock() {
-                    if app.phase != Phase::Scrolling {
-                        // 非滚动模式：滚轮调粗细，和 [ ] 等价
-                        let step = if delta > 0 { 1 } else { -1 };
-                        app.width_px = (app.width_px + step).clamp(1, 12);
+                    let profile = BindingProfile::from_config(&app.config);
+                    let before = snapshot_of(&app);
+                    let resolved = interaction::resolve_ui(
+                        &before,
+                        tool_kind(app.tool),
+                        &InputEvent::Wheel { delta },
+                        &profile,
+                    );
+                    match resolved.action {
+                        ShotAction::WheelWidth => {
+                            let step = if delta > 0 { 1 } else { -1 };
+                            app.width_px = (app.width_px + step).clamp(1, 12);
+                        }
+                        ShotAction::WheelZoom => {
+                            // 移动工具滚轮缩放选区（以中心为轴，至少 8px，夹在画布内）
+                            let step = if delta > 0 { 1 } else { -1 };
+                            if let Some((x0, y0, x1, y1)) = app.sel {
+                                let w = (x1 - x0).max(1);
+                                let h = (y1 - y0).max(1);
+                                let factor = if step > 0 { 1.06_f32 } else { 1.0 / 1.06_f32 };
+                                let max_w = app.width.max(1);
+                                let max_h = app.height.max(1);
+                                let nw =
+                                    ((w as f32 * factor).round() as i32).clamp(8.min(max_w), max_w);
+                                let nh =
+                                    ((h as f32 * factor).round() as i32).clamp(8.min(max_h), max_h);
+                                let cx = (x0 + x1) / 2;
+                                let cy = (y0 + y1) / 2;
+                                let nx0 = (cx - nw / 2).clamp(0, (max_w - nw).max(0));
+                                let ny0 = (cy - nh / 2).clamp(0, (max_h - nh).max(0));
+                                app.sel = Some((nx0, ny0, nx0 + nw, ny0 + nh));
+                            }
+                        }
+                        ShotAction::ScrollStep => {
+                            // 滚动模式下覆盖层是「可穿透」的，滚轮由钩子计数（见 ll_mouse）
+                        }
+                        _ => {}
                     }
-                    // 滚动模式下覆盖层是「可穿透」的，滚轮直接落到下面那个窗口，
-                    // 我们只在钩子里计数（见 ll_mouse / WM_SCROLL_TICK）。
                 }
             }
             InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -1313,16 +1828,15 @@ fn apply_btn(app: &mut App, btn: Btn) {
         }
         Btn::Copy | Btn::Save | Btn::Pin | Btn::Ocr => {
             let finish = match btn {
-                Btn::Copy => Finish::Copy,
-                Btn::Save => Finish::Save,
-                Btn::Ocr => Finish::Ocr,
-                _ => Finish::Pin,
+                Btn::Copy => FinishAction::Copy,
+                Btn::Save => FinishAction::SaveAs,
+                Btn::Ocr => FinishAction::Ocr,
+                _ => FinishAction::Pin,
             };
-            // 交给 finish_capture 在消息循环里处理（它会销毁窗口）
+            // 交给 finish_capture 在消息循环里处理（它会销毁窗口或保持编辑）
             let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as HWND;
             unsafe {
-                // 用自定义消息回投，避免在窗口过程里直接销毁自己
-                PostMessageW(hwnd, WM_FINISH, finish as usize, 0);
+                PostMessageW(hwnd, WM_FINISH, finish.tag() as usize, 0);
             }
         }
         Btn::Emoji => {
@@ -2098,7 +2612,16 @@ fn compose(app: &App) -> Result<Frame> {
     Ok(out.to_frame(app.origin.0 + x0, app.origin.1 + y0))
 }
 
-fn finish_capture(hwnd: HWND, finish: Finish) {
+fn set_overlay_hint(message: &str) {
+    if let Some(app) = APP.get() {
+        if let Ok(mut app) = app.lock() {
+            app.hint = Some(message.to_owned());
+        }
+    }
+    log(message);
+}
+
+fn finish_capture(hwnd: HWND, action: FinishAction) {
     let mut composed: Option<(Frame, Config)> = None;
     if let Some(app) = APP.get() {
         if let Ok(mut app) = app.lock() {
@@ -2111,127 +2634,187 @@ fn finish_capture(hwnd: HWND, finish: Finish) {
         }
     }
 
-    if let Some((frame, config)) = composed {
-        // OCR 不入库、不碰剪贴板，直接把图交给识别窗口
-        if finish == Finish::Ocr {
-            if let Err(err) = spawn_ocr(&frame) {
-                if let Some(app) = APP.get() {
-                    if let Ok(mut app) = app.lock() {
-                        app.hint = Some(format!("打开识别窗口失败: {err}"));
-                    }
+    let Some((frame, config)) = composed else {
+        return;
+    };
+    let save_dir = config.save_dir();
+    let rules = FinishRules {
+        auto_save: config.capture_auto_save,
+        copy_to_clipboard: config.capture_to_clipboard,
+        copy_path_after_save: config.copy_path_after_save,
+        store_images: config.store_images,
+        quick_dir_ready: interaction::validate_quick_save_dir(&save_dir).is_ok(),
+        save_dialog_available: paths::sibling_exe("myco-save").exists(),
+    };
+    let plan = match interaction::plan_finish(action, rules) {
+        Ok(plan) => plan,
+        Err(err) => {
+            set_overlay_hint(&err);
+            unsafe {
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            return;
+        }
+    };
+
+    // OCR 不入库、不碰剪贴板，直接把图交给识别窗口
+    if plan.ocr {
+        if let Err(err) = spawn_ocr(&frame) {
+            set_overlay_hint(&format!("打开识别窗口失败: {err}"));
+            unsafe {
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            return;
+        }
+        unsafe { DestroyWindow(hwnd) };
+        return;
+    }
+
+    let mut errors = Vec::new();
+    let mut saved: Option<String> = None;
+    match plan.save {
+        interaction::SaveMode::None => {}
+        interaction::SaveMode::Dialog => match save_with_dialog(hwnd, &frame) {
+            Ok(Some(path)) => saved = Some(path),
+            Ok(None) => {
+                // 另存为取消：回到编辑，不关闭选区、不写库、不碰剪贴板
+                unsafe {
+                    ShowWindow(hwnd, SW_SHOW);
+                    SetForegroundWindow(hwnd);
                 }
+                set_overlay_hint("已取消保存，继续编辑");
                 return;
             }
-            unsafe { DestroyWindow(hwnd) };
-            return;
-        }
-        let mut errors = Vec::new();
-        let want_save = finish == Finish::Save || config.capture_auto_save || finish == Finish::Pin;
-        let mut saved: Option<String> = None;
-        let mut cancelled = false;
-        if want_save {
-            if finish == Finish::Save && !config.capture_auto_save {
-                // 点「保存」按钮 = 要自己挑位置和格式，走 PixPin 式对话框
-                match save_with_dialog(hwnd, &frame) {
-                    Ok(Some(path)) => saved = Some(path),
-                    Ok(None) => cancelled = true,
-                    Err(err) => errors.push(format!("保存失败: {err}")),
+            Err(err) => {
+                unsafe {
+                    ShowWindow(hwnd, SW_SHOW);
+                    SetForegroundWindow(hwnd);
                 }
-            } else {
+                set_overlay_hint(&format!("保存失败: {err}"));
+                return;
+            }
+        },
+        interaction::SaveMode::QuickDir => {
+            // 写入失败可重试一次；仍失败则按计划回到错误提示
+            let attempts = if plan.allow_save_retry { 2 } else { 1 };
+            let mut last_err: Option<anyhow::Error> = None;
+            for _ in 0..attempts {
                 match save_to_file(&config, &frame) {
-                    Ok(path) => saved = Some(path),
-                    Err(err) => errors.push(format!("保存失败: {err}")),
+                    Ok(path) => {
+                        saved = Some(path);
+                        last_err = None;
+                        break;
+                    }
+                    Err(err) => last_err = Some(err),
                 }
             }
-        }
-        if cancelled {
-            unsafe { DestroyWindow(hwnd) };
-            return;
-        }
-
-        // 剪贴板只装一样东西：保存后想粘路径就优先放路径
-        let mut copied_image = false;
-        let copy_path = config.copy_path_after_save && saved.is_some() && finish != Finish::Pin;
-        if copy_path {
-            if let Some(path) = &saved {
-                if let Err(err) = clipboard::write_text(path) {
-                    errors.push(format!("路径入剪贴板失败: {err}"));
-                }
-            }
-        } else if finish == Finish::Copy || (config.capture_to_clipboard && finish != Finish::Pin) {
-            // 先登记回声（按 BGRA 像素指纹），再写剪贴板：daemon 的剪贴板监听会精确吞掉这次
-            // 回声，图片只由下方 push_to_daemon 一条路径入库；写入失败则撤销登记。
-            let mut echo_hash: Option<String> = None;
-            if config.store_images && frame.width > 0 && frame.height > 0 {
-                let hash =
-                    myco_core::image_util::fingerprint_bgra(&frame.bgra, frame.width, frame.height);
-                if matches!(
-                    ipc::call(&ipc::Request::EchoRegister {
-                        hash: hash.clone(),
-                        text: String::new(),
-                    }),
-                    Ok(ipc::Response::Ok)
-                ) {
-                    echo_hash = Some(hash);
-                }
-            }
-            if let Err(err) = clipboard::write_image_bgra(&frame.bgra, frame.width, frame.height) {
-                if let Some(hash) = echo_hash {
-                    let _ = ipc::call(&ipc::Request::EchoRevoke {
-                        hash,
-                        text: String::new(),
-                    });
-                }
-                errors.push(format!("复制失败: {err}"));
-            } else {
-                copied_image = true;
-            }
-        }
-
-        if finish == Finish::Pin {
-            if let Some(path) = &saved {
-                spawn_pin(path);
-            }
-        }
-
-        let mut history_error: Option<String> = None;
-        if config.store_images {
-            if let Err(err) = push_to_daemon(&frame) {
-                history_error = Some(format!("{err:#}"));
-                errors.push(format!("入库失败: {err:#}"));
-            }
-        }
-
-        // 气泡提示：点一下直接打开刚存的文件
-        if config.notify_after_capture {
-            let (title, text) = if let Some(reason) = &history_error {
-                if copied_image {
-                    ("已复制，未入历史", reason.clone())
-                } else if let Some(path) = &saved {
-                    ("截图已保存，未入历史", format!("{path}\n{reason}"))
+            if let Some(err) = last_err {
+                if plan.requires_save_success {
+                    set_overlay_hint(&format!("保存失败（已重试 {attempts} 次）: {err}"));
+                    unsafe {
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    return;
                 } else {
-                    ("截图完成，未入历史", reason.clone())
+                    errors.push(format!("自动保存失败: {err}"));
                 }
-            } else if let Some(path) = &saved {
-                ("截图已保存", path.clone())
-            } else if copy_path {
-                ("路径已复制", "文件路径已在剪贴板".to_owned())
-            } else if copied_image {
-                ("截图已复制", format!("{} × {}", frame.width, frame.height))
-            } else {
-                ("截图完成", format!("{} × {}", frame.width, frame.height))
-            };
-            let _ = ipc::call(&ipc::Request::Notify {
-                title: title.to_owned(),
-                text,
-                open_path: saved.clone(),
-            });
+            }
         }
+    }
+    if plan.requires_save_success && saved.is_none() {
+        set_overlay_hint("保存未完成，保持在编辑状态");
+        unsafe {
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+        return;
+    }
 
-        if !errors.is_empty() {
-            // 出错也要让用户看见，先把提示写进日志再关窗。
-            log(&errors.join("；"));
+    // 剪贴板只装一样东西：显式复制图片优先；保存后复制路径按计划，不覆盖显式复制
+    let mut copied_image = false;
+    let mut copy_path = false;
+    if plan.copy_path {
+        if let Some(path) = &saved {
+            if let Err(err) = clipboard::write_text(path) {
+                errors.push(format!("路径入剪贴板失败: {err}"));
+            } else {
+                copy_path = true;
+            }
         }
+    } else if plan.copy_image {
+        // 先登记回声（按 BGRA 像素指纹），再写剪贴板：daemon 的剪贴板监听会精确吞掉这次
+        // 回声，图片只由下方 push_to_daemon 一条路径入库；写入失败则撤销登记。
+        let mut echo_hash: Option<String> = None;
+        if config.store_images && frame.width > 0 && frame.height > 0 {
+            let hash =
+                myco_core::image_util::fingerprint_bgra(&frame.bgra, frame.width, frame.height);
+            if matches!(
+                ipc::call(&ipc::Request::EchoRegister {
+                    hash: hash.clone(),
+                    text: String::new(),
+                }),
+                Ok(ipc::Response::Ok)
+            ) {
+                echo_hash = Some(hash);
+            }
+        }
+        if let Err(err) = clipboard::write_image_bgra(&frame.bgra, frame.width, frame.height) {
+            if let Some(hash) = echo_hash {
+                let _ = ipc::call(&ipc::Request::EchoRevoke {
+                    hash,
+                    text: String::new(),
+                });
+            }
+            errors.push(format!("复制失败: {err}"));
+        } else {
+            copied_image = true;
+        }
+    }
+
+    if plan.pin_after {
+        if let Some(path) = &saved {
+            if !spawn_pin(path) {
+                errors.push("贴图失败：找不到 myco-pin.exe".to_owned());
+            }
+        }
+    }
+
+    let mut history_error: Option<String> = None;
+    if plan.history {
+        if let Err(err) = push_to_daemon(&frame) {
+            history_error = Some(format!("{err:#}"));
+            errors.push(format!("入库失败: {err:#}"));
+        }
+    }
+
+    // 气泡提示：点一下直接打开刚存的文件
+    if config.notify_after_capture {
+        let (title, text) = if let Some(reason) = &history_error {
+            if copied_image {
+                ("已复制，未入历史", reason.clone())
+            } else if let Some(path) = &saved {
+                ("截图已保存，未入历史", format!("{path}\n{reason}"))
+            } else {
+                ("截图完成，未入历史", reason.clone())
+            }
+        } else if let Some(path) = &saved {
+            ("截图已保存", path.clone())
+        } else if copy_path {
+            ("路径已复制", "文件路径已在剪贴板".to_owned())
+        } else if copied_image {
+            ("截图已复制", format!("{} × {}", frame.width, frame.height))
+        } else {
+            ("截图完成", format!("{} × {}", frame.width, frame.height))
+        };
+        let _ = ipc::call(&ipc::Request::Notify {
+            title: title.to_owned(),
+            text,
+            open_path: saved.clone(),
+        });
+    }
+
+    if !errors.is_empty() {
+        // 出错也要让用户看见，先把提示写进日志再关窗。
+        log(&errors.join("；"));
     }
     unsafe { DestroyWindow(hwnd) };
 }
@@ -2298,8 +2881,8 @@ fn spawn_ocr(frame: &Frame) -> Result<()> {
 fn save_with_dialog(hwnd: HWND, frame: &Frame) -> Result<Option<String>> {
     let exe = paths::sibling_exe("myco-save");
     if !exe.exists() {
-        // 没有这个程序就退回老路，直接把图存进默认目录
-        return save_to_file(&Config::load(), frame).map(Some);
+        // 保存窗口缺失时绝不静默快速落盘，保持覆盖层让用户看到错误
+        return Err(anyhow::anyhow!("找不到 myco-save.exe，未保存"));
     }
 
     let stamp = myco_core::timefmt::now()

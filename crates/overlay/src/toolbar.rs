@@ -10,6 +10,7 @@ use crate::annotate::{Tool, PALETTE};
 use crate::glass;
 use crate::glass::ico;
 use crate::App;
+use myco_core::shot_actions::{BindingProfile, ShotAction};
 use pickboard_ui_kit::{action, ActionId, Metrics, Role, Theme};
 
 pub type Rect = (i32, i32, i32, i32);
@@ -914,7 +915,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     })
                 });
             if let Some(anchor) = anchor {
-                let tip = btn.tip();
+                let tip = tip_for(app, btn);
                 let text_size = m.px(Metrics::FONT_SECONDARY);
                 let w = (tip.chars().count() as i32 * m.px(13.0) + m.px(20.0)).max(m.px(48.0));
                 let h = m.px(26.0);
@@ -1007,8 +1008,35 @@ fn dpi_scale(app: &App) -> f32 {
     }
 }
 
+/// 悬停提示使用当前生效的绑定方案（与快捷键解析同一份数据）。
+fn tip_for(app: &App, btn: Btn) -> String {
+    let profile = BindingProfile::from_config(&app.config);
+    match btn {
+        Btn::Copy => profile.hint(ShotAction::Copy),
+        Btn::Save => profile.hint(ShotAction::SaveAs),
+        Btn::Pin => profile.hint(ShotAction::Pin),
+        Btn::Scroll => profile.hint(ShotAction::ScrollCapture),
+        Btn::Ocr => profile.hint(ShotAction::Ocr),
+        Btn::Undo => format!(
+            "{}  {}",
+            profile.hint(ShotAction::Undo),
+            action(ActionId::Undo).tip
+        ),
+        Btn::Redo => format!(
+            "{}  {}",
+            profile.hint(ShotAction::Redo),
+            action(ActionId::Redo).tip
+        ),
+        Btn::Close => profile.hint(ShotAction::Close),
+        other => other.tip(),
+    }
+}
+
 /// 布局：绘制与命中测试共用；几何计算在 `compute_layout` 中完成。
 pub fn layout(app: &App) -> Option<Bar> {
+    if !app.toolbar_visible {
+        return None;
+    }
     let sel = app.sel?;
     let work = usable_rect(app);
     compute_layout(

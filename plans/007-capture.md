@@ -59,3 +59,14 @@ overlay/src/main.rs:111–118 只有 Selecting、Annotating、Scrolling 三阶�
 ## 停止条件与维护
 
 存在自定义键覆盖、误保存、标注丢失、鼠标事件重复提交或退出后滚轮未恢复时停止。UI 元素级识别、自由选区、录屏、自动上传均不在本轮；不为追求对齐改写全局工作习惯。新增手势先补状态转移测试，再接 Win32 消息。 同一步合理修正后连续两次失败或需越界修改时标记 BLOCKED 并说明原因，禁止绕过验收。
+
+
+## 交付记录（2026-12-15）
+
+- 新增 `crates/core/src/shot_actions.rs`：`ShotAction`/`InputContext`/`BindingProfile`/纯 `resolve`，覆盖弹层→IME→文字编辑→滚动→拖拽→选中对象→选区→待选优先级；`legacy`/`quick` 方案、变更列表、冲突（含全局热键与保留的 Ctrl+数字）、备份/恢复；`Config` 新增 `shot_profile`、可选绑定 `key_shot_quick_save/key_shot_ocr/key_shot_screen` 与 `shot_bindings_prev`。旧 TOML 缺 `shot_profile` 时按 `legacy_default()` 补齐并叠加已有字段（自定义键保留）；`Config::default()` 新装即 `quick`。
+- 新增 `overlay/src/selection.rs`：虚拟桌面物理像素纯几何（负坐标/混合缩放/不缩放像素）、Shift 锁轴/正方形、Alt 中心缩放、空格暂移不跳变、边界不翻转至少 1px、双击序列单次提交。
+- 新增 `overlay/src/interaction.rs`：右键分层（收弹层→取消输入/草稿/对象→移动工具→重选保留快照→放弃确认→退出）、Esc 有未提交工作先保护、IME 候选 Enter 不复制、滚动退出不穿透、双击控件不复制、快照恢复同步光标/工具/提示/高亮；`FinishAction`（Copy/SaveAs/QuickSave/Pin/Ocr）与 `plan_finish` 统一保存/剪贴板/路径/历史规则。
+- 接线：overlay 键盘/滚轮/右键/双击改走共享动作表与交互层；另存为取消或失败重新显示覆盖层并保留选区/标注/不入库，保存窗口缺失返回错误不静默落盘，快速保存目录先校验，写入失败重试一次；工具栏提示显示当前方案实际绑定；设置页新增方案预览/确认切换/恢复原方案与 3 个可选键录制行。
+- 测试结果：`cargo test -p myco-core shot_profile_` 14 通过；`-p myco-overlay selection_` 15 通过；`-p myco-overlay interaction_` 模块筛选 23 通过（其中 interaction_ 前缀用例 12 个，其余为同模块 finish_action_ 用例）；`-p myco-overlay finish_action_` 11 通过（含三入口产生同一复制计划）；`-p myco-panel shot_bindings_` 4 通过；workspace release 196 项通过 0 失败；6 个 exe；fmt 15 块、clippy 61；完整证据见 `plan-v2/reports/007.json`。
+- 未执行的人工验收（真实桌面）：左侧副屏负坐标实机拖框、100%+150% 混屏窗口、微软中文输入法候选回车、真实连续双击消息、拖到屏边、另存为对话框取消后继续标注、旧配置从 0.2.0 实机升级与旧 Ctrl+Shift+S 长截图不保存、同一真实选区三入口像素级对比。上述逻辑由纯函数/状态机测试覆盖，像素导出复用 005 的 export_ 测试；发布前需按本清单逐项人工复核，未勾选前不应视为已完成实机验收。
+- 回退：`git revert` 本批 007 提交即可；配置新增字段向后兼容，回退后旧程序忽略未知字段。

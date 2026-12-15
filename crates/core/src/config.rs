@@ -90,6 +90,17 @@ pub struct Config {
     pub key_shot_redo: String,
     pub key_shot_back: String,
     pub key_shot_close: String,
+    /// 截图动作方案：`legacy`（0.2 原习惯）或 `quick`（快捷截图方案）。
+    /// 旧配置文件没有这个字段时按 legacy 迁移并保留已有自定义键。
+    pub shot_profile: String,
+    /// 快速保存（新方案 Ctrl+Shift+S）；空 = 未绑定（原版默认不绑定）。
+    pub key_shot_quick_save: String,
+    /// 识别文字（新方案 Shift+C）；空 = 未绑定。
+    pub key_shot_ocr: String,
+    /// 当前屏 / 虚拟桌面（新方案 Ctrl+A）；空 = 未绑定。
+    pub key_shot_screen: String,
+    /// 切换方案前的绑定备份（`action=key` 行），用于「恢复原方案」；空 = 无备份。
+    pub shot_bindings_prev: String,
 }
 
 impl Default for Config {
@@ -132,17 +143,37 @@ impl Default for Config {
             key_shot_confirm: "Enter".to_string(),
             key_shot_copy: "Ctrl+C".to_string(),
             key_shot_save: "Ctrl+S".to_string(),
-            key_shot_pin: "Ctrl+P".to_string(),
-            key_shot_scroll: "Ctrl+Shift+S".to_string(),
+            // 全新安装默认采用“快捷截图”方案（005 之后的 0.3.0 行为）。
+            key_shot_pin: "Ctrl+T".to_string(),
+            key_shot_scroll: "L".to_string(),
             key_shot_undo: "Ctrl+Z".to_string(),
             key_shot_redo: "Ctrl+Y".to_string(),
             key_shot_back: "Backspace".to_string(),
             key_shot_close: "Esc".to_string(),
+            shot_profile: "quick".to_string(),
+            key_shot_quick_save: "Ctrl+Shift+S".to_string(),
+            key_shot_ocr: "Shift+C".to_string(),
+            key_shot_screen: "Ctrl+A".to_string(),
+            shot_bindings_prev: String::new(),
         }
     }
 }
 
 impl Config {
+    /// 0.2 原习惯的绑定基线：旧配置缺字段时按这份基线补齐，
+    /// 再叠加文件里已存在的字段（因此用户改过的键不会被覆盖）。
+    pub fn legacy_default() -> Self {
+        let mut cfg = Config::default();
+        cfg.shot_profile = "legacy".to_string();
+        cfg.key_shot_pin = "Ctrl+P".to_string();
+        cfg.key_shot_scroll = "Ctrl+Shift+S".to_string();
+        cfg.key_shot_quick_save = String::new();
+        cfg.key_shot_ocr = String::new();
+        cfg.key_shot_screen = String::new();
+        cfg.shot_bindings_prev = String::new();
+        cfg
+    }
+
     /// 读取有效配置；读不到或不合法时退回默认值（只读消费者使用，不写盘）。
     pub fn load() -> Self {
         match load_strict() {
@@ -195,6 +226,12 @@ impl Config {
         if self.exclude_apps.len() > 2048 {
             bail!("exclude_apps 过长");
         }
+        if !matches!(self.shot_profile.as_str(), "legacy" | "quick") {
+            bail!("shot_profile 只能是 legacy / quick");
+        }
+        if self.shot_bindings_prev.len() > 2048 {
+            bail!("shot_bindings_prev 过长");
+        }
 
         // 三个全局热键：格式合法、至少一个修饰键、规范 (mods, vk) 两两不同。
         let globals = [
@@ -217,10 +254,17 @@ impl Config {
             parsed_globals.push((name, canonical));
         }
 
-        // 面板内 5 个与截图内 9 个快捷键：可解析、不接受被静默忽略的 Win 修饰键、同上下文不重复。
-        let validate_ctx = |title: &str, keys: &[(&str, &String)]| -> Result<()> {
+        // 面板内 5 个与截图内 12 个快捷键：可解析、不接受被静默忽略的 Win 修饰键、同上下文不重复。
+        // 截图绑定里空字符串表示「未绑定」（原版没有快速保存/识别/当前屏键），允许为空。
+        let validate_ctx = |title: &str,
+                            keys: &[(&str, &String)],
+                            allow_empty: bool|
+         -> Result<()> {
             let mut seen: Vec<(String, Combo)> = Vec::new();
             for (name, spec) in keys {
+                if allow_empty && spec.trim().is_empty() {
+                    continue;
+                }
                 let Some(combo) = parse_combo(spec) else {
                     bail!("{title}快捷键 {name} 格式不正确（不接受 Win 修饰键或无法解析的写法）");
                 };
@@ -240,6 +284,7 @@ impl Config {
                 ("key_delete", &self.key_delete),
                 ("key_close", &self.key_close),
             ],
+            false,
         )?;
         validate_ctx(
             "截图",
@@ -253,8 +298,28 @@ impl Config {
                 ("key_shot_redo", &self.key_shot_redo),
                 ("key_shot_back", &self.key_shot_back),
                 ("key_shot_close", &self.key_shot_close),
+                ("key_shot_quick_save", &self.key_shot_quick_save),
+                ("key_shot_ocr", &self.key_shot_ocr),
+                ("key_shot_screen", &self.key_shot_screen),
             ],
+            true,
         )?;
+        // 0.3.0 快捷方案中与截图局部动作同名的按键不得与全局热键重复，
+        // 避免切换方案时静默抢占 Ctrl+1 之类的全局键。
+        for (name, spec) in [
+            ("key_shot_quick_save", &self.key_shot_quick_save),
+            ("key_shot_ocr", &self.key_shot_ocr),
+            ("key_shot_screen", &self.key_shot_screen),
+        ] {
+            if spec.trim().is_empty() {
+                continue;
+            }
+            if let Some((mods, vk)) = crate::hotkey::parse(spec) {
+                if parsed_globals.iter().any(|(_, c)| *c == (mods, vk)) {
+                    bail!("{name} 与全局热键重复，不能静默抢占");
+                }
+            }
+        }
         Ok(())
     }
 
@@ -510,9 +575,28 @@ pub fn load_strict_at(path: &Path) -> ConfigLoad {
     }
 }
 
-/// 解析并校验一段 TOML 配置（沿用 `#[serde(default)]` 兼容旧字段）。
+/// 解析并校验一段 TOML 配置。
+///
+/// 旧版配置文件没有 `shot_profile` 字段：先以 `Config::legacy_default()` 为基线，
+/// 再叠加文件里已有的字段，因此原习惯绑定与用户自定义键都能保留；
+/// 全新安装（`Config::default()`）则使用快捷截图方案。
 pub fn from_toml(text: &str) -> Result<Config> {
-    let config: Config = toml::from_str(text).context("解析配置文件失败")?;
+    let parsed: toml::Value = toml::from_str(text).context("解析配置文件失败")?;
+    let parsed_table = parsed.as_table().cloned().unwrap_or_default();
+    let legacy = !parsed_table.contains_key("shot_profile");
+    let base = if legacy {
+        Config::legacy_default()
+    } else {
+        Config::default()
+    };
+    let base_text = config_to_toml(&base)?;
+    let mut merged: toml::Table = toml::from_str(&base_text).context("生成配置基线失败")?;
+    for (key, value) in parsed_table {
+        merged.insert(key, value);
+    }
+    let config: Config = toml::Value::Table(merged)
+        .try_into()
+        .context("解析配置文件失败")?;
     config.validate().context("配置值不合法")?;
     Ok(config)
 }

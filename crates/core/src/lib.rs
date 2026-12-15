@@ -15,5 +15,6 @@ pub mod pinyin;
 pub mod privacy;
 pub mod sensitive;
 pub mod shell;
+pub mod shot_actions;
 pub mod temp_image;
 pub mod timefmt;
