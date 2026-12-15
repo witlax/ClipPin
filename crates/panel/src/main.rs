@@ -1,0 +1,2875 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! 历史面板 + 设置页：独立进程，按需启动，关闭即退。
+
+mod icons;
+mod keys;
+mod settings;
+mod theme;
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use eframe::egui;
+use myco_core::db::Store;
+use myco_core::model::{ClipItem, ItemKind};
+use myco_core::{clipboard, config::Config, paths};
+
+use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows_sys::Win32::System::Threading::Sleep;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    keybd_event, KEYEVENTF_KEYUP, VK_CONTROL,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetForegroundWindow};
+
+/// 历史面板默认尺寸：比上一版（560×620）小一圈，够放下 10 行列表 + 一条预览。
+const PANEL_W: f32 = 480.0;
+const PANEL_H: f32 = 520.0;
+/// 用户手动调过尺寸就记住，但仍然夹在这个范围里，避免下次开成一条缝。
+const PANEL_MIN_W: f32 = 380.0;
+const PANEL_MIN_H: f32 = 320.0;
+const PANEL_MAX_W: f32 = 1200.0;
+const PANEL_MAX_H: f32 = 1100.0;
+/// 设置页走「左导航 + 右内容」，要的是横宽，不是纵高。
+const SETTINGS_W: f32 = 900.0;
+const SETTINGS_H: f32 = 690.0;
+/// 列表与预览之间的分隔条、预览区高度的上下限。
+const SPLIT_H: f32 = 7.0;
+const PREVIEW_MIN: f32 = 80.0;
+const PREVIEW_MAX: f32 = 420.0;
+/// 卡片视图里一张卡的高度（缩略图 78 高 + 上下留白）。
+const CARD_H: f32 = 58.0;
+
+/// 菜单宽度：168 太宽，扫一眼要走神。
+const MENU_W: f32 = 140.0;
+
+fn main() -> eframe::Result {
+    let focus = parse_focus();
+    let settings_mode = std::env::args().any(|a| a == "--settings");
+    // 搜索热键唤醒时直接展开并聚焦搜索框
+    let search_mode = std::env::args().any(|a| a == "--search");
+    let config = Config::load();
+    let store = Store::open(&paths::db_path()).ok();
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_min_inner_size([PANEL_MIN_W, PANEL_MIN_H])
+        .with_decorations(false)
+        .with_active(true);
+
+    // 任务栏/Alt+Tab 的窗口图标：不设就会显示 eframe 自带的默认图标（那个四点的黑方块）。
+    if let Some(img) = load_app_icon(64) {
+        let mut rgba = Vec::with_capacity(img.pixels().len() * 4);
+        for p in img.pixels() {
+            rgba.extend_from_slice(&p.to_array());
+        }
+        viewport = viewport.with_icon(std::sync::Arc::new(egui::IconData {
+            rgba,
+            width: img.width() as u32,
+            height: img.height() as u32,
+        }));
+    }
+    // 设置页是普通窗口：不要置顶，也别贴光标。
+    if settings_mode {
+        viewport = viewport
+            .with_inner_size([SETTINGS_W, SETTINGS_H])
+            .with_position(centered(SETTINGS_W, SETTINGS_H))
+            .with_resizable(true);
+    } else {
+        // 上次拖过的尺寸优先，没拖过就用默认；位置仍然贴光标。
+        let (w, h) = remembered_size(&config);
+        viewport = viewport
+            .with_inner_size([w, h])
+            .with_resizable(true)
+            .with_always_on_top()
+            .with_position(near_cursor(w, h));
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "PickBoard",
+        options,
+        Box::new(move |cc| {
+            install_fonts(&cc.egui_ctx);
+            theme::apply_look(&cc.egui_ctx, &config);
+            let mut app = PanelApp::new(store, focus, config);
+            if settings_mode {
+                app.open_settings();
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+/// 设置页居中（它不是贴在光标旁的快速面板）。
+fn centered(w: f32, h: f32) -> [f32; 2] {
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return [320.0, 120.0];
+        }
+        let work = info.rcWork;
+        [
+            (work.left as f32 + ((work.right - work.left) as f32 - w) / 2.0).max(0.0),
+            (work.top as f32 + ((work.bottom - work.top) as f32 - h) / 2.0).max(0.0),
+        ]
+    }
+}
+
+/// 配置里记的窗口尺寸；没记过或记的值不合规，就用默认。
+fn remembered_size(config: &Config) -> (f32, f32) {
+    let w = if config.panel_w.is_finite() && config.panel_w >= PANEL_MIN_W {
+        config.panel_w
+    } else {
+        PANEL_W
+    };
+    let h = if config.panel_h.is_finite() && config.panel_h >= PANEL_MIN_H {
+        config.panel_h
+    } else {
+        PANEL_H
+    };
+    (w.min(PANEL_MAX_W), h.min(PANEL_MAX_H))
+}
+
+/// 面板贴光标弹出，但不越出当前显示器的工作区。
+fn near_cursor(w: f32, h: f32) -> [f32; 2] {
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut pt) == 0 {
+            return [200.0, 200.0];
+        }
+    }
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    unsafe {
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return [pt.x as f32, pt.y as f32];
+        }
+    }
+    let work = info.rcWork;
+    let x = (pt.x as f32).min(work.right as f32 - w).max(work.left as f32);
+    // 优先落在光标下方；下面装不下就整个翻到上方（再不行才夹进工作区）
+    let below = pt.y as f32 + 12.0;
+    let above = pt.y as f32 - h - 12.0;
+    let y = if below + h <= work.bottom as f32 {
+        below
+    } else if above >= work.top as f32 {
+        above
+    } else {
+        (work.bottom as f32 - h).max(work.top as f32)
+    };
+    [x, y]
+}
+
+fn parse_focus() -> Option<isize> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--focus" {
+            return args.next().and_then(|v| v.parse().ok());
+        }
+    }
+    None
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    // 图标先装：嵌入式图标字体，和系统里有没有装什么字体无关。
+    fonts.font_data.insert(
+        icons::FAMILY.to_owned(),
+        Arc::new(egui::FontData::from_static(icons::BYTES)),
+    );
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(icons::FAMILY.into()), vec![icons::FAMILY.to_owned()]);
+
+    // 彩色 Emoji 字体：内置表情页和分组栏的两个小图标都靠它
+    if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\seguiemj.ttf") {
+        fonts
+            .font_data
+            .insert("emoji".to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.families.insert(
+            egui::FontFamily::Name("emoji".into()),
+            vec!["emoji".to_owned()],
+        );
+    }
+
+    let candidates = [
+        "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\msyhbd.ttc",
+        "C:\\Windows\\Fonts\\simhei.ttf",
+        "C:\\Windows\\Fonts\\simsun.ttc",
+    ];
+    let cjk = candidates.iter().find_map(|path| std::fs::read(path).ok());
+    if let Some(bytes) = cjk {
+        fonts
+            .font_data
+            .insert("cjk".to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .insert(0, "cjk".to_owned());
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    Text,
+    Files,
+    Pinned,
+    /// 内置 Emoji（点一下直接进表情页的内置组）
+    Emoji,
+    /// 收藏的表情包（截图里能当贴纸用）
+    Fav,
+}
+
+impl Filter {
+    fn label(self) -> &'static str {
+        match self {
+            Filter::All => "全部",
+            Filter::Text => "文本",
+            Filter::Files => "文件",
+            Filter::Pinned => "收藏",
+            Filter::Emoji => "内置表情",
+            Filter::Fav => "收藏表情",
+        }
+    }
+
+    fn icon(self) -> char {
+        match self {
+            Filter::All => icons::GRID,
+            Filter::Text => icons::FILE_TEXT,
+            Filter::Files => icons::IMAGE,
+            Filter::Pinned => icons::PIN,
+            Filter::Emoji => icons::STARS,
+            Filter::Fav => icons::COLLECTION,
+        }
+    }
+
+    fn accepts(self, item: &ClipItem) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Text => item.is_text(),
+            Filter::Files => matches!(item.kind, ItemKind::Files | ItemKind::Image),
+            Filter::Pinned => item.pinned,
+            // 这两个不是筛选，是入口
+            Filter::Emoji | Filter::Fav => false,
+        }
+    }
+}
+
+enum Action {
+    Pin(i64),
+    Delete(i64),
+    /// 多选批量删除。
+    DeleteMany(Vec<i64>),
+    Paste(usize),
+    Copy(usize),
+}
+
+/// 列表的两种看法：一行一条（信息密度）与卡片（图片直接看见）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    List,
+    Card,
+}
+
+impl ViewMode {
+    fn from_config(value: &str) -> Self {
+        if value.eq_ignore_ascii_case("card") {
+            ViewMode::Card
+        } else {
+            ViewMode::List
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            ViewMode::List => "list",
+            ViewMode::Card => "card",
+        }
+    }
+}
+
+/// 清除对话框里的时间范围（对齐 Edge「清除浏览数据」的那几个档）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClearRange {
+    Hour,
+    Day,
+    Week,
+    Month,
+    All,
+}
+
+impl ClearRange {
+    const ALL: [ClearRange; 5] = [
+        ClearRange::Hour,
+        ClearRange::Day,
+        ClearRange::Week,
+        ClearRange::Month,
+        ClearRange::All,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            ClearRange::Hour => "最近 1 小时",
+            ClearRange::Day => "最近 24 小时",
+            ClearRange::Week => "最近 7 天",
+            ClearRange::Month => "最近 4 周",
+            ClearRange::All => "全部",
+        }
+    }
+
+    fn secs(self) -> i64 {
+        match self {
+            ClearRange::Hour => 3_600,
+            ClearRange::Day => 86_400,
+            ClearRange::Week => 7 * 86_400,
+            ClearRange::Month => 28 * 86_400,
+            ClearRange::All => 0,
+        }
+    }
+
+    /// 截止时间点：`now - secs`；「全部」用 0 表示不限。
+    fn cutoff(self) -> i64 {
+        let secs = self.secs();
+        if secs == 0 {
+            0
+        } else {
+            myco_core::db::now_ts() - secs
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum View {
+    History,
+    Emoji,
+    Settings,
+}
+
+/// 把 exe 里嵌入的图标（资源 ID 1，见 build_icon.rs）取出来转成 egui 纹理。
+///
+/// 走 `LoadImageW` + `GetDIBits` 而不是解码 .ico：图标已经在 exe 资源里了，
+/// 省一个 ico 解码依赖，也不用管多尺寸挑选。
+fn load_app_icon(size: i32) -> Option<egui::ColorImage> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, GetIconInfo, LoadImageW, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR,
+    };
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let hicon = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+        if hicon.is_null() {
+            return None;
+        }
+        let mut info: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(hicon, &mut info) == 0 {
+            DestroyIcon(hicon);
+            return None;
+        }
+        let mut bm: BITMAP = std::mem::zeroed();
+        if GetObjectW(
+            info.hbmColor,
+            std::mem::size_of::<BITMAP>() as i32,
+            &mut bm as *mut _ as *mut _,
+        ) == 0
+        {
+            DeleteObject(info.hbmColor);
+            DeleteObject(info.hbmMask);
+            DestroyIcon(hicon);
+            return None;
+        }
+        let (w, h) = (bm.bmWidth, bm.bmHeight);
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        // 负高度 = 自上而下，省得再翻一遍行
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let got = GetDIBits(
+            dc,
+            info.hbmColor,
+            0,
+            h as u32,
+            buf.as_mut_ptr() as *mut _,
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
+        DeleteDC(dc);
+        DeleteObject(info.hbmColor);
+        DeleteObject(info.hbmMask);
+        DestroyIcon(hicon);
+        if got == 0 {
+            return None;
+        }
+        // GDI 给的是 BGRA，egui 要 RGBA
+        for px in buf.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        Some(egui::ColorImage::from_rgba_unmultiplied(
+            [w as usize, h as usize],
+            &buf,
+        ))
+    }
+}
+
+struct PanelApp {
+    store: Option<Store>,
+    config: Config,
+    view: View,
+    /// 表情包条目（每次进页面重新扫目录）。
+    emoji_items: Vec<myco_core::emoji::Item>,
+    /// 表情包纹理缓存，路径 → 纹理。
+    emoji_tex: HashMap<std::path::PathBuf, egui::TextureHandle>,
+    /// 表情页底部的一行状态。
+    emoji_msg: Option<String>,
+    /// 表情页的两个分组：0 = 内置 Emoji，1 = 收藏表情。
+    emoji_tab: u8,
+    settings: Option<settings::SettingsState>,
+    focus: Option<isize>,
+    query: String,
+    filter: Filter,
+    items: Vec<ClipItem>,
+    visible: Vec<usize>,
+    selected: usize,
+    first_frame: bool,
+    got_focus: bool,
+    opened: std::time::Instant,
+    focus_search: bool,
+    error: Option<String>,
+    toast: Option<(String, std::time::Instant)>,
+    textures: HashMap<i64, Option<egui::TextureHandle>>,
+    /// 当前已应用的主题 + 字号，用来判断设置页是否需要即时预览。
+    look: (String, f32),
+    /// 顶栏菜单弹出的位置；None = 关着。自己画不用 context_menu：
+    /// 菜单要跨帧保持，且点击必须稳定落到按钮上。
+    menu_at: Option<egui::Pos2>,
+    /// 菜单是本帧刚被点开的：这一帧的 press 不该算「点到外面」
+    menu_guard: bool,
+    /// 列表 / 卡片。
+    view_mode: ViewMode,
+    /// 多选集合（按 id 存，刷新后不会错位）。
+    picked: BTreeSet<i64>,
+    /// Shift 连选的起点（`visible` 里的位置）。
+    anchor: Option<usize>,
+    /// 预览区高度，可拖。
+    preview_h: f32,
+    /// 清除对话框。
+    clear_open: bool,
+    clear_range: ClearRange,
+    clear_keep_pinned: bool,
+    /// 点过一次「清除」后进入待确认状态（3 秒内再点才真删）。
+    clear_armed: Option<std::time::Instant>,
+    /// 上一次上报给 config 的窗口尺寸，用来判断要不要写盘。
+    last_size: (f32, f32),
+    size_dirty_at: Option<std::time::Instant>,
+    /// 卡片上「⋯」弹出的行菜单：位置 + 条目 id。
+    row_menu: Option<(egui::Pos2, i64)>,
+    /// 右下角拖拽改尺寸：按下时的尺寸 + 指针位置。
+    grip_from: Option<(f32, f32)>,
+    grip_press: Option<egui::Pos2>,
+    /// 搜索框默认收起，点筛选行右侧的放大镜才展开。
+    search_open: bool,
+    /// 软件图标（从 exe 资源里取 ID 1 的那张），顶栏和设置页都用它，不再用图标字体凑。
+    app_icon: Option<egui::TextureHandle>,
+}
+
+impl PanelApp {
+    fn new(store: Option<Store>, focus: Option<isize>, config: Config) -> Self {
+        let view_mode = ViewMode::from_config(&config.panel_view);
+        let last_size = remembered_size(&config);
+        // 搜索热键唤醒时（--search）直接展开搜索框并聚焦
+        let search_mode = std::env::args().any(|a| a == "--search");
+        // --emoji：直接开表情包页（给热键和调试用）
+        let emoji_mode = std::env::args().any(|a| a == "--emoji");
+        let mut app = Self {
+            store,
+            config,
+            view: if emoji_mode { View::Emoji } else { View::History },
+            emoji_items: Vec::new(),
+            emoji_tex: HashMap::new(),
+            emoji_msg: None,
+            emoji_tab: 1,
+            settings: None,
+            focus,
+            query: String::new(),
+            filter: Filter::All,
+            items: Vec::new(),
+            visible: Vec::new(),
+            selected: 0,
+            first_frame: true,
+            got_focus: false,
+            opened: std::time::Instant::now(),
+            focus_search: search_mode,
+            error: None,
+            toast: None,
+            textures: HashMap::new(),
+            look: (String::new(), 0.0),
+            menu_at: None,
+            menu_guard: false,
+            view_mode,
+            picked: BTreeSet::new(),
+            anchor: None,
+            preview_h: 120.0,
+            clear_open: false,
+            clear_range: ClearRange::Day,
+            clear_keep_pinned: true,
+            clear_armed: None,
+            last_size,
+            size_dirty_at: None,
+            row_menu: None,
+            grip_from: None,
+            grip_press: None,
+            search_open: search_mode,
+            app_icon: None,
+        };
+        app.refresh();
+        app
+    }
+
+    fn open_settings(&mut self) {
+        self.settings = Some(settings::SettingsState::new(&self.config));
+        self.view = View::Settings;
+    }
+
+    fn toggle_view(&mut self) {
+        match self.view {
+            View::History => self.open_settings(),
+            // 表情页里按 Tab 也回历史
+            View::Emoji => {
+                self.view = View::History;
+                self.refresh();
+            }
+            View::Settings => {
+                // 设置页是独立进程，返回历史就再拉一个面板出来
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+                self.view = View::History;
+                self.settings = None;
+                self.config = Config::load();
+                // 让主题/字号重新按落盘的配置应用一次
+                self.look = (String::new(), 0.0);
+                self.refresh();
+                self.focus_search = false;
+            }
+        }
+    }
+
+    /// 设置页：普通窗口行为（不贴光标、不自动隐藏）。
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.first_frame {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        // 主题/字号即时预览：草稿一变就重设，不写文件。
+        if let Some(state) = self.settings.as_ref() {
+            let key = (state.draft.theme.clone(), state.draft.panel_font_size);
+            if key != self.look {
+                theme::apply_look(&ctx, &state.draft);
+                self.look = key;
+            }
+        }
+
+        // 设置页也是无边框窗口，首帧补上圆角 + 那点透。
+        if self.first_frame {
+            theme::dress_window();
+        }
+
+        egui::Panel::top("settings-titlebar")
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(ui, |ui| {
+                let drag = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with("settings-drag"),
+                    egui::Sense::click_and_drag(),
+                );
+                if drag.drag_started() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                ui.horizontal(|ui| {
+                    if self.app_icon.is_none() {
+                        if let Some(img) = load_app_icon(32) {
+                            self.app_icon = Some(ui.ctx().load_texture(
+                                "pickboard-icon",
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                    match &self.app_icon {
+                        Some(tex) => {
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(egui::vec2(16.0, 16.0)),
+                            );
+                        }
+                        None => {
+                            ui.label(
+                                icons::glyph(icons::GEAR, icons::current_size(ui) + 2.0)
+                                    .color(ui.visuals().hyperlink_color),
+                            );
+                        }
+                    }
+                    ui.label(egui::RichText::new("设置").strong());
+                    ui.label(
+                        egui::RichText::new("PickBoard")
+                            .small()
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::icon_button(ui, icons::X_LG, "关闭设置（Esc）").clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if icons::text_button(ui, icons::ARROW_LEFT, "返回历史", "回到剪贴板历史")
+                            .clicked()
+                        {
+                            self.toggle_view();
+                        }
+                    });
+                });
+            });
+
+        // 把状态取出来用，避免闭包里同时借 self 和 self.settings。
+        let Some(mut state) = self.settings.take() else {
+            return;
+        };
+
+        // 底栏只在有话说时出现（改动是即时生效的，没有「保存」按钮了）。
+        if let Some((text, ok)) = state.status.clone() {
+            let color = if ok {
+                egui::Color32::from_rgb(16, 124, 65)
+            } else {
+                egui::Color32::from_rgb(196, 60, 60)
+            };
+            let icon = if ok { icons::CHECK_CIRCLE } else { icons::WARN };
+            egui::Panel::bottom("settings-actions")
+                .frame(
+                    egui::Frame::new()
+                        .fill(egui::Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin::symmetric(12, 6)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(icons::colored_job(icon, &text, 12.0, color));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new("改动即时生效，无需保存")
+                                    .small()
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        });
+                    });
+                });
+        }
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                settings::show(ui, &mut state);
+            });
+
+        self.settings = Some(state);
+    }
+
+    fn refresh(&mut self) {
+        let Some(store) = self.store.as_ref() else {
+            self.error = Some("打不开数据库，先启动 daemon".to_owned());
+            return;
+        };
+        match store.search(&self.query, 300) {
+            Ok(items) => {
+                self.items = items;
+                self.error = None;
+            }
+            Err(err) => {
+                self.error = Some(format!("查询失败: {err}"));
+            }
+        }
+        self.apply_filter();
+    }
+
+    fn apply_filter(&mut self) {
+        self.visible = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| self.filter.accepts(item))
+            .map(|(i, _)| i)
+            .collect();
+        if self.selected >= self.visible.len() {
+            self.selected = self.visible.len().saturating_sub(1);
+        }
+    }
+
+    fn current(&self) -> Option<&ClipItem> {
+        self.visible.get(self.selected).map(|&i| &self.items[i])
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        if self.visible.is_empty() {
+            return;
+        }
+        let max = self.visible.len() as isize - 1;
+        let next = (self.selected as isize + delta).clamp(0, max);
+        self.selected = next as usize;
+    }
+
+    fn set_toast(&mut self, text: impl Into<String>) {
+        self.toast = Some((
+            text.into(),
+            std::time::Instant::now() + std::time::Duration::from_millis(1600),
+        ));
+    }
+
+    /// 图片条目的缩略图纹理，按 id 缓存。
+    fn texture_for(&mut self, ctx: &egui::Context, item: &ClipItem) -> Option<egui::TextureHandle> {
+        if let Some(cached) = self.textures.get(&item.id) {
+            return cached.clone();
+        }
+        let texture = item
+            .blob_path
+            .as_deref()
+            .and_then(|path| load_texture(ctx, path));
+        self.textures.insert(item.id, texture.clone());
+        texture
+    }
+
+    /// 写剪贴板、把焦点还给原窗口、模拟 Ctrl+V。
+    fn paste(&mut self, index: usize, ctx: &egui::Context) {
+        let Some(&item_index) = self.visible.get(index) else {
+            return;
+        };
+        let item = self.items[item_index].clone();
+        let written = match item.kind {
+            ItemKind::Image => match item.blob_path.as_deref() {
+                Some(path) => clipboard::write_image_file(path).map_err(|e| e.to_string()),
+                None => Err("图片路径丢失".to_owned()),
+            },
+            _ => match item.text.clone() {
+                Some(text) => clipboard::write_text(&text).map_err(|e| e.to_string()),
+                None => return,
+            },
+        };
+        if let Err(err) = written {
+            self.error = Some(format!("写入剪贴板失败: {err}"));
+            return;
+        }
+        self.mark_echo(&item);
+        if let Some(hwnd) = self.focus {
+            if hwnd != 0 {
+                simulate_paste(hwnd);
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// 告诉 daemon「这条是我们自己写回去的」，别把它当成新复制内容。
+    ///
+    /// 不做这一步，粘贴完那条会立刻跳回列表最前（时间被刷新），收藏/顺序全乱。
+    fn mark_echo(&self, item: &ClipItem) {
+        let (hash, head) = match item.kind {
+            ItemKind::Image => {
+                let hash = item
+                    .blob_path
+                    .as_deref()
+                    .and_then(|path| std::fs::read(path).ok())
+                    .and_then(|bytes| myco_core::image_util::png_fingerprint(&bytes))
+                    .unwrap_or_default();
+                (hash, String::new())
+            }
+            _ => {
+                let text = item.text.clone().unwrap_or_default();
+                let hash = myco_core::hash::content_hash("text", text.as_bytes());
+                (hash, text)
+            }
+        };
+        if hash.is_empty() && head.is_empty() {
+            return;
+        }
+        let _ = myco_core::ipc::call(&myco_core::ipc::Request::Echo { hash, head });
+    }
+
+    fn run_action(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::Pin(id) => {
+                if let Some(store) = self.store.as_ref() {
+                    if let Err(err) = store.toggle_pin(id) {
+                        self.error = Some(format!("置顶失败: {err}"));
+                    }
+                }
+                self.refresh();
+            }
+            Action::Delete(id) => {
+                if let Some(store) = self.store.as_ref() {
+                    if let Err(err) = store.delete(id) {
+                        self.error = Some(format!("删除失败: {err}"));
+                    }
+                }
+                self.refresh();
+                self.set_toast("已删除");
+            }
+            Action::Paste(index) => self.paste(index, ctx),
+            Action::Copy(index) => self.copy_only(index),
+            Action::DeleteMany(ids) => {
+                if let Some(store) = self.store.as_ref() {
+                    if let Err(err) = store.delete_many(&ids) {
+                        self.error = Some(format!("批量删除失败: {err}"));
+                    }
+                }
+                self.picked.clear();
+                self.refresh();
+                self.set_toast(format!("已删除 {} 条", ids.len()));
+            }
+        }
+    }
+
+    /// 只写剪贴板，不关面板、不模拟 Ctrl+V。
+    fn copy_only(&mut self, index: usize) {
+        let Some(&item_index) = self.visible.get(index) else {
+            return;
+        };
+        let item = self.items[item_index].clone();
+        let written = match item.kind {
+            ItemKind::Image => match item.blob_path.as_deref() {
+                Some(path) => clipboard::write_image_file(path).map_err(|e| e.to_string()),
+                None => Err("图片路径丢失".to_owned()),
+            },
+            _ => match item.text.clone() {
+                Some(text) => clipboard::write_text(&text).map_err(|e| e.to_string()),
+                None => return,
+            },
+        };
+        match written {
+            Ok(()) => {
+                self.mark_echo(&item);
+                self.set_toast("已复制到剪贴板");
+            }
+            Err(err) => self.error = Some(format!("写入剪贴板失败: {err}")),
+        }
+    }
+}
+
+/// 还原前台窗口并模拟一次 Ctrl+V。SetForegroundWindow 受前台锁限制，
+/// 失败时用 AttachThreadInput 争取一次机会。
+fn simulate_paste(hwnd: isize) {
+    unsafe {
+        let target = hwnd as HWND;
+        if SetForegroundWindow(target) == 0 {
+            use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, GetWindowThreadProcessId,
+            };
+            let fg = GetForegroundWindow();
+            let fg_thread = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+            let me = GetCurrentThreadId();
+            if fg_thread != 0 && fg_thread != me {
+                AttachThreadInput(me, fg_thread, 1);
+                SetForegroundWindow(target);
+                AttachThreadInput(me, fg_thread, 0);
+            }
+        }
+        Sleep(60);
+        keybd_event(VK_CONTROL as u8, 0, 0, 0);
+        keybd_event(b'V', 0, 0, 0);
+        keybd_event(b'V', 0, KEYEVENTF_KEYUP, 0);
+        keybd_event(VK_CONTROL as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
+impl eframe::App for PanelApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // 窗口本身不透明（那点透由 SetLayeredWindowAttributes 统一给），
+        // 所以这里必须给实色，否则半透明底会跟清屏的黑混成灰黑。
+        let c = theme::palette(self.dark()).bg;
+        let [r, g, b, _] = c.to_array();
+        [
+            r as f32 / 255.0,
+            g as f32 / 255.0,
+            b as f32 / 255.0,
+            1.0,
+        ]
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
+        if self.view == View::Settings {
+            self.settings_ui(ui);
+            self.first_frame = false;
+            return;
+        }
+        if self.view == View::Emoji {
+            theme::apply_look(&ctx, &self.config);
+            if self.emoji_items.is_empty() {
+                self.emoji_items = myco_core::emoji::list();
+            }
+            if self.first_frame {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                theme::dress_window();
+            }
+            self.emoji_ui(ui);
+            self.first_frame = false;
+            return;
+        }
+
+        // 从设置页回来时，把主题/字号重新落到面板上。
+        if self.look.1 == 0.0 {
+            theme::apply_look(&ctx, &self.config);
+            self.look = (self.config.theme.clone(), self.config.panel_font_size);
+        }
+
+        if self.first_frame {
+            // 热键拉起的进程默认拿不到前台焦点，主动要一次。
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            // 圆角 + 整窗 96% 不透明：只做一次
+            theme::dress_window();
+        }
+
+        // 失焦即隐藏：必须「先拿到过焦点」且已过 300ms，否则刚弹出就被自己关掉。
+        // 调试/截图时可设 MYCO_NO_AUTOHIDE=1 关掉这个行为。
+        let autohide = std::env::var_os("MYCO_NO_AUTOHIDE").is_none();
+        if autohide {
+            if let Some(focused) = ctx.input(|i| i.viewport().focused) {
+                if focused {
+                    self.got_focus = true;
+                } else if self.got_focus && self.opened.elapsed().as_millis() > 300 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+
+        let mut action: Option<Action> = None;
+        let mut open_settings = false;
+
+        // 尺寸记忆：拖完窗口停手半秒才写盘，拖的过程中不反复落配置。
+        self.track_size(&ctx);
+        if let Some(at) = self.size_dirty_at {
+            if std::time::Instant::now() >= at {
+                self.size_dirty_at = None;
+                self.config.panel_w = self.last_size.0.clamp(PANEL_MIN_W, PANEL_MAX_W);
+                self.config.panel_h = self.last_size.1.clamp(PANEL_MIN_H, PANEL_MAX_H);
+                let _ = self.config.save();
+            }
+        }
+
+        // 面板内快捷键全部来自 config，用户可以在设置页录制改掉。
+        let b_paste = keys::parse(&self.config.key_paste).or_else(|| keys::parse("Enter"));
+        let b_copy = keys::parse(&self.config.key_copy).or_else(|| keys::parse("Ctrl+C"));
+        let b_pin = keys::parse(&self.config.key_pin).or_else(|| keys::parse("Ctrl+P"));
+        let b_delete = keys::parse(&self.config.key_delete).or_else(|| keys::parse("Delete"));
+        let b_close = keys::parse(&self.config.key_close).or_else(|| keys::parse("Esc"));
+
+        if b_close.is_some_and(|b| keys::pressed(&ctx, &b)) {
+            // 搜索框开着就先收搜索，再按一次才关面板。
+            if self.search_open {
+                self.search_open = false;
+                self.query.clear();
+                self.selected = 0;
+                self.refresh();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        // 方向键与 Tab 是「移动/切换」，留在代码里固定，不参与自定义。
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            self.move_selection(1);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            self.move_selection(-1);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
+            self.filter = match self.filter {
+                Filter::All => Filter::Text,
+                Filter::Text => Filter::Files,
+                Filter::Files => Filter::Pinned,
+                // 表情两个是入口不是筛选，Tab 循环时跳过
+                Filter::Pinned | Filter::Emoji | Filter::Fav => Filter::All,
+            };
+            self.apply_filter();
+        }
+        // Ctrl+1..9 直接粘贴第 n 条。
+        for n in 1..=9usize {
+            let key = match n {
+                1 => egui::Key::Num1,
+                2 => egui::Key::Num2,
+                3 => egui::Key::Num3,
+                4 => egui::Key::Num4,
+                5 => egui::Key::Num5,
+                6 => egui::Key::Num6,
+                7 => egui::Key::Num7,
+                8 => egui::Key::Num8,
+                _ => egui::Key::Num9,
+            };
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(key)) {
+                action = Some(Action::Paste(n - 1));
+            }
+        }
+        if b_paste.is_some_and(|b| keys::pressed(&ctx, &b)) {
+            action = Some(Action::Paste(self.selected));
+        }
+        if b_copy.is_some_and(|b| keys::pressed(&ctx, &b)) {
+            action = Some(Action::Copy(self.selected));
+        }
+        if b_delete.is_some_and(|b| keys::pressed(&ctx, &b)) {
+            // 有多选就删这一批，否则删当前行。
+            if !self.picked.is_empty() {
+                action = Some(Action::DeleteMany(self.picked.iter().copied().collect()));
+            } else if let Some(item) = self.current() {
+                action = Some(Action::Delete(item.id));
+            }
+        }
+        if b_pin.is_some_and(|b| keys::pressed(&ctx, &b)) {
+            if let Some(item) = self.current() {
+                action = Some(Action::Pin(item.id));
+            }
+        }
+
+        let p = theme::current(ui);
+        let size = icons::current_size(ui);
+
+        // ---------------------------------------------------------------- 顶栏
+        // 只留标题和关闭；截图、设置都从右键菜单走，顶栏越干净越好。
+        egui::Panel::top("titlebar")
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(10, 1)),
+            )
+            .show(ui, |ui| {
+                // 拖动区域先占位：egui 里后加的控件在上层，按钮因此仍可点。
+                let bar = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with("titlebar-hit"),
+                    egui::Sense::click_and_drag(),
+                );
+                if bar.drag_started() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if bar.secondary_clicked() {
+                    if let Some(pos) = ui.ctx().input(|i| i.pointer.latest_pos()) {
+                        self.menu_at = Some(pos + egui::vec2(4.0, 6.0));
+                        self.menu_guard = true;
+                    }
+                }
+
+                ui.horizontal(|ui| {
+                    if self.app_icon.is_none() {
+                        if let Some(img) = load_app_icon(32) {
+                            self.app_icon = Some(ui.ctx().load_texture(
+                                "pickboard-icon",
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                    match &self.app_icon {
+                        Some(tex) => {
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(egui::vec2(18.0, 18.0)),
+                            );
+                        }
+                        None => {
+                            ui.label(icons::glyph(icons::CLIPBOARD, size + 2.0).color(p.accent));
+                        }
+                    }
+                    ui.label(egui::RichText::new("PickBoard").strong());
+                    ui.label(
+                        egui::RichText::new(format!("{} 条", self.visible.len()))
+                            .small()
+                            .color(p.weak),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::icon_button(ui, icons::X_LG, "关闭（Esc）").clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if icons::icon_button(ui, icons::STARS, "表情包 / 收藏").clicked() {
+                            self.view = View::Emoji;
+                            self.emoji_items = myco_core::emoji::list();
+                            self.emoji_msg = None;
+                        }
+                    });
+                });
+            });
+
+        // ---------------------------------------------------------------- 筛选 + 搜索（默认收起）
+        egui::Panel::top("filter")
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for filter in [Filter::All, Filter::Text, Filter::Files, Filter::Pinned] {
+                        let picked = self.filter == filter;
+                        let fg = if picked { p.accent } else { p.weak };
+                        let button = egui::Button::new(icons::glyph(filter.icon(), size).color(fg))
+                            .fill(if picked { p.sel } else { egui::Color32::TRANSPARENT })
+                            .stroke(if picked {
+                                egui::Stroke::new(1.0, p.accent)
+                            } else {
+                                egui::Stroke::NONE
+                            })
+                            .min_size(egui::vec2(size + 11.0, size + 1.0));
+                        if ui.add(button).on_hover_text(filter.label()).clicked() {
+                            self.filter = filter;
+                            self.selected = 0;
+                            self.apply_filter();
+                        }
+                    }
+                    // 分组栏右边再挂两个表情入口，跟微信那两个图标一个意思：
+                    // 🙂 内置 Emoji（复制成文字），♥ 收藏表情（贴纸图）。
+                    ui.add_space(6.0);
+                    for (tab, glyph, tip) in [
+                        (0u8, "😊", "内置 Emoji（点一下复制成文字）"),
+                        (1u8, "♥", "收藏的表情包（可当贴纸）"),
+                    ] {
+                        let btn = egui::Button::new(
+                            egui::RichText::new(glyph)
+                                .font(egui::FontId::new(
+                                    size + 3.0,
+                                    egui::FontFamily::Name("emoji".into()),
+                                ))
+                                .color(p.weak),
+                        )
+                        .fill(egui::Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::NONE)
+                        .min_size(egui::vec2(size + 11.0, size + 1.0));
+                        if ui.add(btn).on_hover_text(tip).clicked() {
+                            self.emoji_tab = tab;
+                            self.emoji_items = myco_core::emoji::list();
+                            self.emoji_msg = None;
+                            self.view = View::Emoji;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let resp = icons::icon_button(ui, icons::THREE_DOTS, "菜单（也可在标题栏右键）");
+                        if resp.clicked() {
+                            // 菜单右对齐到按钮，别让它顶出窗口右边
+                            let x = (resp.rect.right() - MENU_W - 22.0).max(10.0);
+                            self.menu_at = Some(egui::pos2(x, resp.rect.bottom() + 4.0));
+                            self.menu_guard = true;
+                        }
+                        // 列表 / 卡片：卡片里图片直接看得见，跟 Win 剪贴板一个路子
+                        let card = self.view_mode == ViewMode::Card;
+                        let (icon, tip) = if card {
+                            (icons::FILE_TEXT, "切回列表视图")
+                        } else {
+                            (icons::GRID_3X3, "卡片视图（图片直接预览）")
+                        };
+                        if icons::icon_button(ui, icon, tip).clicked() {
+                            self.view_mode = if card { ViewMode::List } else { ViewMode::Card };
+                            self.config.panel_view = self.view_mode.as_str().to_owned();
+                            let _ = self.config.save();
+                            // 卡片模式底下没有预览区，列表模式回来时再占回来
+                            ctx.request_repaint();
+                        }
+                        // 搜索：平时收成一个小图标，点了才展开输入框
+                        let search_btn = if self.search_open {
+                            icons::X_LG
+                        } else {
+                            icons::SEARCH
+                        };
+                        let search_tip = if self.search_open {
+                            "收起搜索（Esc）"
+                        } else {
+                            "搜索（点这里展开）"
+                        };
+                        if icons::icon_button(ui, search_btn, search_tip).clicked() {
+                            self.search_open = !self.search_open;
+                            if self.search_open {
+                                self.focus_search = true;
+                            } else {
+                                self.query.clear();
+                                self.selected = 0;
+                                self.refresh();
+                            }
+                        }
+                    });
+                });
+
+                if self.search_open {
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        ui.label(icons::glyph(icons::SEARCH, size - 1.0).color(p.weak));
+                        let w = (ui.available_width() - 30.0).max(90.0);
+                        let response = ui.add_sized(
+                            [w, 28.0],
+                            egui::TextEdit::singleline(&mut self.query)
+                                .hint_text("搜文字、路径，或拼音首字母（bj → 背景噪声）"),
+                        );
+                        if self.focus_search {
+                            response.request_focus();
+                            self.focus_search = false;
+                        }
+                        if response.changed() {
+                            self.selected = 0;
+                            self.refresh();
+                        }
+                        if response.lost_focus()
+                            && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            self.search_open = false;
+                            self.query.clear();
+                            self.refresh();
+                        }
+                    });
+                }
+                // 这一条原来在底部空出 6px，正是"图标偏上"的根因，收掉
+                ui.add_space(1.0);
+            });
+
+        // ---------------------------------------------------------------- 状态栏
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(err) = &self.error {
+                        ui.label(
+                            egui::RichText::new(err)
+                                .small()
+                                .color(egui::Color32::from_rgb(196, 60, 60)),
+                        );
+                    }
+                    if let Some((text, until)) = &self.toast {
+                        if std::time::Instant::now() < *until {
+                            ui.label(
+                                icons::colored_job(
+                                    icons::CHECK_CIRCLE,
+                                    text,
+                                    size - 2.0,
+                                    egui::Color32::from_rgb(16, 124, 65),
+                                ),
+                            );
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(300));
+                        } else {
+                            self.toast = None;
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let keys = format!(
+                            "{} 粘贴 · {} 复制 · {} 删除",
+                            self.config.key_paste, self.config.key_copy, self.config.key_delete
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(keys).small().color(p.weak),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Truncate),
+                        );
+                    });
+                });
+            });
+
+        // ---------------------------------------------------------------- 预览（高度可拖，仅列表模式）
+        // 卡片模式里图片本来就画在卡片上，再挂一个预览框纯占地方。
+        if self.view_mode == ViewMode::List {
+        let preview_h = self.preview_h;
+        let body_h = (preview_h - 46.0).max(60.0);
+        egui::Panel::bottom("preview")
+            .exact_size(preview_h)
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
+            )
+            .show(ui, |ui| {
+                theme::card(&p, 10)
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_height(body_h);
+                        let current = self.current().cloned();
+                        match current {
+                            None => {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new("选中一条可看全文 / 大图")
+                                        .small()
+                                        .color(p.weak),
+                                );
+                            }
+                            Some(item) if matches!(item.kind, ItemKind::Image) => {
+                                if let Some(texture) = self.texture_for(&ctx, &item) {
+                                    let native = texture.resolution_vec2();
+                                    let scale = (ui.available_width() / native.x)
+                                        .min(body_h / native.y)
+                                        .min(1.0);
+                                    ui.centered_and_justified(|ui| {
+                                        ui.image((texture.id(), native * scale));
+                                    });
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new("图片文件丢了")
+                                            .small()
+                                            .color(egui::Color32::from_rgb(196, 60, 60)),
+                                    );
+                                }
+                            }
+                            Some(item) if matches!(item.kind, ItemKind::Files) => {
+                                egui::ScrollArea::vertical()
+                                    .max_height(body_h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        if let Some(text) = &item.text {
+                                            for line in text.lines().take(60) {
+                                                ui.label(egui::RichText::new(line).small());
+                                            }
+                                        }
+                                    });
+                            }
+                            Some(item) => {
+                                egui::ScrollArea::vertical()
+                                    .max_height(body_h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(item.text.unwrap_or_default())
+                                                .small()
+                                                .monospace(),
+                                        );
+                                    });
+                            }
+                        }
+                    });
+            });
+
+        // ---------------------------------------------------------------- 分隔条（拖动改预览高度）
+        egui::Panel::bottom("split")
+            .exact_size(SPLIT_H)
+            .frame(egui::Frame::new().fill(egui::Color32::TRANSPARENT))
+            .show(ui, |ui| {
+                let resp = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with("split-hit"),
+                    egui::Sense::drag(),
+                );
+                if resp.dragged() {
+                    // 往上拖 = 预览变高
+                    self.preview_h =
+                        (self.preview_h - resp.drag_delta().y).clamp(PREVIEW_MIN, PREVIEW_MAX);
+                }
+                if resp.hovered() || resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                let rect = ui.max_rect();
+                let bar = egui::Rect::from_center_size(rect.center(), egui::vec2(46.0, 2.5));
+                let color = if resp.hovered() || resp.dragged() {
+                    p.accent
+                } else {
+                    p.line
+                };
+                ui.painter().rect_filled(bar, 2.0, color);
+            });
+        }
+
+        // ---------------------------------------------------------------- 多选操作条
+        if !self.picked.is_empty() {
+            let count = self.picked.len();
+            egui::Panel::bottom("multi")
+                .exact_size(30.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(egui::Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin::symmetric(12, 2)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("已选 {count} 条"))
+                                .small()
+                                .color(p.accent),
+                        );
+                        if icons::text_button(ui, icons::TRASH, "删除选中", "把选中的这几条一起删掉")
+                            .clicked()
+                        {
+                            action = Some(Action::DeleteMany(self.picked.iter().copied().collect()));
+                        }
+                        if icons::text_button(ui, icons::X_LG, "取消选择", "清空多选").clicked() {
+                            self.picked.clear();
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new("Ctrl 点选 · Shift 连选")
+                                    .small()
+                                    .color(p.weak),
+                            );
+                        });
+                    });
+                });
+        }
+
+        // ---------------------------------------------------------------- 列表
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(8, 0)),
+            )
+            .show(ui, |ui| {
+                theme::card(&p, 10)
+                    .inner_margin(egui::Margin::symmetric(4, 4))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if self.visible.is_empty() {
+                            ui.add_space(40.0);
+                            ui.vertical_centered(|ui| {
+                                let text = if self.query.is_empty() {
+                                    "还没有记录，复制点什么试试"
+                                } else {
+                                    "没有匹配的记录"
+                                };
+                                ui.label(egui::RichText::new(text).color(p.weak));
+                            });
+                            return;
+                        }
+
+                        let font = self.config.panel_font_size.clamp(11.0, 20.0);
+                        let card = self.view_mode == ViewMode::Card;
+                        let row_h = if card { CARD_H } else { font + 10.0 };
+                        let mut hit: Option<(usize, RowOut)> = None;
+                        let total = self.visible.len();
+
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show_rows(ui, row_h, total, |ui, rows| {
+                                for pos in rows {
+                                    let out = if card {
+                                        self.card_row(ui, pos, row_h, font, &p)
+                                    } else {
+                                        self.row(ui, pos, row_h, font, &p)
+                                    };
+                                    if out.clicked || out.double || out.menu.is_some() || out.row_menu
+                                    {
+                                        hit = Some((pos, out));
+                                    }
+                                }
+                            });
+
+                        if let Some((pos, out)) = hit {
+                            if let Some(menu) = out.menu {
+                                self.selected = pos;
+                                match menu {
+                                    RowClick::Paste => action = Some(Action::Paste(pos)),
+                                    RowClick::Copy => action = Some(Action::Copy(pos)),
+                                    RowClick::Pin(id) => action = Some(Action::Pin(id)),
+                                    RowClick::Delete(id) => action = Some(Action::Delete(id)),
+                                    RowClick::Settings => open_settings = true,
+                                }
+                            } else if out.row_menu {
+                                // 卡片上的「⋯」：在指针处弹行菜单
+                                self.selected = pos;
+                                let at = ctx
+                                    .input(|i| i.pointer.latest_pos())
+                                    .unwrap_or(egui::pos2(220.0, 220.0));
+                                self.row_menu = Some((at, self.items[self.visible[pos]].id));
+                                self.menu_guard = true;
+                            } else if out.double {
+                                self.selected = pos;
+                                action = Some(Action::Paste(pos));
+                            } else if out.clicked {
+                                self.apply_click(pos, out.shift, out.ctrl);
+                            }
+                        }
+                    });
+            });
+
+        if let Some(action) = action {
+            self.run_action(action, &ctx);
+        }
+
+        // ---------------------------------------------------------------- 顶栏菜单
+        if let Some(at) = self.menu_at {
+            let mut close = false;
+            let area = egui::Area::new(egui::Id::new("top-menu"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(at)
+                .show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(p.card)
+                        .stroke(egui::Stroke::new(1.0, p.line))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(6, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(MENU_W);
+                            if menu_row(ui, icons::GEAR, "设置…") {
+                                open_settings = true;
+                                close = true;
+                            }
+                            if menu_row(ui, icons::TRASH, "清除记录…") {
+                                self.clear_open = true;
+                                self.clear_armed = None;
+                                close = true;
+                            }
+                            if menu_row(ui, icons::TRASH, "清空未收藏") {
+                                let _ = myco_core::ipc::call(&myco_core::ipc::Request::ClearUnpinned);
+                                self.set_toast("已清空未收藏");
+                                self.refresh();
+                                close = true;
+                            }
+                            if menu_row(ui, icons::FOLDER_OPEN, "打开数据目录") {
+                                let _ = myco_core::shell::open_path(&myco_core::paths::data_dir());
+                                close = true;
+                            }
+                            if menu_row(ui, icons::RELOAD, "重新载入") {
+                                self.refresh();
+                                close = true;
+                            }
+                            ui.separator();
+                            if menu_row(ui, icons::POWER, "退出 PickBoard") {
+                                let _ = myco_core::ipc::call(&myco_core::ipc::Request::Shutdown);
+                                close = true;
+                            }
+                        });
+                });
+
+            // 菜单外随便点一下（或按 Esc）就收起
+            let rect = area.response.rect;
+            let guard = std::mem::take(&mut self.menu_guard);
+            let pressed = ctx.input(|i| i.pointer.any_pressed());
+            let pos = ctx.input(|i| i.pointer.latest_pos());
+            let outside = pos.map(|q| !rect.contains(q)).unwrap_or(true);
+            if close
+                || (!guard && pressed && outside)
+                || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.menu_at = None;
+            }
+        }
+
+        // ---------------------------------------------------------------- 卡片行菜单
+        if let Some((at, id)) = self.row_menu {
+            let item = self.items.iter().find(|i| i.id == id).cloned();
+            let mut close = false;
+            let area = egui::Area::new(egui::Id::new("row-menu"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(at)
+                .show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(p.card)
+                        .stroke(egui::Stroke::new(1.0, p.line))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(6, 6))
+                        .show(ui, |ui| {
+                            ui.set_min_width(MENU_W);
+                            if let Some(item) = &item {
+                                if let Some(pick) = row_menu_items(ui, item.pinned, item.id) {
+                                    match pick {
+                                        RowClick::Paste => {
+                                            let pos = self.selected;
+                                            self.run_action(Action::Paste(pos), &ctx);
+                                        }
+                                        RowClick::Copy => {
+                                            let pos = self.selected;
+                                            self.run_action(Action::Copy(pos), &ctx);
+                                        }
+                                        RowClick::Pin(id) => {
+                                            self.run_action(Action::Pin(id), &ctx);
+                                        }
+                                        RowClick::Delete(id) => {
+                                            self.run_action(Action::Delete(id), &ctx);
+                                        }
+                                        RowClick::Settings => open_settings = true,
+                                    }
+                                    close = true;
+                                }
+                            }
+                        });
+                });
+            let rect = area.response.rect;
+            let guard = std::mem::take(&mut self.menu_guard);
+            let pressed = ctx.input(|i| i.pointer.any_pressed());
+            let pos = ctx.input(|i| i.pointer.latest_pos());
+            let outside = pos.map(|q| !rect.contains(q)).unwrap_or(true);
+            if close || (!guard && pressed && outside) {
+                self.row_menu = None;
+            }
+        }
+
+        // ---------------------------------------------------------------- 右下角拖拽改窗口大小
+        {
+            let p = theme::palette(self.dark());
+            let r = ctx.content_rect();
+            let gizmo = egui::vec2(24.0, 24.0);
+            let origin = egui::pos2(r.right() - gizmo.x - 6.0, r.bottom() - gizmo.y - 6.0);
+            let mut want: Option<egui::Vec2> = None;
+            egui::Area::new(egui::Id::new("resize-grip"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(origin)
+                .show(&ctx, |ui| {
+                    let (rect, resp) = ui.allocate_exact_size(gizmo, egui::Sense::drag());
+                    if resp.drag_started() {
+                        // 记按下那一刻的「尺寸 + 指针」，之后按指针位移推新尺寸：
+                        // 窗口一变大指针相对窗口的位置就变了，用逐帧 delta 会自己跟自己打架。
+                        self.grip_from = Some((r.width(), r.height()));
+                        self.grip_press = resp.interact_pointer_pos();
+                    }
+                    if resp.dragged() {
+                        if let (Some((w0, h0)), Some(p0)) = (self.grip_from, self.grip_press) {
+                            if let Some(cur) = resp.interact_pointer_pos() {
+                                let w = (w0 + (cur.x - p0.x))
+                                    .clamp(PANEL_MIN_W, PANEL_MAX_W)
+                                    .round();
+                                let h = (h0 + (cur.y - p0.y))
+                                    .clamp(PANEL_MIN_H, PANEL_MAX_H)
+                                    .round();
+                                if (w - r.width()).abs() > 0.5 || (h - r.height()).abs() > 0.5 {
+                                    want = Some(egui::vec2(w, h));
+                                }
+                            }
+                        }
+                    }
+                    if resp.drag_stopped() {
+                        self.grip_from = None;
+                        self.grip_press = None;
+                    }
+                    if resp.hovered() || resp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                    }
+                    let tint = if resp.hovered() || resp.dragged() {
+                        p.accent
+                    } else {
+                        p.line
+                    };
+                    // 三条斜线当抓手，空心三角形太抢眼
+                    for i in 0..3 {
+                        let off = 3.0 + i as f32 * 4.0;
+                        let a = egui::pos2(rect.right() - 3.0 - off, rect.bottom() - 3.0);
+                        let b = egui::pos2(rect.right() - 3.0, rect.bottom() - 3.0 - off);
+                        ui.painter().line_segment([a, b], egui::Stroke::new(1.2, tint));
+                    }
+                });
+            if let Some(size) = want {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            }
+        }
+
+        // ---------------------------------------------------------------- 清除对话框
+        if self.clear_open {
+            self.clear_dialog(&ctx);
+        }
+
+        if open_settings {
+            // 设置页是独立进程的普通窗口。直接拉进程而不是走 IPC：
+            // daemon 没起来时也能开设置，面板自己退场，别占着 560 的窄窗。
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).arg("--settings").spawn();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        self.first_frame = false;
+    }
+}
+
+/// 卡片第二行：给一眼能认出来的信息，不只「图片 420×340」。
+fn card_detail(item: &ClipItem) -> String {
+    match item.kind {
+        ItemKind::Image => {
+            let bytes = human_size(item.size);
+            match ratio_of(&item.preview) {
+                Some(ratio) => format!("PNG · {bytes} · {ratio}"),
+                None => format!("PNG · {bytes}"),
+            }
+        }
+        // 文件类的标题里已经有「N 个文件：路径」，再写一遍纯属占地方
+        ItemKind::Files => String::new(),
+        ItemKind::Html | ItemKind::Rtf => {
+            let chars = item.text.as_deref().map(|t| t.chars().count()).unwrap_or(0);
+            if chars == 0 {
+                item.kind.label().to_owned()
+            } else {
+                format!("{} · {chars} 字符", item.kind.label())
+            }
+        }
+        ItemKind::Text => {
+            let chars = item.text.as_deref().map(|t| t.chars().count()).unwrap_or(0);
+            let lines = item.text.as_deref().map(|t| t.lines().count()).unwrap_or(0);
+            if chars == 0 {
+                String::new()
+            } else if lines > 1 {
+                format!("{chars} 字符 · {lines} 行")
+            } else {
+                format!("{chars} 字符")
+            }
+        }
+    }
+}
+
+fn human_size(bytes: i64) -> String {
+    let b = bytes.max(0) as f64;
+    if b >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", b / 1024.0 / 1024.0)
+    } else if b >= 1024.0 {
+        format!("{:.0} KB", b / 1024.0)
+    } else {
+        format!("{b:.0} B")
+    }
+}
+
+/// 从「图片 420×340」里取宽高，只认常见画幅（16:9 / 4:3 / 21:9 …）。
+/// 随便一个 21:17 也印上去，看着像时间，反而添乱。
+fn ratio_of(preview: &str) -> Option<&'static str> {
+    let idx = preview.find('×')?;
+    let parse = |s: &str| -> Option<u32> {
+        let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    };
+    let w = parse(&preview[..idx])?;
+    let h = parse(&preview[idx + '×'.len_utf8()..])?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let g = gcd(w, h);
+    let (a, b) = (w / g, h / g);
+    Some(match (a, b) {
+        (16, 9) => "16:9",
+        (16, 10) => "16:10",
+        (4, 3) => "4:3",
+        (3, 2) => "3:2",
+        (21, 9) => "21:9",
+        (1, 1) => "1:1",
+        (5, 4) => "5:4",
+        (9, 16) => "9:16",
+        _ => return None,
+    })
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.max(1)
+}
+
+/// 菜单里的一行：整行可点，图标 + 文字（左对齐，别居中）。
+fn menu_row(ui: &mut egui::Ui, icon: char, text: &str) -> bool {
+    let size = icons::current_size(ui);
+    let p = theme::current(ui);
+    let h = size + 13.0;
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 5.0, p.hover);
+    }
+    let color = if resp.hovered() { p.accent } else { p.weak };
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        icon.to_string(),
+        icons::font(size),
+        color,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 32.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::proportional(size),
+        p.text,
+    );
+    resp.clicked()
+}
+
+/// 行内右键点了哪一项。
+#[derive(Clone, Copy)]
+enum RowClick {
+    Paste,
+    Copy,
+    Pin(i64),
+    Delete(i64),
+    Settings,
+}
+
+impl PanelApp {
+    fn dark(&self) -> bool {
+        match self.config.theme.to_ascii_lowercase().as_str() {
+            "light" => false,
+            "dark" => true,
+            _ => !myco_core::shell::system_uses_light_theme(),
+        }
+    }
+
+    /// 画一行，返回（单击、双击、右键菜单选中项）。
+    fn row(
+        &mut self,
+        ui: &mut egui::Ui,
+        pos: usize,
+        row_h: f32,
+        font: f32,
+        p: &theme::Palette,
+    ) -> RowOut {
+        let item = &self.items[self.visible[pos]];
+        let selected = pos == self.selected;
+        let picked = self.picked.contains(&item.id);
+
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), row_h),
+            egui::Sense::click(),
+        );
+        let painter = ui.painter();
+
+        if picked {
+            painter.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 6.0, p.sel);
+        } else if selected {
+            painter.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 6.0, p.sel);
+        } else if response.hovered() {
+            painter.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 6.0, p.hover);
+        }
+        if picked {
+            // 多选：左侧一条蓝杠，跟列表选中区分开
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 1.0, rect.top() + 5.0),
+                    egui::pos2(rect.left() + 3.5, rect.bottom() - 5.0),
+                ),
+                1.0,
+                p.accent,
+            );
+        }
+
+        // 左侧类型图标（置顶项直接用星标顶掉，更容易扫）
+        let icon = if item.pinned {
+            icons::STARS
+        } else {
+            match item.kind {
+                ItemKind::Text => icons::FILE_TEXT,
+                ItemKind::Image => icons::IMAGE,
+                ItemKind::Files => icons::FOLDER,
+                _ => icons::CLIPBOARD,
+            }
+        };
+        let icon_color = if item.pinned {
+            p.accent
+        } else if selected {
+            p.accent
+        } else {
+            p.weak
+        };
+        painter.text(
+            egui::pos2(rect.left() + 15.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            icon.to_string(),
+            icons::font(font + 1.0),
+            icon_color,
+        );
+
+        // 右边留出来源应用 + 时间的位置，左边文本超了就裁掉
+        let source = item.source_app.as_deref().unwrap_or("");
+        let meta = if source.is_empty() {
+            ago(item.created_at)
+        } else {
+            format!("{source}  ·  {}", ago(item.created_at))
+        };
+        let meta_w = (meta.chars().count() as f32 * (font - 2.0) * 0.62 + 10.0).min(rect.width() * 0.5);
+        painter.text(
+            egui::pos2(rect.right() - 8.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            &meta,
+            egui::FontId::proportional(font - 2.0),
+            p.weak,
+        );
+
+        let text = item.preview.replace(['\n', '\r'], " ");
+        let clip = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 30.0, rect.top()),
+            egui::pos2(rect.right() - meta_w - 12.0, rect.bottom()),
+        );
+        painter.with_clip_rect(clip).text(
+            egui::pos2(rect.left() + 30.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &text,
+            egui::FontId::proportional(font),
+            p.text,
+        );
+
+        let mut menu = None;
+        let pinned = item.pinned;
+        let id = item.id;
+        response.context_menu(|ui| {
+            menu = row_menu_items(ui, pinned, id);
+        });
+
+        if response.clicked() && pos == self.selected {
+            response.scroll_to_me(Some(egui::Align::Center));
+        }
+        let mods = ui.input(|i| i.modifiers);
+        RowOut {
+            clicked: response.clicked(),
+            double: response.double_clicked(),
+            ctrl: mods.ctrl,
+            shift: mods.shift,
+            menu,
+            row_menu: false,
+        }
+    }
+
+    /// 卡片：图片走缩略图，文本/文件只在左边挂一个小图标。
+    /// 三行信息——标题、类型细节、来源+时间，别只剩一个「图片 420×340」。
+    fn card_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        pos: usize,
+        row_h: f32,
+        font: f32,
+        p: &theme::Palette,
+    ) -> RowOut {
+        let item = self.items[self.visible[pos]].clone();
+        let selected = pos == self.selected;
+        let picked = self.picked.contains(&item.id);
+        let is_image = matches!(item.kind, ItemKind::Image);
+        let thumb = if is_image {
+            self.texture_for(ui.ctx(), &item)
+        } else {
+            None
+        };
+
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), row_h),
+            egui::Sense::click(),
+        );
+        // 两侧各让出一点，卡片比列表行窄一圈（只留 2px，密一点能多放一条）
+        let card = rect.shrink2(egui::vec2(2.0, 1.5));
+        let card = if card.height() > 8.0 { card } else { rect };
+        let painter = ui.painter();
+
+        // 一条一张卡：先铺一层向下的淡投影当"边框"，比一圈描边更接近 Win 原生
+        painter.rect_filled(
+            card.translate(egui::vec2(0.0, 2.0)),
+            10.5,
+            egui::Color32::from_black_alpha(16),
+        );
+        if picked || selected {
+            // 选中不套粗边，整张卡压深一档，再用 1px 深灰收口
+            painter.rect_filled(card, 9.5, egui::Color32::from_rgb(170, 174, 182));
+            painter.rect_filled(card.shrink(1.0), 9.0, egui::Color32::from_rgb(226, 228, 233));
+        } else if response.hovered() {
+            painter.rect_filled(card, 9.5, p.hover);
+        } else {
+            painter.rect_filled(card, 9.5, p.card);
+        }
+
+        // ---- 左侧：图片给缩略图，其余只给一个小图标
+        let text_left = if is_image {
+            let thumb_rect = egui::Rect::from_min_size(
+                egui::pos2(card.left() + 5.0, card.top() + 5.0),
+                egui::vec2(76.0, card.height() - 10.0),
+            );
+            match &thumb {
+                Some(texture) => {
+                    painter.rect_filled(thumb_rect, 7.0, p.hover);
+                    let native = texture.resolution_vec2();
+                    let scale = (thumb_rect.width() / native.x)
+                        .min(thumb_rect.height() / native.y)
+                        .max(0.01);
+                    let size = native * scale;
+                    let dst = egui::Rect::from_center_size(thumb_rect.center(), size);
+                    painter.with_clip_rect(thumb_rect).image(
+                        texture.id(),
+                        dst,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
+                None => {
+                    painter.rect_filled(thumb_rect, 7.0, p.hover);
+                    painter.text(
+                        thumb_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        icons::IMAGE.to_string(),
+                        icons::font(26.0),
+                        p.weak,
+                    );
+                }
+            }
+            thumb_rect.right() + 8.0
+        } else {
+            let icon = if item.pinned {
+                icons::STARS
+            } else {
+                match item.kind {
+                    ItemKind::Files => icons::FOLDER,
+                    ItemKind::Html | ItemKind::Rtf => icons::TYPE,
+                    _ => icons::FILE_TEXT,
+                }
+            };
+            let color = if item.pinned || selected {
+                p.accent
+            } else {
+                p.weak
+            };
+            // 小图标，只占左边一小块，不和图片抢同样大的位置
+            painter.text(
+                egui::pos2(card.left() + 13.0, card.top() + 6.0 + font * 0.5),
+                egui::Align2::CENTER_CENTER,
+                icon.to_string(),
+                icons::font(font + 2.0),
+                color,
+            );
+            card.left() + 26.0
+        };
+
+        // ---- 三行文字
+        let text_right = card.right() - 32.0;
+        // 图片的「图片 」两个字是废话，缩略图已经说明了
+        let title = if is_image {
+            item.preview.trim_start_matches("图片 ").to_owned()
+        } else {
+            item.preview.replace(['\n', '\r'], " ")
+        };
+        painter
+            .with_clip_rect(egui::Rect::from_min_max(
+                egui::pos2(text_left, card.top() + 2.0),
+                egui::pos2(text_right, card.top() + 2.0 + font * 1.35),
+            ))
+            .text(
+                egui::pos2(text_left, card.top() + 3.5),
+                egui::Align2::LEFT_TOP,
+                &title,
+                egui::FontId::proportional(font),
+                p.text,
+            );
+
+        let detail = card_detail(&item);
+        if !detail.is_empty() {
+            let top = card.top() + 6.0 + font * 1.38;
+            painter
+                .with_clip_rect(egui::Rect::from_min_max(
+                    egui::pos2(text_left, top),
+                    egui::pos2(text_right, top + font),
+                ))
+                .text(
+                    egui::pos2(text_left, top),
+                    egui::Align2::LEFT_TOP,
+                    &detail,
+                    egui::FontId::proportional(font - 3.0),
+                    p.weak,
+                );
+        }
+
+        let source = item.source_app.as_deref().unwrap_or("");
+        let meta = if source.is_empty() {
+            ago(item.created_at)
+        } else {
+            format!("{source}  ·  {}", ago(item.created_at))
+        };
+        painter
+            .with_clip_rect(egui::Rect::from_min_max(
+                egui::pos2(text_left, card.bottom() - 15.0),
+                egui::pos2(text_right, card.bottom()),
+            ))
+            .text(
+                egui::pos2(text_left, card.bottom() - 7.0),
+                egui::Align2::LEFT_CENTER,
+                &meta,
+                egui::FontId::proportional(font - 3.0),
+                p.weak,
+            );
+
+        // ---- 右上「⋯」/ 右下置顶（命中区 20，别把正文挤太窄）
+        let dots = egui::Rect::from_center_size(
+            egui::pos2(card.right() - 14.0, card.top() + 12.0),
+            egui::vec2(20.0, 20.0),
+        );
+        if response.hovered() {
+            painter.rect_filled(dots, 6.0, p.hover);
+        }
+        painter.text(
+            dots.center(),
+            egui::Align2::CENTER_CENTER,
+            icons::THREE_DOTS.to_string(),
+            icons::font(font - 1.0),
+            p.weak,
+        );
+
+        let pin = egui::Rect::from_center_size(
+            egui::pos2(card.right() - 14.0, card.bottom() - 12.0),
+            egui::vec2(20.0, 20.0),
+        );
+        if response.hovered() {
+            painter.rect_filled(pin, 6.0, p.hover);
+        }
+        painter.text(
+            pin.center(),
+            egui::Align2::CENTER_CENTER,
+            icons::PIN.to_string(),
+            icons::font(font - 2.0),
+            if item.pinned { p.accent } else { p.weak },
+        );
+
+        // 点击要分清落在「⋯ / 图钉 / 正文」
+        let at = ui.ctx().pointer_interact_pos();
+        let mut menu = None;
+        let mut row_menu = false;
+        let mut pin_clicked = false;
+        if response.clicked() {
+            if let Some(q) = at {
+                if dots.contains(q) {
+                    row_menu = true;
+                } else if pin.contains(q) {
+                    pin_clicked = true;
+                }
+            }
+        }
+        if pin_clicked {
+            menu = Some(RowClick::Pin(item.id));
+        }
+
+        let id = item.id;
+        let pinned = item.pinned;
+        response.context_menu(|ui| {
+            menu = row_menu_items(ui, pinned, id);
+        });
+
+        let mods = ui.input(|i| i.modifiers);
+        RowOut {
+            clicked: response.clicked() && !row_menu && !pin_clicked,
+            double: response.double_clicked(),
+            ctrl: mods.ctrl,
+            shift: mods.shift,
+            menu,
+            row_menu,
+        }
+    }
+
+    /// 单击：普通点 = 单选并清空多选；Ctrl = 加/减选；Shift = 连选一段。
+    fn apply_click(&mut self, pos: usize, shift: bool, ctrl: bool) {
+        if shift {
+            let start = self.anchor.unwrap_or(pos);
+            let (a, b) = if start <= pos { (start, pos) } else { (pos, start) };
+            self.picked.clear();
+            for i in a..=b {
+                if let Some(&idx) = self.visible.get(i) {
+                    self.picked.insert(self.items[idx].id);
+                }
+            }
+            self.selected = pos;
+            return;
+        }
+        if ctrl {
+            if let Some(&idx) = self.visible.get(pos) {
+                let id = self.items[idx].id;
+                if !self.picked.remove(&id) {
+                    self.picked.insert(id);
+                }
+            }
+            self.selected = pos;
+            self.anchor = Some(pos);
+            return;
+        }
+        self.selected = pos;
+        self.picked.clear();
+        self.anchor = Some(pos);
+    }
+
+    /// 记录窗口尺寸：变化后停手 500ms 才写盘，拖拽过程中不反复落配置。
+    fn track_size(&mut self, ctx: &egui::Context) {
+        let Some(size) = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size())) else {
+            return;
+        };
+        let (w, h) = (size.x.round(), size.y.round());
+        if w < 10.0 || h < 10.0 {
+            return;
+        }
+        if (w - self.last_size.0).abs() < 1.0 && (h - self.last_size.1).abs() < 1.0 {
+            return;
+        }
+        self.last_size = (w, h);
+        self.size_dirty_at =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    /// 清除对话框：照 Edge「清除浏览数据」的路子——先选时间段，再点两次确认。
+    fn clear_dialog(&mut self, ctx: &egui::Context) {
+        let p = theme::palette(self.dark());
+        let screen = ctx.content_rect();
+        const W: f32 = 400.0;
+
+        // 遮罩：把底下的列表挡住，避免误点
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::new("clear-mask"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) =
+                    ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(66));
+                if resp.clicked() {
+                    dismiss = true;
+                }
+            });
+        if dismiss {
+            self.clear_open = false;
+            self.clear_armed = None;
+            return;
+        }
+
+        let cutoff = self.clear_range.cutoff();
+        let include_pinned = !self.clear_keep_pinned;
+        let count = self
+            .store
+            .as_ref()
+            .map(|s| s.count_before(cutoff, include_pinned))
+            .unwrap_or(0);
+
+        let mut range = self.clear_range;
+        let mut keep = self.clear_keep_pinned;
+        let mut armed = self.clear_armed;
+        let mut cancel = false;
+        let mut do_clear = false;
+
+        let at = egui::pos2(screen.center().x - W / 2.0, screen.center().y - 180.0);
+        egui::Area::new(egui::Id::new("clear-dialog"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at)
+            .show(ctx, |ui| {
+                theme::card(&p, 12)
+                    .inner_margin(egui::Margin::symmetric(18, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(W - 6.0);
+                        ui.vertical(|ui| {
+                            ui.label(icons::colored_job(
+                                icons::TRASH,
+                                "清除剪贴板记录",
+                                16.0,
+                                p.text,
+                            ));
+                            ui.add_space(3.0);
+                            ui.label(
+                                egui::RichText::new("选一个时间段，这个范围内的记录会被删掉。")
+                                    .small()
+                                    .color(p.weak),
+                            );
+                            ui.add_space(10.0);
+                            for r in ClearRange::ALL {
+                                ui.selectable_value(&mut range, r, r.label());
+                            }
+                            ui.add_space(8.0);
+                            ui.checkbox(&mut keep, "保留置顶项");
+                            ui.add_space(6.0);
+                            let danger = egui::Color32::from_rgb(176, 44, 44);
+                            ui.label(
+                                egui::RichText::new(format!("将删除 {count} 条记录"))
+                                    .small()
+                                    .color(if count > 0 { p.text } else { p.weak }),
+                            );
+                            if keep != self.clear_keep_pinned {
+                                // 勾选变了，计数需要按新口径重算，下一帧再画
+                                ui.ctx().request_repaint();
+                            }
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                if icons::text_button(ui, icons::X_LG, "取消", "什么都不做")
+                                    .clicked()
+                                {
+                                    cancel = true;
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let armed_now = armed
+                                            .is_some_and(|t| std::time::Instant::now() < t);
+                                        let label = if armed_now {
+                                            "再点一次，确认清除"
+                                        } else {
+                                            "清除"
+                                        };
+                                        let button = egui::Button::new(icons::colored_job(
+                                            if armed_now { icons::WARN } else { icons::TRASH },
+                                            label,
+                                            14.0,
+                                            egui::Color32::WHITE,
+                                        ))
+                                        .fill(if armed_now {
+                                            danger
+                                        } else {
+                                            egui::Color32::from_rgb(140, 52, 52)
+                                        });
+                                        if ui.add(button).clicked() {
+                                            if armed_now {
+                                                do_clear = true;
+                                            } else {
+                                                armed = Some(
+                                                    std::time::Instant::now()
+                                                        + std::time::Duration::from_secs(3),
+                                                );
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                            if armed.is_some() {
+                                ui.ctx()
+                                    .request_repaint_after(std::time::Duration::from_millis(400));
+                                if armed
+                                    .is_some_and(|t| std::time::Instant::now() >= t)
+                                {
+                                    armed = None;
+                                }
+                            }
+                        });
+                    });
+            });
+
+        self.clear_range = range;
+        self.clear_keep_pinned = keep;
+        self.clear_armed = armed;
+        if cancel {
+            self.clear_open = false;
+            self.clear_armed = None;
+        }
+        if do_clear {
+            let outcome = match self.store.as_ref() {
+                Some(store) => {
+                    if keep {
+                        store.clear_before(cutoff).map_err(|e| e.to_string())
+                    } else {
+                        store.clear_before_all(cutoff).map_err(|e| e.to_string())
+                    }
+                }
+                None => Err("数据库没打开".to_owned()),
+            };
+            match outcome {
+                Ok(n) => {
+                    self.picked.clear();
+                    self.refresh();
+                    self.set_toast(format!("已清除 {n} 条"));
+                }
+                Err(err) => self.error = Some(format!("清除失败: {err}")),
+            }
+            self.clear_open = false;
+            self.clear_armed = None;
+        }
+    }
+}
+
+/// 单个条目这一帧的交互结果。
+struct RowOut {
+    clicked: bool,
+    double: bool,
+    ctrl: bool,
+    shift: bool,
+    menu: Option<RowClick>,
+    row_menu: bool,
+}
+
+/// 行菜单/右键菜单的共用内容。
+fn row_menu_items(ui: &mut egui::Ui, pinned: bool, id: i64) -> Option<RowClick> {
+    ui.set_width(MENU_W);
+    let mut picked = None;
+    if menu_row(ui, icons::CLIPBOARD, "粘贴") {
+        picked = Some(RowClick::Paste);
+        ui.close();
+    }
+    if menu_row(ui, icons::COPY, "复制") {
+        picked = Some(RowClick::Copy);
+        ui.close();
+    }
+    let (pin_icon, pin_text) = if pinned {
+        (icons::PIN, "取消置顶")
+    } else {
+        (icons::PIN, "置顶")
+    };
+    if menu_row(ui, pin_icon, pin_text) {
+        picked = Some(RowClick::Pin(id));
+        ui.close();
+    }
+    if menu_row(ui, icons::TRASH, "删除") {
+        picked = Some(RowClick::Delete(id));
+        ui.close();
+    }
+    ui.separator();
+    if menu_row(ui, icons::GEAR, "设置…") {
+        picked = Some(RowClick::Settings);
+        ui.close();
+    }
+    picked
+}
+
+fn load_texture(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let bytes = thumb_bytes(path)?;
+    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?;
+    let rgba = img.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    Some(ctx.load_texture(path, color, egui::TextureOptions::LINEAR))
+}
+
+/// 缩略图缓存：第一次见某张图就把 360px 的小图落到 `thumbs/`，
+/// 之后开面板只读小图——4K 截图每次现解 30MB 会把首屏拖成幻灯片。
+fn thumb_bytes(blob: &str) -> Option<Vec<u8>> {
+    let src_path = std::path::Path::new(blob);
+    let stem = src_path.file_stem()?.to_string_lossy().into_owned();
+    let dir = myco_core::paths::data_dir().join("thumbs");
+    let cached = dir.join(format!("{stem}.png"));
+    if let Ok(bytes) = std::fs::read(&cached) {
+        if !bytes.is_empty() {
+            return Some(bytes);
+        }
+    }
+    let raw = std::fs::read(src_path).ok()?;
+    let img = image::load_from_memory_with_format(&raw, image::ImageFormat::Png).ok()?;
+    let thumb = img.thumbnail(360, 360);
+    let mut out = std::io::Cursor::new(Vec::new());
+    thumb.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    let bytes = out.into_inner();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&cached, &bytes);
+    Some(bytes)
+}
+
+fn ago(ts: i64) -> String {
+    let delta = myco_core::db::now_ts() - ts;
+    if delta < 60 {
+        "刚刚".to_owned()
+    } else if delta < 3600 {
+        format!("{} 分钟前", delta / 60)
+    } else if delta < 86_400 {
+        format!("{} 小时前", delta / 3600)
+    } else {
+        format!("{} 天前", delta / 86_400)
+    }
+}
+
+// ---------------------------------------------------------------- 表情包页
+
+impl PanelApp {
+    /// 表情包 / 收藏图库：圆角卡片网格，左键复制、右键删除，
+    /// 顶部支持「从剪贴板添加」「导入文件夹」「打开目录」。
+    fn builtin_emoji_ui(&mut self, ui: &mut egui::Ui) {
+        // 内置表情就走 Unicode 文本：点一下把字符写进剪贴板，
+        // 粘到微信/文档里由系统渲染成彩色，不占磁盘也不模糊。
+        const BUILTIN: &[&str] = &[
+            "😀", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊", "😍", "🥰", "😘",
+            "😗", "😚", "😙", "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🤐",
+            "🤨", "😐", "😑", "😶", "😏", "😒", "🙄", "😬", "😌", "😔", "😪", "🤤", "😴", "😷",
+            "🤒", "🤕", "🤢", "🤮", "🥵", "🥶", "😵", "🤯", "🤠", "🥳", "😎", "🤓", "🧐", "😕",
+            "😟", "🙁", "😮", "😯", "😲", "😳", "🥺", "😦", "😧", "😨", "😰", "😥", "😢", "😭",
+            "😱", "😖", "😣", "😞", "😓", "😩", "😫", "🥱", "😤", "😡", "😠", "🤬", "😈", "💀",
+            "💩", "🤡", "👻", "👽", "🤖", "😺", "😸", "😹", "😻", "😼", "😽", "🙀", "😿", "😾",
+            "👍", "👎", "👏", "🙏", "💪", "👌", "✌", "🤝", "❤", "💔", "💯", "🔥", "✨", "🎉",
+            "🎊", "🌹", "🍺", "☕", "🍉", "🌙", "⭐", "✅", "❌", "❓", "❗", "💡",
+        ];
+
+        let card = egui::Color32::from_rgb(251, 251, 252);
+        let dim = egui::Color32::from_rgb(122, 122, 128);
+        let avail = ui.available_width();
+        let cols = ((avail + 6.0) / 46.0).floor().max(6.0) as usize;
+        let gap = 6.0;
+        let cell = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(34.0);
+
+        let mut copy: Option<&str> = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .max_height((ui.available_height() - 22.0).max(80.0))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+                let rows = (BUILTIN.len() + cols - 1) / cols;
+                for row in 0..rows {
+                    ui.horizontal(|ui| {
+                        for col in 0..cols {
+                            let Some(emoji) = BUILTIN.get(row * cols + col) else {
+                                continue;
+                            };
+                            let (rect, resp) =
+                                ui.allocate_exact_size(egui::vec2(cell, cell), egui::Sense::click());
+                            let fill = if resp.hovered() {
+                                egui::Color32::from_rgb(238, 241, 246)
+                            } else {
+                                card
+                            };
+                            ui.painter().rect_filled(rect, 9.0, fill);
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                emoji,
+                                egui::FontId::new(24.0, egui::FontFamily::Name("emoji".into())),
+                                egui::Color32::from_rgb(32, 32, 34),
+                            );
+                            if resp.clicked() {
+                                copy = Some(emoji);
+                            }
+                        }
+                    });
+                }
+            });
+
+        if let Some(emoji) = copy {
+            match myco_core::clipboard::write_text(emoji) {
+                Ok(_) => self.emoji_msg = Some(format!("已复制 {emoji}")),
+                Err(err) => self.emoji_msg = Some(format!("复制失败：{err}")),
+            }
+        }
+
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(
+                    self.emoji_msg
+                        .clone()
+                        .unwrap_or_else(|| format!("内置 {} 个表情，点一下复制", BUILTIN.len())),
+                )
+                .size(11.5)
+                .color(dim),
+            );
+        });
+    }
+
+    fn emoji_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let card = egui::Color32::from_rgb(251, 251, 252);
+        let line = egui::Color32::from_rgb(222, 222, 226);
+        let text = egui::Color32::from_rgb(32, 32, 34);
+        let dim = egui::Color32::from_rgb(122, 122, 128);
+        let accent = egui::Color32::from_rgb(26, 115, 232);
+
+        ui.painter().rect_filled(ui.max_rect(), 0.0, egui::Color32::TRANSPARENT);
+
+        // ---- 顶部：返回 + 两个分组（🙂 内置 / ♥ 收藏）+ 操作
+        ui.horizontal(|ui| {
+            if icons::icon_button(ui, icons::ARROW_LEFT, "返回历史").clicked() {
+                self.view = View::History;
+                self.emoji_msg = None;
+            }
+            for (tab, name) in [(0u8, "内置表情"), (1u8, "收藏表情")] {
+                let on = self.emoji_tab == tab;
+                let b = egui::Button::new(
+                    egui::RichText::new(name)
+                        .size(12.0)
+                        .color(if on { accent } else { dim }),
+                )
+                .fill(if on {
+                    egui::Color32::from_rgba_unmultiplied(26, 115, 232, 18)
+                } else {
+                    egui::Color32::TRANSPARENT
+                })
+                .stroke(if on {
+                    egui::Stroke::new(1.0, accent)
+                } else {
+                    egui::Stroke::NONE
+                })
+                .min_size(egui::vec2(0.0, 22.0));
+                if ui.add(b).clicked() {
+                    self.emoji_tab = tab;
+                    self.emoji_items = myco_core::emoji::list();
+                    self.emoji_msg = None;
+                }
+            }
+            if self.emoji_tab == 1 {
+                ui.label(
+                    egui::RichText::new(format!("{} 张", self.emoji_items.len()))
+                        .size(11.5)
+                        .color(dim),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new("点一下复制成文字")
+                        .size(11.5)
+                        .color(dim),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icons::icon_button(ui, icons::X_LG, "关闭（Esc）").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if icons::icon_button(ui, icons::FOLDER, "打开表情包目录").clicked() {
+                    let _ = myco_core::shell::open_path(&myco_core::emoji::dir());
+                }
+                if icons::icon_button(ui, icons::IMAGE, "导入文件夹").clicked() {
+                    let hwnd = myco_core::shell::foreground_window();
+                    if let Some(dir) = myco_core::shell::pick_folder(hwnd, "选择表情包文件夹") {
+                        match myco_core::emoji::import_folder(&dir, self.config.emoji_max_px) {
+                            Ok(n) => {
+                                self.emoji_items = myco_core::emoji::list();
+                                self.emoji_tab = 1;
+                                self.emoji_msg = Some(format!("已导入 {n} 张"));
+                            }
+                            Err(err) => self.emoji_msg = Some(format!("导入失败：{err}")),
+                        }
+                    }
+                }
+                if icons::icon_button(ui, icons::CLIPBOARD, "把剪贴板里的图片存成表情").clicked() {
+                    match myco_core::clipboard::read_image_png() {
+                        Some((bytes, _w, _h)) => {
+                            let max = if self.config.emoji_auto_compress {
+                                self.config.emoji_max_px
+                            } else {
+                                u32::MAX
+                            };
+                            match myco_core::emoji::import_png(&bytes, max, None) {
+                                Ok(_) => {
+                                    self.emoji_items = myco_core::emoji::list();
+                                    self.emoji_tab = 1;
+                                    self.emoji_msg = Some("已从剪贴板添加".to_owned());
+                                }
+                                Err(err) => self.emoji_msg = Some(format!("添加失败：{err}")),
+                            }
+                        }
+                        None => self.emoji_msg = Some("剪贴板里没有图片".to_owned()),
+                    }
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+
+        if self.emoji_tab == 0 {
+            self.builtin_emoji_ui(ui);
+            return;
+        }
+
+        if self.emoji_items.is_empty() {
+            let rect = ui.available_rect_before_wrap();
+            ui.painter().rect_filled(rect.shrink(2.0), 10.0, card);
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "还没有表情\n把图片拖进来、从剪贴板添加，或用截图工具栏的「收藏」按钮",
+                egui::FontId::proportional(13.0),
+                dim,
+            );
+            return;
+        }
+
+        // ---- 网格
+        let avail = ui.available_width();
+        let cols = ((avail + 8.0) / 96.0).floor().max(2.0) as usize;
+        let gap = 8.0;
+        let cell = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(56.0);
+
+        let mut copy_now: Option<std::path::PathBuf> = None;
+        let mut delete_now: Option<std::path::PathBuf> = None;
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .max_height((ui.available_height() - 24.0).max(60.0))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+                let rows = (self.emoji_items.len() + cols - 1) / cols;
+                for row in 0..rows {
+                    ui.horizontal(|ui| {
+                        for col in 0..cols {
+                            let idx = row * cols + col;
+                            let Some(item) = self.emoji_items.get(idx).cloned() else {
+                                continue;
+                            };
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(cell, cell),
+                                egui::Sense::click(),
+                            );
+                            // 圆角卡 + 投影，跟历史卡片一套语言
+                            ui.painter().rect_filled(
+                                rect.translate(egui::vec2(0.0, 1.5)),
+                                11.0,
+                                egui::Color32::from_black_alpha(12),
+                            );
+                            let fill = if resp.hovered() {
+                                egui::Color32::from_rgb(243, 244, 247)
+                            } else {
+                                card
+                            };
+                            ui.painter().rect_filled(rect, 10.0, fill);
+                            ui.painter().rect_filled(
+                                rect,
+                                10.0,
+                                egui::Color32::TRANSPARENT,
+                            );
+
+                            // 纹理按需加载
+                            let tex = self.emoji_tex.entry(item.path.clone()).or_insert_with(|| {
+                                let (rgba, w, h) = myco_core::emoji::load_rgba(&item.path)
+                                    .unwrap_or_else(|| (vec![0, 0, 0, 0], 1, 1));
+                                let img = egui::ColorImage::from_rgba_unmultiplied(
+                                    [w as usize, h as usize],
+                                    &rgba,
+                                );
+                                ctx.load_texture(
+                                    item.path.to_string_lossy(),
+                                    img,
+                                    egui::TextureOptions::LINEAR,
+                                )
+                            });
+                            let inner = rect.shrink(8.0);
+                            let native = tex.size_vec2();
+                            let k = (inner.width() / native.x)
+                                .min(inner.height() / native.y)
+                                .min(1.0);
+                            let size = native * k;
+                            let dst = egui::Rect::from_center_size(inner.center(), size);
+                            ui.painter().with_clip_rect(inner).image(
+                                tex.id(),
+                                dst,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+
+                            if resp.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    10.0,
+                                    egui::Color32::from_rgba_unmultiplied(26, 115, 232, 16),
+                                );
+                                // 角落的小删除点
+                                let x = egui::Rect::from_center_size(
+                                    egui::pos2(rect.right() - 13.0, rect.top() + 13.0),
+                                    egui::vec2(16.0, 16.0),
+                                );
+                                ui.painter().circle_filled(
+                                    x.center(),
+                                    8.0,
+                                    egui::Color32::from_rgba_unmultiplied(0, 0, 0, 40),
+                                );
+                                ui.painter().text(
+                                    x.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    icons::X_LG.to_string(),
+                                    icons::font(11.0),
+                                    egui::Color32::WHITE,
+                                );
+                            }
+
+                            let tip = format!(
+                                "{}  ·  {}×{}  ·  {}",
+                                item.name,
+                                item.w,
+                                item.h,
+                                if item.bytes >= 1024 {
+                                    format!("{} KB", item.bytes / 1024)
+                                } else {
+                                    format!("{} B", item.bytes)
+                                }
+                            );
+                            let resp = resp.on_hover_text(tip);
+                            if resp.clicked() {
+                                if resp.hover_pos().map_or(false, |pos| {
+                                    pos.x > rect.right() - 22.0 && pos.y < rect.top() + 22.0
+                                }) {
+                                    delete_now = Some(item.path.clone());
+                                } else {
+                                    copy_now = Some(item.path.clone());
+                                }
+                            }
+                            if resp.secondary_clicked() {
+                                delete_now = Some(item.path.clone());
+                            }
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+            });
+
+        if let Some(path) = copy_now {
+            match myco_core::emoji::load_rgba(&path) {
+                Some((rgba, w, h)) => {
+                    let mut bgra = Vec::with_capacity(rgba.len());
+                    for px in rgba.chunks_exact(4) {
+                        bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                    }
+                    match myco_core::clipboard::write_image_bgra(&bgra, w, h) {
+                        Ok(_) => {
+                            self.emoji_msg = Some("已复制到剪贴板，直接 Ctrl+V 即可".to_owned());
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(err) => self.emoji_msg = Some(format!("复制失败：{err}")),
+                    }
+                }
+                None => self.emoji_msg = Some("读不出这张图".to_owned()),
+            }
+        }
+        if let Some(path) = delete_now {
+            match myco_core::emoji::remove(&path) {
+                Ok(_) => {
+                    self.emoji_tex.remove(&path);
+                    self.emoji_items = myco_core::emoji::list();
+                    self.emoji_msg = Some("已删除".to_owned());
+                }
+                Err(err) => self.emoji_msg = Some(format!("删除失败：{err}")),
+            }
+        }
+
+        // ---- 拖入图片：直接入库
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            let max = if self.config.emoji_auto_compress {
+                self.config.emoji_max_px
+            } else {
+                u32::MAX
+            };
+            let mut n = 0;
+            for p in dropped {
+                if myco_core::emoji::import_path(&p, max).is_ok() {
+                    n += 1;
+                }
+            }
+            self.emoji_items = myco_core::emoji::list();
+            self.emoji_msg = Some(format!("已拖入 {n} 张"));
+        }
+
+        // ---- 底部提示
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let msg = self
+                .emoji_msg
+                .clone()
+                .unwrap_or_else(|| "左键复制 · 右键删除 · 直接把图片拖进窗口也能加".to_owned());
+            let color = if self.emoji_msg.is_some() { accent } else { dim };
+            ui.label(egui::RichText::new(msg).size(11.5).color(color));
+        });
+        let _ = line;
+    }
+}

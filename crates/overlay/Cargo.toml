@@ -1,0 +1,15 @@
+[package]
+name = "myco-overlay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "myco-overlay"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+myco-core.workspace = true
+myco-capture.workspace = true
+windows-sys.workspace = true

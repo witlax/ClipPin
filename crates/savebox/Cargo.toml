@@ -1,0 +1,18 @@
+[package]
+name = "myco-save"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "myco-save"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+egui.workspace = true
+eframe.workspace = true
+windows-sys.workspace = true
+myco-core.workspace = true
+myco-capture.workspace = true

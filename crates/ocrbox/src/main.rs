@@ -1,0 +1,570 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! 截图 OCR 窗口（PixPin 风格）：左边原图，右边识别结果。
+//!
+//! 由覆盖层在按下「识别文字」时拉起：`myco-ocr <源PNG>`。
+//! 识别用 Windows 自带的 `Windows.Media.Ocr`，不额外打包模型，
+//! 不联网、不占体积；系统没装语言包时会退回英文引擎。
+
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::OnceLock;
+
+use anyhow::{Context, Result};
+use myco_capture::screen::load_png;
+
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+const BG: egui::Color32 = egui::Color32::from_rgba_premultiplied(238, 238, 239, 244);
+const CARD: egui::Color32 = egui::Color32::from_rgb(251, 251, 252);
+const LINE: egui::Color32 = egui::Color32::from_rgb(222, 222, 226);
+const TEXT: egui::Color32 = egui::Color32::from_rgb(32, 32, 34);
+const DIM: egui::Color32 = egui::Color32::from_rgb(122, 122, 128);
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(26, 115, 232);
+
+const W: f32 = 900.0;
+const H: f32 = 560.0;
+
+static SCALE: OnceLock<f32> = OnceLock::new();
+
+fn sc(v: f32) -> f32 {
+    v * SCALE.get().copied().unwrap_or(1.0)
+}
+
+/// 排版模式：识别结果怎么断行。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// 一行一行照抄，最接近原图版式
+    Raw,
+    /// 段落合并：行尾没有句末标点就接着往下连
+    Para,
+    /// 去掉中文之间的多余空格
+    Tight,
+}
+
+impl Layout {
+    fn label(self) -> &'static str {
+        match self {
+            Layout::Raw => "保留换行",
+            Layout::Para => "合并段落",
+            Layout::Tight => "去多余空格",
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let path = std::env::args()
+        .nth(1)
+        .context("用法：myco-ocr <图片路径>")?;
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        let _ = pt;
+    }
+    let scale = system_scale();
+    let _ = SCALE.set(scale);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([W * scale, H * scale])
+            .with_min_inner_size([520.0 * scale, 360.0 * scale])
+            .with_title("PickBoard 文字识别")
+            .with_decorations(true),
+        ..Default::default()
+    };
+    let app = OcrApp::new(path);
+    eframe::run_native(
+        "PickBoard 文字识别",
+        options,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_pixels_per_point(1.0);
+            install_fonts(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let candidates = [
+        "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\msyhbd.ttc",
+        "C:\\Windows\\Fonts\\simhei.ttf",
+        "C:\\Windows\\Fonts\\simsun.ttc",
+    ];
+    if let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) {
+        fonts
+            .font_data
+            .insert("cjk".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .insert(0, "cjk".to_owned());
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+fn system_scale() -> f32 {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX};
+    unsafe {
+        let dc = GetDC(std::ptr::null_mut());
+        if dc.is_null() {
+            return 1.0;
+        }
+        let dpi = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32;
+        ReleaseDC(std::ptr::null_mut(), dc);
+        (dpi / 96.0).clamp(1.0, 3.0)
+    }
+}
+
+// ---------------------------------------------------------------- OCR 引擎
+
+/// 用系统 OCR 识别整张图，按行返回。
+fn recognize(path: &str) -> Result<Vec<String>> {
+    use windows::core::HSTRING;
+    use windows::Globalization::Language;
+    use windows::Graphics::Imaging::BitmapDecoder;
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::{FileAccessMode, StorageFile};
+
+    // WinRT 的异步调用在 MTA 线程上可以直接 .join() 阻塞等待
+    let _ = windows::core::init_mta();
+
+    unsafe {
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))
+            .context("打开图片失败")?
+            .join()
+            .context("打开图片失败")?;
+        let stream = file
+            .OpenAsync(FileAccessMode::Read)
+            .context("读取图片失败")?
+            .join()
+            .context("读取图片失败")?;
+        let decoder = BitmapDecoder::CreateAsync(&stream)
+            .context("解码图片失败")?
+            .join()
+            .context("解码图片失败")?;
+        let bitmap = decoder
+            .GetSoftwareBitmapAsync()
+            .context("转位图失败")?
+            .join()
+            .context("转位图失败")?;
+
+        // 优先用户配置语言，失败再按中文、英文兜底
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages().or_else(|_| {
+            let lang = Language::CreateLanguage(&HSTRING::from("zh-Hans-CN"))?;
+            OcrEngine::TryCreateFromLanguage(&lang)
+        })
+        .or_else(|_| {
+            let lang = Language::CreateLanguage(&HSTRING::from("en-US"))?;
+            OcrEngine::TryCreateFromLanguage(&lang)
+        })
+        .context("系统没有可用的 OCR 语言包")?;
+
+        let result = engine
+            .RecognizeAsync(&bitmap)
+            .context("识别失败")?
+            .join()
+            .context("识别失败")?;
+        let lines = result.Lines().context("读取识别结果失败")?;
+        let mut out = Vec::new();
+        for line in lines {
+            out.push(line.Text().map(|t| t.to_string_lossy()).unwrap_or_default());
+        }
+        Ok(out)
+    }
+}
+
+/// 按用户选的方式把若干行拼成一段文本。
+fn relayout(lines: &[String], mode: Layout) -> String {
+    match mode {
+        Layout::Raw => lines.join("\n"),
+        Layout::Para => {
+            let mut out = String::new();
+            for line in lines {
+                let t = line.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if out.is_empty() {
+                    out.push_str(t);
+                    continue;
+                }
+                let ends = t
+                    .chars()
+                    .last()
+                    .map(|c| "。！？.!?：:；;".contains(c))
+                    .unwrap_or(false);
+                // 上一句已经收尾就另起一段，否则直接接上
+                let prev_end = out
+                    .chars()
+                    .last()
+                    .map(|c| "。！？.!?：:；;".contains(c))
+                    .unwrap_or(false);
+                if prev_end {
+                    out.push('\n');
+                } else if out.chars().last().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+                    && t.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+                {
+                    out.push(' ');
+                }
+                out.push_str(t);
+                if ends && out.len() > 0 {
+                    // 句子结束，下一行另起段（Para 模式靠 prev_end 判断）
+                }
+            }
+            out
+        }
+        Layout::Tight => {
+            let joined = lines.join("\n");
+            let mut out = String::with_capacity(joined.len());
+            let mut prev: Option<char> = None;
+            for ch in joined.chars() {
+                if ch == ' ' {
+                    let next_is_cjk = false;
+                    let prev_cjk = prev.map(is_cjk).unwrap_or(false);
+                    if prev_cjk || next_is_cjk {
+                        continue;
+                    }
+                }
+                out.push(ch);
+                prev = Some(ch);
+            }
+            out
+        }
+    }
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3000..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+}
+
+fn set_clipboard(text: &str) -> bool {
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = utf16.len() * 2;
+        let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if h.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let p = GlobalLock(h);
+        std::ptr::copy_nonoverlapping(utf16.as_ptr(), p as *mut u16, utf16.len());
+        GlobalUnlock(h);
+        SetClipboardData(13, h); // CF_UNICODETEXT
+        CloseClipboard();
+        true
+    }
+}
+
+// ---------------------------------------------------------------- 窗口
+
+struct OcrApp {
+    path: PathBuf,
+    texture: Option<egui::TextureHandle>,
+    image_size: (u32, u32),
+    lines: Vec<String>,
+    text: String,
+    mode: Layout,
+    busy: bool,
+    rx: Option<Receiver<Result<Vec<String>>>>,
+    status: String,
+    error: Option<String>,
+    first_frame: bool,
+}
+
+impl OcrApp {
+    fn new(path: String) -> Self {
+        let path = PathBuf::from(path);
+        let mut app = Self {
+            path,
+            texture: None,
+            image_size: (0, 0),
+            lines: Vec::new(),
+            text: String::new(),
+            mode: Layout::Raw,
+            busy: true,
+            rx: None,
+            status: "正在识别…".to_owned(),
+            error: None,
+            first_frame: true,
+        };
+        app.start();
+        app
+    }
+
+    fn start(&mut self) {
+        let path = self.path.to_string_lossy().to_string();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(recognize(&path));
+        });
+        self.rx = Some(rx);
+        self.busy = true;
+        self.status = "正在识别…".to_owned();
+        self.error = None;
+    }
+
+    fn load_preview(&mut self, ctx: &egui::Context) {
+        if self.texture.is_some() {
+            return;
+        }
+        let Ok(frame) = load_png(&self.path.to_string_lossy()) else {
+            return;
+        };
+        let mut rgba = Vec::with_capacity(frame.bgra.len());
+        for px in frame.bgra.chunks_exact(4) {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        }
+        self.image_size = (frame.width, frame.height);
+        let img = egui::ColorImage::from_rgba_unmultiplied(
+            [frame.width as usize, frame.height as usize],
+            &rgba,
+        );
+        self.texture = Some(ctx.load_texture("shot", img, egui::TextureOptions::LINEAR));
+    }
+
+    fn poll(&mut self) {
+        let Some(rx) = &self.rx else { return };
+        match rx.try_recv() {
+            Ok(Ok(lines)) => {
+                self.lines = lines;
+                self.text = relayout(&self.lines, self.mode);
+                let words: usize = self.text.chars().count();
+                self.status = format!("识别完成 · {} 行 · {} 字符", self.lines.len(), words);
+                self.busy = false;
+                self.rx = None;
+            }
+            Ok(Err(err)) => {
+                self.error = Some(format!("{err:#}"));
+                self.status = "识别失败".to_owned();
+                self.busy = false;
+                self.rx = None;
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+impl eframe::App for OcrApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll();
+        self.load_preview(&ctx);
+
+        let painter = ui.painter().clone();
+        painter.rect_filled(ui.max_rect(), 0.0, BG);
+
+        egui::Panel::top("head")
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("文字识别")
+                            .size(sc(16.0))
+                            .strong()
+                            .color(TEXT),
+                    );
+                    ui.label(egui::RichText::new(&self.status).size(sc(12.0)).color(DIM));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new(
+                                egui::RichText::new("关闭").size(sc(12.5)).color(TEXT),
+                            ))
+                            .clicked()
+                        {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                });
+            });
+
+        egui::Panel::bottom("foot")
+            .frame(
+                egui::Frame::new()
+                    .fill(CARD)
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("排版").size(sc(12.0)).color(DIM));
+                    for mode in [Layout::Raw, Layout::Para, Layout::Tight] {
+                        let on = self.mode == mode;
+                        let btn = egui::Button::new(
+                            egui::RichText::new(mode.label())
+                                .size(sc(12.5))
+                                .color(if on { ACCENT } else { TEXT }),
+                        )
+                        .fill(if on {
+                            egui::Color32::from_rgb(232, 240, 254)
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            if on { ACCENT } else { LINE },
+                        ));
+                        if ui.add(btn).clicked() {
+                            self.mode = mode;
+                            self.text = relayout(&self.lines, self.mode);
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let copy = egui::Button::new(
+                            egui::RichText::new("复制")
+                                .size(sc(12.5))
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(ACCENT);
+                        if ui.add(copy).clicked() && set_clipboard(&self.text) {
+                            self.status = "已复制到剪贴板".to_owned();
+                        }
+                        if ui
+                            .add(egui::Button::new(
+                                egui::RichText::new("保存为 txt").size(sc(12.5)).color(TEXT),
+                            ))
+                            .clicked()
+                        {
+                            self.save_txt();
+                        }
+                        if ui
+                            .add(egui::Button::new(
+                                egui::RichText::new("重新识别").size(sc(12.5)).color(TEXT),
+                            ))
+                            .clicked()
+                        {
+                            self.start();
+                        }
+                    });
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ui, |ui| {
+                let total = ui.available_width();
+                let left_w = (total * 0.44).max(sc(220.0));
+                ui.horizontal_top(|ui| {
+                    // 左：原图
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(left_w, ui.available_height()),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rect, sc(8.0), CARD);
+                    ui.painter().rect_stroke(
+                        rect,
+                        sc(8.0),
+                        egui::Stroke::new(1.0, LINE),
+                        egui::StrokeKind::Inside,
+                    );
+                    if let Some(tex) = &self.texture {
+                        let inner = rect.shrink(sc(10.0));
+                        let native = tex.size_vec2();
+                        let k = (inner.width() / native.x)
+                            .min(inner.height() / native.y)
+                            .min(1.0);
+                        let size = native * k;
+                        let dst = egui::Rect::from_center_size(inner.center(), size);
+                        ui.painter().with_clip_rect(inner).image(
+                            tex.id(),
+                            dst,
+                            egui::Rect::from_min_max(
+                                egui::pos2(0.0, 0.0),
+                                egui::pos2(1.0, 1.0),
+                            ),
+                            egui::Color32::WHITE,
+                        );
+                    } else {
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "载入预览…",
+                            egui::FontId::proportional(sc(13.0)),
+                            DIM,
+                        );
+                    }
+
+                    ui.add_space(sc(12.0));
+
+                    // 右：识别结果
+                    egui::Frame::new()
+                        .fill(CARD)
+                        .stroke(egui::Stroke::new(1.0, LINE))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.set_min_height(ui.available_height() - sc(4.0));
+                            if let Some(err) = &self.error {
+                                ui.label(
+                                    egui::RichText::new(err)
+                                        .size(sc(12.5))
+                                        .color(egui::Color32::from_rgb(190, 50, 50)),
+                                );
+                            }
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.text)
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(16)
+                                        .font(egui::FontId::proportional(sc(14.0)))
+                                        .text_color(TEXT),
+                                );
+                            });
+                        });
+                });
+            });
+
+        if self.first_frame {
+            self.first_frame = false;
+            ui.ctx().request_repaint();
+        }
+        if self.busy {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+}
+
+impl OcrApp {
+    fn save_txt(&mut self) {
+        let dir = myco_core::paths::config_path();
+        let base = dir
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let name = self
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "ocr".to_owned());
+        let out = base.join(format!("{name}.txt"));
+        match std::fs::write(&out, &self.text) {
+            Ok(_) => self.status = format!("已保存到 {}", out.display()),
+            Err(err) => self.error = Some(format!("保存失败：{err}")),
+        }
+    }
+}

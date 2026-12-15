@@ -1,0 +1,14 @@
+[package]
+name = "myco-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+toml.workspace = true
+rusqlite.workspace = true
+image.workspace = true
+postcard.workspace = true
+windows-sys.workspace = true

@@ -1,0 +1,17 @@
+//! myco 核心库：与 UI 无关的模型、存储、配置与平台剪贴板操作。
+
+pub mod autostart;
+pub mod clipboard;
+pub mod config;
+pub mod db;
+pub mod emoji;
+pub mod hash;
+pub mod hotkey;
+pub mod image_util;
+pub mod ipc;
+pub mod model;
+pub mod paths;
+pub mod pinyin;
+pub mod sensitive;
+pub mod shell;
+pub mod timefmt;

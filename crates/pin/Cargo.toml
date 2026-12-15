@@ -1,0 +1,15 @@
+[package]
+name = "myco-pin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "myco-pin"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+myco-core.workspace = true
+myco-capture.workspace = true
+windows-sys.workspace = true

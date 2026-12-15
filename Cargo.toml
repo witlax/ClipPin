@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/capture",
+    "crates/daemon",
+    "crates/panel",
+    "crates/overlay",
+    "crates/pin",
+    "crates/savebox",
+    "crates/ocrbox",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg"] }
+postcard = { version = "1", features = ["use-std"] }
+egui = "0.38"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+windows = { version = "0.101", features = [
+    "Foundation",
+    "Globalization",
+    "Storage",
+    "Storage_Streams",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Foundation_Collections",
+] }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_IO",
+    "Win32_System_Registry",
+    "Win32_System_Com",
+    "Win32_System_Time",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+] }
+
+myco-core = { path = "crates/core" }
+myco-capture = { path = "crates/capture" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+opt-level = 3
