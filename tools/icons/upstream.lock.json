@@ -7,16 +7,16 @@
   "codepointBase": "0xf0000",
   "glyphCount": 71,
   "fontFile": "crates/ui-kit/assets/icons.ttf",
-  "fontBytes": 12960,
-  "sha256": "fbfe183263736fce2a78f717b4e53c2e3c2f9a257c68d10f4b2b5914b39861bb",
-  "fnv1a64": "0xf629f3b3ef60950a",
+  "fontBytes": 12912,
+  "sha256": "58795f6d386294807f8ba7fc4b6de04b2ade13e8b490f8696f97cde98effb622",
+  "fnv1a64": "0xfe0c638da3152f0a",
   "license": "Apache-2.0 (project-owned outlines)",
   "sourceNote": "Self-authored offline glyph set following the plan's 20 DIP regular-grid icon direction. Network access was unavailable in the build environment, so Microsoft Fluent SVG assets could not be fetched; no Fluent or Bootstrap artwork is included. See README.md.",
   "glyphs": [
     {
       "name": "Move",
       "code": "U+F0000",
-      "description": "四向箭头（移动选区）",
+      "description": "鼠标指针（移动选区）",
       "nonEmpty": true
     },
     {

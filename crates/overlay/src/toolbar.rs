@@ -38,6 +38,7 @@ pub enum Group {
 }
 
 /// 次级设置行里的一项（颜色、粗细）。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opt {
     Dec,
@@ -60,6 +61,8 @@ pub enum Btn {
     PopTool(usize),
     PopColor(usize),
     Opt(Opt),
+    /// 参数行里的粗细/字号滑杆（拖动或点击轨道）
+    Slider,
     Width(i32),
     Undo,
     Redo,
@@ -86,6 +89,7 @@ impl Btn {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
                 None => "取色器抓到的颜色".into(),
             },
+            Btn::Slider => "拖动调整粗细 / 字号".into(),
             Btn::Opt(Opt::Dec) => "变细 / 变小  [".into(),
             Btn::Opt(Opt::Inc) => "加粗 / 变大  ]".into(),
             Btn::Opt(Opt::Color(i)) => match PALETTE.get(i) {
@@ -230,12 +234,12 @@ fn full_slots() -> Vec<Slot> {
             sep_after: false,
         },
         Slot {
-            btn: Btn::Close,
+            btn: Btn::Copy,
             dip: BTN_DIP,
             sep_after: false,
         },
         Slot {
-            btn: Btn::Copy,
+            btn: Btn::Close,
             dip: BTN_DIP,
             sep_after: false,
         },
@@ -432,28 +436,31 @@ pub fn compute_layout(
         Some((group, prect, citems))
     });
 
-    // 次级设置行：标注工具选中才出现。
+    // 次级设置行：标注工具选中才出现，胶囊条在主条下方居中。
     let opt = opt_slots(tool).map(|slot_defs| {
         let label = opt_label(tool, width_px);
-        let char_w = m.px(12.0);
-        let label_w = label.chars().count() as i32 * char_w + m.px(10.0);
+        let char_w = m.px(8.0);
+        let label_w = label.chars().count() as i32 * char_w + m.px(8.0);
         let content: i32 = slot_defs.iter().map(|(_, w)| m.px(*w)).sum();
         let ow = pad + label_w + content + sep_w + pad;
         let opt_h = m.px(OPT_H);
-        let mut oy = by + bar_h + m.px(6.0);
+        let mut oy = by + bar_h + m.px(8.0);
         if oy + opt_h > wb - safe {
-            oy = by - opt_h - m.px(6.0);
+            oy = by - opt_h - m.px(8.0);
         }
         oy = oy.clamp(wt + safe, (wb - opt_h - safe).max(wt + safe));
         let ox_min = wl + safe;
         let ox_max = (wr - ow - safe).max(ox_min);
-        let ox = bx.clamp(ox_min, ox_max);
+        // 相对主条居中，夹在工作区内
+        let centered = bx + (bw - ow) / 2;
+        let ox = centered.clamp(ox_min, ox_max);
         let outer = (ox, oy, ox + ow, oy + opt_h);
         let label_rect = (ox + pad, oy, ox + pad + label_w, oy + opt_h);
         let mut items = Vec::with_capacity(slot_defs.len());
         let mut x = ox + pad + label_w;
         for (i, (btn, w)) in slot_defs.iter().enumerate() {
-            if i == 2 {
+            if i == 1 {
+                // 滑杆与色点之间一条竖分隔线
                 x += sep_w;
             }
             let wpx = m.px(*w);
@@ -493,8 +500,8 @@ fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
     if !on {
         return None;
     }
-    let mut slots = vec![(Btn::Opt(Opt::Dec), 32.0), (Btn::Opt(Opt::Inc), 32.0)];
-    for i in 0..=PALETTE.len() {
+    let mut slots = vec![(Btn::Slider, 104.0)];
+    for i in 0..PALETTE.len() {
         slots.push((Btn::Opt(Opt::Color(i)), 32.0));
     }
     Some(slots)
@@ -502,9 +509,29 @@ fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
 
 fn opt_label(tool: Tool, width_px: i32) -> String {
     match tool {
-        Tool::Text | Tool::Number => format!("字号 {}", width_px + 12),
-        _ => format!("粗细 {}", width_px),
+        Tool::Text | Tool::Number => format!("字号 {} px", width_px + 12),
+        _ => format!("{} px", width_px),
     }
+}
+
+/// 参数行滑杆的轨道矩形（命中区）。
+fn slider_track(bar: &Bar) -> Option<Rect> {
+    bar.opts.as_ref().and_then(|row| {
+        row.items
+            .iter()
+            .find(|(b, _)| *b == Btn::Slider)
+            .map(|(_, r)| *r)
+    })
+}
+
+/// 指针 x 对应的线宽/字号档位（1..=12）；不在滑杆上返回 None。
+pub fn slider_value_at(bar: &Bar, x: i32) -> Option<i32> {
+    let track = slider_track(bar)?;
+    let inner_left = track.0 + (track.2 - track.0) / 10;
+    let inner_right = track.2 - (track.2 - track.0) / 10;
+    let span = (inner_right - inner_left).max(1);
+    let t = ((x - inner_left).clamp(0, span) as f32) / span as f32;
+    Some((1.0 + t * 11.0).round() as i32)
 }
 
 fn tool_of(btn: Btn) -> Option<Tool> {
@@ -552,6 +579,7 @@ fn group_active(app: &App, group: Group) -> bool {
 const FG: [u8; 3] = Role::TextPrimary.rgb(Theme::Light);
 const FG_DIM: [u8; 3] = Role::TextSecondary.rgb(Theme::Light);
 const ACCENT: [u8; 3] = Role::Accent.rgb(Theme::Light);
+const SELECTED_FILL: [u8; 3] = Role::SelectedFill.rgb(Theme::Light);
 const CARD: [u8; 3] = Role::Surface.rgb(Theme::Light);
 
 pub struct Tint {
@@ -751,10 +779,10 @@ pub fn build(app: &App) -> Option<Draw> {
             }
             _ => {}
         }
-        if hovered {
+        if active {
+            d.tint(shrink(*r, 1), radius_btn, SELECTED_FILL, 255);
+        } else if hovered {
             d.tint(shrink(*r, 1), radius_btn, [0, 0, 0], 16);
-        } else if active {
-            d.tint(shrink(*r, 1), radius_btn, ACCENT, 24);
         }
         let fg = if active { ACCENT } else { FG };
         let center = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
@@ -800,7 +828,7 @@ pub fn build(app: &App) -> Option<Draw> {
             Btn::Save => d.glyph(action(ActionId::SaveAs).icon.code(), *r, glyph_size, fg),
             Btn::Ocr => d.glyph(action(ActionId::Ocr).icon.code(), *r, glyph_size, fg),
             Btn::Emoji => d.glyph(action(ActionId::Collect).icon.code(), *r, glyph_size, fg),
-            Btn::CollectEmoji | Btn::CollectFolder | Btn::Opt(_) => {}
+            Btn::CollectEmoji | Btn::CollectFolder | Btn::Opt(_) | Btn::Slider => {}
             Btn::Pin => d.glyph(action(ActionId::Pin).icon.code(), *r, glyph_size, fg),
             Btn::Scroll => d.glyph(
                 action(ActionId::ScrollCapture).icon.code(),
@@ -854,41 +882,103 @@ pub fn build(app: &App) -> Option<Draw> {
             d.texts.push(Text {
                 rect: *lr,
                 body: label.clone(),
-                size: m.px(Metrics::FONT_SECONDARY),
+                size: m.px(13.0),
                 rgb: FG_DIM,
             });
         }
         for (btn, r) in &row.items {
             let hovered = app.hover == Some(*btn);
-            if hovered {
-                d.tint(shrink(*r, 2), radius_btn, [0, 0, 0], 16);
-            }
             let c = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
             match btn {
-                Btn::Opt(Opt::Dec) => d.glyph(ico::DASH, *r, glyph_small, FG),
-                Btn::Opt(Opt::Inc) => d.glyph(ico::PLUS, *r, glyph_small, FG),
+                Btn::Slider => {
+                    // 滑杆：底线 + 已填充段 + 圆形滑块
+                    let margin = (r.2 - r.0) / 10;
+                    let left = r.0 + margin;
+                    let right = r.2 - margin;
+                    let cy = c.1;
+                    let track_h = (m.px(3.0).max(1) / 2).max(1);
+                    d.tint(
+                        (left, cy - track_h, right, cy + track_h + 1),
+                        track_h + 1,
+                        [0, 0, 0],
+                        26,
+                    );
+                    let t = ((app.width_px.clamp(1, 12) - 1) as f32) / 11.0;
+                    let kx = left + ((right - left) as f32 * t).round() as i32;
+                    if kx > left {
+                        d.tint(
+                            (left, cy - track_h, kx, cy + track_h + 1),
+                            track_h + 1,
+                            ACCENT,
+                            255,
+                        );
+                    }
+                    let knob = m.px(7.0);
+                    d.tint(
+                        (kx - knob, cy - knob, kx + knob, cy + knob),
+                        knob,
+                        CARD,
+                        255,
+                    );
+                    let knob2 = m.px(5.0);
+                    d.tint(
+                        (kx - knob2, cy - knob2, kx + knob2, cy + knob2),
+                        knob2,
+                        ACCENT,
+                        255,
+                    );
+                }
                 Btn::Opt(Opt::Color(i)) => {
                     let rgb = PALETTE.get(*i).copied().unwrap_or(app.custom);
                     let picked = *i == app.color_index;
-                    let ring = m.px(11.0);
                     let dot = m.px(8.0);
                     if picked {
+                        // 选中色点：白底描边环 + 对勾
+                        let ring = m.px(12.0);
                         d.tint(
                             (c.0 - ring, c.1 - ring, c.0 + ring, c.1 + ring),
                             ring,
-                            ACCENT,
-                            34,
+                            CARD,
+                            255,
                         );
-                    }
-                    d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, rgb, 255);
-                    if picked {
-                        let inner = m.px(3.5);
                         d.tint(
-                            (c.0 - inner, c.1 - inner, c.0 + inner, c.1 + inner),
-                            inner,
-                            [255, 255, 255],
-                            220,
+                            (
+                                c.0 - ring + 2,
+                                c.1 - ring + 2,
+                                c.0 + ring - 2,
+                                c.1 + ring - 2,
+                            ),
+                            ring - 2,
+                            rgb,
+                            255,
                         );
+                        d.glyph(
+                            pickboard_ui_kit::IconId::Check.code(),
+                            (
+                                c.0 - m.px(7.0),
+                                c.1 - m.px(7.0),
+                                c.0 + m.px(7.0),
+                                c.1 + m.px(7.0),
+                            ),
+                            m.px(12.0),
+                            [255, 255, 255],
+                        );
+                    } else if hovered {
+                        let hover_dot = m.px(11.0);
+                        d.tint(
+                            (
+                                c.0 - hover_dot,
+                                c.1 - hover_dot,
+                                c.0 + hover_dot,
+                                c.1 + hover_dot,
+                            ),
+                            hover_dot,
+                            [0, 0, 0],
+                            16,
+                        );
+                        d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, rgb, 255);
+                    } else {
+                        d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, rgb, 255);
                     }
                 }
                 _ => {}
@@ -1083,7 +1173,7 @@ mod tests {
             .items
             .iter()
             .any(|(b, _)| matches!(b, Btn::Group(Group::More))));
-        // 最右是复制，复制左侧是保存，关闭在复制右侧? 设计为复制在关闭左、主按钮在右端组
+        // 参考图顺序：保存 → 复制（实心主按钮）→ 关闭（最右）
         let copy = bar
             .items
             .iter()
@@ -1096,7 +1186,16 @@ mod tests {
             .find(|(b, _)| matches!(b, Btn::Close))
             .unwrap()
             .1;
-        assert!(copy.0 > close.0, "复制位于主操作区右端（关闭之前更醒目）");
+        let save = bar
+            .items
+            .iter()
+            .find(|(b, _)| matches!(b, Btn::Save))
+            .unwrap()
+            .1;
+        assert!(
+            save.0 < copy.0 && copy.0 < close.0,
+            "保存、复制、关闭顺序与参考图一致"
+        );
     }
 
     #[test]
@@ -1190,11 +1289,20 @@ mod tests {
         );
         let row = bar.opts.as_ref().expect("画笔显示参数行");
         assert_eq!(row.outer.3 - row.outer.1, 36, "参数行 36 DIP");
-        assert!(row.label.as_ref().unwrap().1.starts_with("粗细"));
+        assert_eq!(row.label.as_ref().unwrap().1, "3 px");
+        assert!(row.items.iter().any(|(b, _)| matches!(b, Btn::Slider)));
         assert!(row
             .items
             .iter()
             .any(|(b, _)| matches!(b, Btn::Opt(Opt::Color(0)))));
+        assert_eq!(
+            row.items
+                .iter()
+                .filter(|(b, _)| matches!(b, Btn::Opt(_)))
+                .count(),
+            5
+        );
+        assert!(slider_value_at(&bar, 0).is_some());
         let text_bar = layout_at(
             (0, 0, 1920, 1040),
             (0, 0, 1920, 1040),
@@ -1250,6 +1358,29 @@ mod tests {
             (bar.outer.0 + bar.outer.2) / 2,
             (bar.outer.1 + bar.outer.3) / 2
         )));
+    }
+
+    #[test]
+    fn toolbar_slider_maps_pointer_to_width() {
+        let bar = layout_at(
+            (100, 100, 900, 600),
+            (0, 0, 1280, 1024),
+            1280,
+            1024,
+            1.0,
+            Tool::Pen,
+            None,
+        );
+        let row = bar.opts.as_ref().unwrap();
+        let track = row.items.iter().find(|(b, _)| *b == Btn::Slider).unwrap().1;
+        assert!(track.2 - track.0 >= 96, "滑杆命中区足够宽");
+        assert_eq!(slider_value_at(&bar, track.0), Some(1));
+        assert_eq!(slider_value_at(&bar, track.2), Some(12));
+        let mid = (track.0 + track.2) / 2;
+        let v = slider_value_at(&bar, mid).unwrap();
+        assert!((5..=8).contains(&v), "mid={mid} v={v}");
+        assert_eq!(slider_value_at(&bar, track.0 - 20), Some(1));
+        assert_eq!(slider_value_at(&bar, track.2 + 20), Some(12));
     }
 
     #[test]

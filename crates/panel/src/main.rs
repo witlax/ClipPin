@@ -302,6 +302,8 @@ enum Action {
     Copy(usize),
     /// 文件条目：只把路径文本写进剪贴板。
     CopyPath(usize),
+    /// 图片条目：用 myco-ocr 打开识别窗口。
+    Ocr(String),
 }
 
 /// 列表的两种看法：一行一条（信息密度）与卡片（图片直接看见）。
@@ -901,6 +903,23 @@ impl PanelApp {
         }
     }
 
+    /// 图片条目的「识别文字」：把历史图库里的图片交给独立 OCR 窗口（只读路径）。
+    fn open_ocr(&mut self, path: &str) {
+        if path.trim().is_empty() {
+            self.error = Some("图片路径丢失".to_owned());
+            return;
+        }
+        let exe = myco_core::paths::sibling_exe("myco-ocr");
+        if !exe.exists() {
+            self.error = Some("找不到 myco-ocr.exe".to_owned());
+            return;
+        }
+        match std::process::Command::new(exe).arg(path).spawn() {
+            Ok(_) => self.set_toast("已打开文字识别"),
+            Err(err) => self.error = Some(format!("打开识别窗口失败: {err}")),
+        }
+    }
+
     fn run_action(&mut self, action: Action, ctx: &egui::Context) {
         match action {
             Action::Pin(id) => match ipc_mut(myco_core::ipc::Request::TogglePin(id)) {
@@ -920,6 +939,7 @@ impl PanelApp {
             Action::Paste(index) => self.paste(index, ctx),
             Action::Copy(index) => self.copy_only(index),
             Action::CopyPath(index) => self.copy_path(index),
+            Action::Ocr(path) => self.open_ocr(&path),
             Action::DeleteMany(ids) => {
                 match ipc_mut(myco_core::ipc::Request::DeleteMany { ids: ids.clone() }) {
                     Ok(()) => {
@@ -1114,6 +1134,8 @@ impl eframe::App for PanelApp {
 
         let p = theme::current(ui);
         let size = icons::current_size(ui);
+        // 参考图：历史面板主体是白色浮层实色（外围浅灰只属于提案页背景）
+        ui.painter().rect_filled(ui.max_rect(), 0.0, p.card);
 
         // ---------------------------------------------------------------- 顶栏
         // 只留标题和关闭；截图、设置都从右键菜单走，顶栏越干净越好。
@@ -1121,7 +1143,7 @@ impl eframe::App for PanelApp {
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::symmetric(10, 1)),
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ui, |ui| {
                 // 拖动区域先占位：egui 里后加的控件在上层，按钮因此仍可点。
@@ -1141,28 +1163,23 @@ impl eframe::App for PanelApp {
                 }
 
                 ui.horizontal(|ui| {
-                    if self.app_icon.is_none() {
-                        if let Some(img) = load_app_icon(32) {
-                            self.app_icon = Some(ui.ctx().load_texture(
-                                "pickboard-icon",
-                                img,
-                                egui::TextureOptions::LINEAR,
-                            ));
-                        }
-                    }
-                    match &self.app_icon {
-                        Some(tex) => {
-                            ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(18.0, 18.0)));
-                        }
-                        None => {
-                            ui.label(icons::glyph(icons::CLIPBOARD, size + 2.0).color(p.accent));
-                        }
-                    }
-                    ui.label(egui::RichText::new("PickBoard").strong());
+                    // 品牌标记：主色圆角方块 + 白色 P（与参考图一致；窗口图标仍沿用应用独立图标）
+                    let (mark, _) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                    ui.painter().rect_filled(mark, 7.0, p.accent);
+                    ui.painter().text(
+                        mark.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "P",
+                        egui::FontId::proportional(16.0),
+                        egui::Color32::WHITE,
+                    );
+                    ui.add_space(2.0);
                     ui.label(
-                        egui::RichText::new(format!("{} 条", self.visible.len()))
-                            .small()
-                            .color(p.weak),
+                        egui::RichText::new("PickBoard")
+                            .strong()
+                            .size(Metrics::FONT_TITLE)
+                            .color(p.text),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let more = icons::icon_button(ui, icons::THREE_DOTS, "更多操作");
@@ -1215,31 +1232,27 @@ impl eframe::App for PanelApp {
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.x = Metrics::SPACE_1;
                     for filter in LIST_FILTERS {
                         let picked = self.filter == filter;
                         let fg = if picked { p.accent } else { p.weak };
-                        let button = egui::Button::new(icons::colored_job(
-                            filter.icon(),
-                            filter.label(),
-                            size - 1.0,
-                            fg,
-                        ))
+                        // 参考图：次行是纯文字胶囊，选中为浅蓝底 + 主色文字
+                        let button = egui::Button::new(
+                            egui::RichText::new(filter.label())
+                                .size((size - 1.0).max(13.0))
+                                .color(fg),
+                        )
                         .fill(if picked {
                             p.sel
                         } else {
                             egui::Color32::TRANSPARENT
                         })
-                        .stroke(if picked {
-                            egui::Stroke::new(1.0, p.accent)
-                        } else {
-                            egui::Stroke::NONE
-                        })
-                        .min_size(egui::vec2(28.0, Metrics::HIT_MIN));
+                        .stroke(egui::Stroke::NONE)
+                        .min_size(egui::vec2(48.0, Metrics::HIT_MIN));
                         if ui.add(button).on_hover_text(filter.label()).clicked() {
                             self.filter = filter;
                             self.selected = 0;
@@ -1247,20 +1260,12 @@ impl eframe::App for PanelApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // 图库与表情作为独立入口，不混进类型筛选
+                        // 图库与表情作为独立入口：只放图标，最右为图库星标
                         for (tab, filter, tip) in [
                             (1u8, Filter::Fav, "收藏图库（贴纸与收藏的图片）"),
                             (0u8, Filter::Emoji, "表情（内置 Emoji，点一下复制成文字）"),
                         ] {
-                            let btn = egui::Button::new(icons::job(
-                                filter.icon(),
-                                filter.label(),
-                                size - 1.0,
-                            ))
-                            .fill(egui::Color32::TRANSPARENT)
-                            .stroke(egui::Stroke::NONE)
-                            .min_size(egui::vec2(28.0, Metrics::HIT_MIN));
-                            if ui.add(btn).on_hover_text(tip).clicked() {
+                            if icons::icon_button(ui, filter.icon(), tip).clicked() {
                                 self.emoji_tab = tab;
                                 self.emoji_items = myco_core::emoji::list();
                                 self.emoji_msg = None;
@@ -1301,14 +1306,28 @@ impl eframe::App for PanelApp {
                 ui.add_space(1.0);
             });
 
-        // ---------------------------------------------------------------- 状态栏
+        // ---------------------------------------------------------------- 底部快捷键提示
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
+                    .inner_margin(egui::Margin::symmetric(14, 6)),
             )
             .show(ui, |ui| {
+                // 顶部分隔线（参考图：列表与快捷键条之间一条细线）
+                let top = ui.max_rect().left_top();
+                let right = ui.max_rect().right_top();
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(top, right + egui::vec2(0.0, 1.0)),
+                    0.0,
+                    p.line,
+                );
+                let paste_key = self.config.key_paste.clone();
+                let copy_key = self.config.key_copy.clone();
+                let toast_active = self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(_, until)| std::time::Instant::now() < *until);
                 ui.horizontal(|ui| {
                     if let Some(err) = &self.error {
                         ui.label(
@@ -1316,9 +1335,8 @@ impl eframe::App for PanelApp {
                                 .small()
                                 .color(egui::Color32::from_rgb(196, 60, 60)),
                         );
-                    }
-                    if let Some((text, until)) = &self.toast {
-                        if std::time::Instant::now() < *until {
+                    } else if let Some((text, _)) = &self.toast {
+                        if toast_active {
                             ui.label(icons::colored_job(
                                 icons::CHECK_CIRCLE,
                                 text,
@@ -1327,18 +1345,21 @@ impl eframe::App for PanelApp {
                             ));
                             ui.ctx()
                                 .request_repaint_after(std::time::Duration::from_millis(300));
-                        } else {
-                            self.toast = None;
                         }
+                    } else {
+                        ui.label(egui::RichText::new("↑↓ 选择").small().color(p.weak));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let keys = format!(
-                            "{} 粘贴 · {} 复制 · {} 删除",
-                            self.config.key_paste, self.config.key_copy, self.config.key_delete
+                        ui.label(
+                            egui::RichText::new(format!("{copy_key} 复制"))
+                                .small()
+                                .color(p.weak),
                         );
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(keys).small().color(p.weak))
-                                .wrap_mode(egui::TextWrapMode::Truncate),
+                        ui.add_space(18.0);
+                        ui.label(
+                            egui::RichText::new(format!("{paste_key} 粘贴"))
+                                .small()
+                                .color(p.weak),
                         );
                     });
                 });
@@ -1498,7 +1519,9 @@ impl eframe::App for PanelApp {
             )
             .show(ui, |ui| {
                 theme::card(&p, 10)
-                    .inner_margin(egui::Margin::symmetric(4, 4))
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::NONE)
+                    .inner_margin(egui::Margin::symmetric(8, 2))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         if self.visible.is_empty() {
@@ -1553,11 +1576,18 @@ impl eframe::App for PanelApp {
                             } else if let Some(quick) = out.quick {
                                 self.selected = pos;
                                 match quick {
-                                    RowClick::Copy => action = Some(Action::Copy(pos)),
-                                    RowClick::CopyPath => action = Some(Action::CopyPath(pos)),
-                                    RowClick::Pin(id) => action = Some(Action::Pin(id)),
-                                    RowClick::Delete(id) => action = Some(Action::Delete(id)),
-                                    _ => {}
+                                    RowQuick::Copy => action = Some(Action::Copy(pos)),
+                                    RowQuick::Paste => action = Some(Action::Paste(pos)),
+                                    RowQuick::Pin(id) => action = Some(Action::Pin(id)),
+                                    RowQuick::Ocr(path) => action = Some(Action::Ocr(path)),
+                                    RowQuick::More => {
+                                        let at = ctx
+                                            .input(|i| i.pointer.latest_pos())
+                                            .unwrap_or(egui::pos2(220.0, 220.0));
+                                        self.row_menu =
+                                            Some((at, self.items[self.visible[pos]].id));
+                                        self.menu_guard = true;
+                                    }
                                 }
                             } else if out.row_menu {
                                 // 卡片上的「⋯」：在指针处弹行菜单
@@ -1910,8 +1940,8 @@ impl PanelApp {
         }
     }
 
-    /// 画一行（56 DIP 行高、40 DIP 缩略图、标题/时间两级），
-    /// 返回单击、双击、右键菜单与悬停次动作。
+    /// 画一行（56 DIP 行高、40 DIP 缩略图、标题/副标题两级），
+    /// 选中态为浅蓝底 + 左侧强调条；次动作随条目类型变化。
     fn row(
         &mut self,
         ui: &mut egui::Ui,
@@ -1925,6 +1955,8 @@ impl PanelApp {
         let picked = self.picked.contains(&item.id);
         let pinned = item.pinned;
         let id = item.id;
+        let kind = item.kind;
+        let actions_for = row_actions_for(kind);
 
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), row_h),
@@ -1933,34 +1965,26 @@ impl PanelApp {
         let r = rect.shrink2(egui::vec2(0.0, 2.0));
         let painter = ui.painter();
         let show_actions = response.hovered() || selected;
-        let actions = row_action_rects(rect);
+        let actions = row_action_rects(rect, actions_for.len());
 
         if picked || selected {
-            painter.rect_filled(r, 7.0, p.sel);
+            painter.rect_filled(r, 8.0, p.sel);
         } else if response.hovered() {
-            painter.rect_filled(r, 7.0, p.hover);
+            painter.rect_filled(r, 8.0, p.hover);
         }
-        if picked {
+        if picked || selected {
+            // 左侧圆角强调条：形状变化 + 底色，不只靠色差
             painter.rect_filled(
                 egui::Rect::from_min_max(
-                    egui::pos2(rect.left() + 1.0, rect.top() + 10.0),
-                    egui::pos2(rect.left() + 3.5, rect.bottom() - 10.0),
+                    egui::pos2(rect.left() + 2.0, rect.top() + 11.0),
+                    egui::pos2(rect.left() + 5.0, rect.bottom() - 11.0),
                 ),
-                1.0,
+                1.5,
                 p.accent,
             );
         }
-        if selected {
-            // 键盘聚焦/选中态不能只靠色差：加一圈可见描边。
-            painter.rect_stroke(
-                r,
-                7.0,
-                egui::Stroke::new(1.5, p.accent),
-                egui::StrokeKind::Inside,
-            );
-        }
 
-        // 左侧 40 DIP 缩略图（图片直接预览，其余类型放语义图标）。
+        // 左侧 40 DIP 缩略图：图片直接预览，其余类型是浅灰底圆角图标块。
         let thumb_side = Metrics::THUMB.min(row_h - 8.0);
         let thumb = egui::Rect::from_min_size(
             egui::pos2(rect.left() + 10.0, rect.center().y - thumb_side / 2.0),
@@ -1972,7 +1996,7 @@ impl PanelApp {
                 let size = texture.resolution_vec2();
                 let scale = (thumb.width() / size.x.max(1.0)).min(thumb.height() / size.y.max(1.0));
                 let draw_rect = egui::Rect::from_center_size(thumb.center(), size * scale);
-                painter.image(
+                painter.with_clip_rect(thumb.shrink(1.0)).image(
                     texture.id(),
                     draw_rect,
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
@@ -1982,38 +2006,33 @@ impl PanelApp {
             }
         }
         if !drew_thumb {
-            painter.rect_filled(thumb, 7.0, p.card);
-            let icon = if pinned {
-                icons::STARS
-            } else {
-                match item.kind {
-                    ItemKind::Text => icons::FILE_TEXT,
-                    ItemKind::Image => icons::IMAGE,
-                    ItemKind::Files => icons::FOLDER,
-                    _ => icons::CLIPBOARD,
-                }
+            painter.rect_filled(thumb, 10.0, p.bg);
+            let icon = match item.kind {
+                ItemKind::Text => icons::FILE_TEXT,
+                ItemKind::Image => icons::IMAGE,
+                ItemKind::Files => icons::FOLDER,
+                _ => icons::CLIPBOARD,
             };
-            let color = if pinned || selected { p.accent } else { p.weak };
             painter.text(
                 thumb.center(),
                 egui::Align2::CENTER_CENTER,
                 icon.to_string(),
                 icons::font(Metrics::ICON),
-                color,
+                p.weak,
             );
         }
 
-        // 右侧给悬停次动作留位；隐藏时也不遮住标题（用同一阈值）。
-        let right_limit = if show_actions {
+        // 右侧给悬停/选中次动作留位。
+        let right_limit = if show_actions && !actions.is_empty() {
             actions[0].left() - Metrics::SPACE_2
         } else {
             rect.right() - Metrics::SPACE_2
         };
-        let text_x = thumb.right() + Metrics::SPACE_2 + 2.0;
-        let title = item.preview.replace(['\n', '\r'], " ");
+        let text_x = thumb.right() + Metrics::SPACE_3;
+        let (title, meta) = row_texts(&item);
         let title_clip = egui::Rect::from_min_max(
             egui::pos2(text_x, rect.top() + 6.0),
-            egui::pos2(right_limit.max(text_x), rect.center().y + 5.0),
+            egui::pos2(right_limit.max(text_x), rect.center().y + 3.0),
         );
         painter.with_clip_rect(title_clip).text(
             egui::pos2(text_x, rect.center().y - 10.0),
@@ -2022,17 +2041,8 @@ impl PanelApp {
             egui::FontId::proportional(font),
             p.text,
         );
-
-        let source = item.source_app.as_deref().unwrap_or("");
-        let kind = item.kind.label();
-        let when = ago(item.created_at);
-        let meta = if source.is_empty() {
-            format!("{kind} · {when}")
-        } else {
-            format!("{source} · {kind} · {when}")
-        };
         let meta_clip = egui::Rect::from_min_max(
-            egui::pos2(text_x, rect.center().y + 4.0),
+            egui::pos2(text_x, rect.center().y + 3.0),
             egui::pos2(right_limit.max(text_x), rect.bottom() - 4.0),
         );
         painter.with_clip_rect(meta_clip).text(
@@ -2043,13 +2053,18 @@ impl PanelApp {
             p.weak,
         );
 
-        // 悬停/选中才出现的次动作：图标与提示都来自共享动作表。
+        // 按类型露出的次动作；图标来自共享动作表，提示与实际动作一致。
         let mut quick = None;
         if show_actions {
-            for (i, (aid, click)) in ROW_ACTIONS.iter().enumerate() {
+            for (i, (aid, act)) in actions_for.iter().enumerate() {
                 let ar = actions[i];
                 let aid = *aid;
-                let click = *click;
+                let act = *act;
+                let icon_id = match act {
+                    RowAction::Pin if pinned => pickboard_ui_kit::IconId::PinFilled,
+                    RowAction::Pin => pickboard_ui_kit::IconId::Pin,
+                    _ => action(aid).icon,
+                };
                 let resp = ui.interact(
                     ar,
                     ui.scope_id().with(("row-quick", pos, i)),
@@ -2057,20 +2072,22 @@ impl PanelApp {
                 );
                 let hot = resp.hovered();
                 if hot {
-                    ui.painter().rect_filled(ar.shrink(2.0), 6.0, p.hover);
+                    ui.painter().rect_filled(ar.shrink(2.0), 7.0, p.hover);
                 }
                 ui.painter().text(
                     ar.center(),
                     egui::Align2::CENTER_CENTER,
-                    action(aid).icon.code().to_string(),
-                    icons::font(Metrics::ICON_SMALL),
+                    icon_id.code().to_string(),
+                    icons::font(18.0),
                     if hot { p.accent } else { p.weak },
                 );
                 if resp.clicked() {
-                    quick = Some(match click {
-                        RowAction::Copy => RowClick::Copy,
-                        RowAction::Pin => RowClick::Pin(id),
-                        RowAction::Delete => RowClick::Delete(id),
+                    quick = Some(match act {
+                        RowAction::Ocr => RowQuick::Ocr(item.blob_path.clone().unwrap_or_default()),
+                        RowAction::Copy => RowQuick::Copy,
+                        RowAction::Paste => RowQuick::Paste,
+                        RowAction::Pin => RowQuick::Pin(id),
+                        RowAction::More => RowQuick::More,
                     });
                 }
             }
@@ -2603,36 +2620,108 @@ struct RowOut {
     shift: bool,
     menu: Option<RowClick>,
     row_menu: bool,
-    /// 悬停时出现的次动作（复制 / 置顶 / 删除）。
-    quick: Option<RowClick>,
+    /// 悬停/选中时出现的按类型次动作。
+    quick: Option<RowQuick>,
+}
+
+/// 行内次动作的语义；每个动作都对应真实可执行的功能。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowQuick {
+    Ocr(String),
+    Copy,
+    Paste,
+    Pin(i64),
+    More,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowAction {
+    Ocr,
     Copy,
+    Paste,
     Pin,
-    Delete,
+    More,
 }
 
-/// 列表行悬停/聚焦时露出的三个次动作（顺序：复制、置顶、删除）。
-const ROW_ACTIONS: [(ActionId, RowAction); 3] = [
-    (ActionId::Copy, RowAction::Copy),
-    (ActionId::PinHistory, RowAction::Pin),
-    (ActionId::Delete, RowAction::Delete),
-];
+/// 参考图规则：图片行露出「识别 / 复制 / 粘贴」，文本行只露图钉，文件行只露更多。
+fn row_actions_for(kind: ItemKind) -> &'static [(ActionId, RowAction)] {
+    match kind {
+        ItemKind::Image => &[
+            (ActionId::Ocr, RowAction::Ocr),
+            (ActionId::Copy, RowAction::Copy),
+            (ActionId::Paste, RowAction::Paste),
+        ],
+        ItemKind::Text | ItemKind::Html | ItemKind::Rtf => {
+            &[(ActionId::PinHistory, RowAction::Pin)]
+        }
+        ItemKind::Files => &[(ActionId::More, RowAction::More)],
+    }
+}
 
-/// 次动作按钮的命中矩形：每个 32×32 DIP，右对齐、不压标题。
-fn row_action_rects(rect: egui::Rect) -> [egui::Rect; 3] {
+/// 次动作按钮的命中矩形：每个 32×32 DIP，右对齐、不压标题；只返回该行实际显示的个数。
+fn row_action_rects(rect: egui::Rect, count: usize) -> Vec<egui::Rect> {
     let side = Metrics::HIT_MIN;
-    let gap = Metrics::SPACE_1;
+    let gap = Metrics::SPACE_4;
     let cy = rect.center().y;
     let right = rect.right() - Metrics::SPACE_2;
-    let mut out = [egui::Rect::NOTHING; 3];
-    for (i, slot) in out.iter_mut().enumerate().rev() {
-        let x = right - side - (2 - i) as f32 * (side + gap);
-        *slot = egui::Rect::from_min_size(egui::pos2(x, cy - side / 2.0), egui::vec2(side, side));
+    let n = count.min(3);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let x = right - side - (n - 1 - i) as f32 * (side + gap);
+        out.push(egui::Rect::from_min_size(
+            egui::pos2(x, cy - side / 2.0),
+            egui::vec2(side, side),
+        ));
     }
     out
+}
+
+/// 千分位分组（参考图里的 `1,280 × 720`）。
+fn format_thousands(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 从「图片 1280×720」里拆出宽高，生成参考图风格的「1,280 × 720 · PNG」。
+fn image_meta(preview: &str) -> Option<String> {
+    let idx = preview.find('×')?;
+    let parse = |s: &str| -> Option<u32> {
+        let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    };
+    let w = parse(&preview[..idx])?;
+    let h = parse(&preview[idx + '×'.len_utf8()..])?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some(format!(
+        "{} × {} · PNG",
+        format_thousands(w),
+        format_thousands(h)
+    ))
+}
+
+/// 列表行的标题与副标题：图片显示「区域截图 + 尺寸·PNG」，其余显示预览 +「类型 · 时间」。
+fn row_texts(item: &ClipItem) -> (String, String) {
+    let when = ago(item.created_at);
+    match item.kind {
+        ItemKind::Image => {
+            let title = "区域截图".to_owned();
+            let meta = image_meta(&item.preview).unwrap_or_else(|| format!("图片 · {when}"));
+            (title, meta)
+        }
+        _ => {
+            let title = item.preview.replace(['\n', '\r'], " ");
+            (title, format!("{} · {when}", item.kind.label()))
+        }
+    }
 }
 
 /// 行菜单/右键菜单的共用内容。`is_files` 为真时单列「复制路径」。
@@ -3170,7 +3259,8 @@ mod view_tests {
         assert_eq!(Metrics::FONT_BODY, 14.0);
         assert_eq!(Metrics::FONT_SECONDARY, 12.0);
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(480.0, 56.0));
-        let actions = row_action_rects(rect);
+        let actions = row_action_rects(rect, 3);
+        assert_eq!(actions.len(), 3);
         for (i, a) in actions.iter().enumerate() {
             assert!(a.width() >= Metrics::HIT_MIN && a.height() >= Metrics::HIT_MIN);
             assert!(rect.contains_rect(*a), "动作 {i} 超出行范围");
@@ -3180,34 +3270,77 @@ mod view_tests {
         }
         // 不与左侧 40 缩略图重叠（缩略图从 x=10 到 x=50）
         let thumb = egui::Rect::from_min_size(egui::pos2(10.0, 8.0), egui::vec2(40.0, 40.0));
-        for a in actions {
+        for a in &actions {
             assert!(!a.intersects(thumb));
         }
         assert_eq!(
             actions[0].left(),
-            actions[1].left() - Metrics::HIT_MIN - Metrics::SPACE_1
+            actions[1].left() - Metrics::HIT_MIN - Metrics::SPACE_4
         );
+        // 单动作行（文本图钉 / 文件更多）只有一个右对齐命中区
+        let one = row_action_rects(rect, 1);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].right(), rect.right() - Metrics::SPACE_2);
     }
 
     #[test]
-    fn view_row_secondary_actions_use_one_icon_each() {
-        let ids: Vec<ActionId> = ROW_ACTIONS.iter().map(|(id, _)| *id).collect();
+    fn view_row_secondary_actions_follow_reference_by_kind() {
+        // 图片：识别 / 复制 / 粘贴；文本：只露图钉；文件：只露更多
+        let image = row_actions_for(ItemKind::Image);
         assert_eq!(
-            ids,
-            [ActionId::Copy, ActionId::PinHistory, ActionId::Delete]
+            image,
+            &[
+                (ActionId::Ocr, RowAction::Ocr),
+                (ActionId::Copy, RowAction::Copy),
+                (ActionId::Paste, RowAction::Paste)
+            ]
         );
-        let icons: Vec<_> = ids.iter().map(|id| action(*id).icon).collect();
-        assert_eq!(icons.len(), 3);
+        let text = row_actions_for(ItemKind::Text);
+        assert_eq!(text, &[(ActionId::PinHistory, RowAction::Pin)]);
+        let files = row_actions_for(ItemKind::Files);
+        assert_eq!(files, &[(ActionId::More, RowAction::More)]);
+        let icons: Vec<_> = image.iter().map(|(id, _)| action(*id).icon).collect();
         assert_ne!(icons[0], icons[1]);
         assert_ne!(icons[1], icons[2]);
+        assert_ne!(icons[0], icons[2]);
+        // 删除仍保留在右键/更多菜单，不占行内快捷位
+        assert!(image.iter().all(|(_, a)| !matches!(a, RowAction::More)));
+    }
+
+    #[test]
+    fn view_row_titles_and_image_meta_match_reference() {
+        assert_eq!(format_thousands(720), "720");
+        assert_eq!(format_thousands(1280), "1,280");
+        assert_eq!(format_thousands(1234567), "1,234,567");
         assert_eq!(
-            ROW_ACTIONS
-                .iter()
-                .filter(|(_, a)| *a == RowAction::Delete)
-                .count(),
-            1,
-            "删除只有一个入口"
+            image_meta("图片 1280×720").as_deref(),
+            Some("1,280 × 720 · PNG")
         );
+        assert_eq!(
+            image_meta("图片 420×340").as_deref(),
+            Some("420 × 340 · PNG")
+        );
+        assert!(image_meta("没有尺寸").is_none());
+        let item = |kind: ItemKind, preview: &str| ClipItem {
+            id: 1,
+            kind,
+            preview: preview.to_owned(),
+            text: None,
+            source_app: Some("WeChat".to_owned()),
+            size: 0,
+            pinned: false,
+            created_at: myco_core::db::now_ts(),
+            blob_path: None,
+        };
+        let (title, meta) = row_texts(&item(ItemKind::Image, "图片 1280×720"));
+        assert_eq!(title, "区域截图");
+        assert_eq!(meta, "1,280 × 720 · PNG");
+        let (title, meta) = row_texts(&item(ItemKind::Text, "下周三下午两点，设计评审"));
+        assert_eq!(title, "下周三下午两点，设计评审");
+        assert!(meta.starts_with("文本 · "), "meta={meta}");
+        let (title, meta) = row_texts(&item(ItemKind::Files, "产品设计规范.pdf"));
+        assert_eq!(title, "产品设计规范.pdf");
+        assert!(meta.starts_with("文件 · "), "meta={meta}");
     }
 
     #[test]

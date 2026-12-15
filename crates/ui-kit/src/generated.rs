@@ -2,15 +2,15 @@
 
 pub const ICON_FAMILY: &str = "PickBoard Icons";
 pub const ICON_FONT_SHA256: &str =
-    "fbfe183263736fce2a78f717b4e53c2e3c2f9a257c68d10f4b2b5914b39861bb";
-pub const ICON_FONT_BYTES_LEN: usize = 12960;
-pub const ICON_FONT_FNV1A64: u64 = 0xf629f3b3ef60950a;
+    "58795f6d386294807f8ba7fc4b6de04b2ade13e8b490f8696f97cde98effb622";
+pub const ICON_FONT_BYTES_LEN: usize = 12912;
+pub const ICON_FONT_FNV1A64: u64 = 0xfe0c638da3152f0a;
 pub const ICON_SET_VERSION: &str = "pickboard-icon-set 0.3.0";
 pub const ICON_GLYPH_COUNT: usize = 71;
 
 /// (enum variant name, codepoint, description, non-empty glyph flag)
 pub const GLYPHS: &[(&str, char, &str, bool)] = &[
-    ("Move", '\u{F0000}', "四向箭头（移动选区）", true),
+    ("Move", '\u{F0000}', "鼠标指针（移动选区）", true),
     ("Shapes", '\u{F0001}', "形状（矩形/椭圆/箭头）", true),
     ("Pen", '\u{F0002}', "画笔", true),
     ("Highlight", '\u{F0003}', "高亮", true),

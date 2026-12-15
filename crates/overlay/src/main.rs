@@ -158,6 +158,8 @@ struct App {
     anchor: Option<(i32, i32)>,
     cursor: (i32, i32),
     dragging: bool,
+    /// 正在拖动参数行滑杆（粗细/字号）
+    slider_drag: bool,
     sel: Option<(i32, i32, i32, i32)>,
     tool: Tool,
     color_index: usize,
@@ -570,6 +572,7 @@ fn main() -> Result<()> {
         anchor: None,
         cursor: (width / 2, height / 2),
         dragging: false,
+        slider_drag: false,
         sel: None,
         tool: Tool::Move,
         color_index: 0,
@@ -801,6 +804,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         app.bar_offset.1 += pt.1 - grab.1;
                         app.bar_drag = Some(pt);
                     }
+                    // 滑杆拖动：按指针位置换算线宽/字号（1..=12）
+                    if app.slider_drag {
+                        let value = toolbar::layout(&app)
+                            .and_then(|bar| toolbar::slider_value_at(&bar, pt.0));
+                        if let Some(v) = value {
+                            app.width_px = v;
+                        }
+                    }
                     // 工具栏 hover：换了按钮才重新计时，气泡就不会一直闪
                     let hover = toolbar::layout(&app).and_then(|bar| bar.hit(pt));
                     if hover != app.hover {
@@ -895,7 +906,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 SetCapture(hwnd);
                             } else if let Some(btn) = bar.hit(pt) {
                                 handled = true;
-                                apply_btn(&mut app, btn);
+                                if btn == Btn::Slider {
+                                    if let Some(v) = toolbar::slider_value_at(&bar, pt.0) {
+                                        app.width_px = v;
+                                    }
+                                    app.slider_drag = true;
+                                    SetCapture(hwnd);
+                                } else {
+                                    apply_btn(&mut app, btn);
+                                }
                             } else if bar.contains(pt) {
                                 // 点底板空白处：只吃掉，不动笔
                                 handled = true;
@@ -993,12 +1012,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             if let Some(app) = APP.get() {
                 if let Ok(mut app) = app.lock() {
                     app.dragging = false;
-                    // 拖完工具栏就松手：偏移已经记在 bar_offset 里
+                    // 拖完工具栏/滑杆就松手：偏移已经记在 bar_offset 里
                     let was_bar_drag = app.bar_drag.take().is_some();
+                    let was_slider = app.slider_drag;
+                    app.slider_drag = false;
                     let finished_drag = app.drag.take();
 
                     ReleaseCapture();
-                    if was_bar_drag {
+                    if was_bar_drag || was_slider {
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                         return 0;
                     }
@@ -1795,6 +1816,7 @@ fn apply_btn(app: &mut App, btn: Btn) {
                 }
             }
         }
+        Btn::Slider => {}
         Btn::PopColor(i) | Btn::Opt(toolbar::Opt::Color(i)) => {
             app.color_index = i.min(PALETTE.len());
             app.popup = None;

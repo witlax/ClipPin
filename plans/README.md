@@ -16,7 +16,7 @@
 |[003-config.md](003-config.md)|设置即时生效，写入失败可恢复|P0|依赖 001、002|DONE：config_io_ 5、config_apply_ 7、settings_live_ 5、面板无直接配置写入，门禁 11/11|
 |[004-privacy.md](004-privacy.md)|尊重历史排除意图，避免误粘贴和临时图残留|P0|依赖 002、003|DONE：privacy_ 7、paste_ 7、echo_ 4、temp_image_ 6、ocr+overlay 检查，门禁 12/12|
 |[005-images.md](005-images.md)|缩短热键等待，合并截图与剪贴板图片处理|P1|依赖 002、003、004|DONE：image_queue_ 6、image_flow_ 7、export_ 6、图片对比与性能阈值通过，门禁 14/14|
-|[006-design.md](006-design.md)|统一 PickBoard 的视觉语言、图标和六个交互表面|P1|依赖 001；历史筛选接 002，设置落地接 003|DONE（0.3.0）：tokens_ 9（含 48 格矩阵）、icons_ 4、toolbar_ 8（含 GDI family 实测）、view_ 5；ui-kit 为第 9 个包，daemon 树无 UI 依赖；图标因离线改用自绘字形集（记录见 006-design.md 与 tools/icons/README.md）|
+|[006-design.md](006-design.md)|统一 PickBoard 的视觉语言、图标和六个交互表面|P1|依赖 001；历史筛选接 002，设置落地接 003|DONE（0.3.0 含参考图视觉修订）：tokens_ 9（含 48 格矩阵）、icons_ 4、toolbar_ 9（含 GDI family 实测、滑杆）、view_ 7；ui-kit 为第 9 个包，daemon 树无 UI 依赖；图标因离线改用自绘字形集（记录见 006-design.md 与 tools/icons/README.md）|
 |[007-capture.md](007-capture.md)|让快捷键、鼠标、工具栏使用同一套截图动作|P1|依赖 003、005、006|DONE（0.3.0）：shot_profile_ 14、selection_ 15、interaction_ 23（模块筛选，含 12 个 interaction_ 用例）、finish_action_ 11、shot_bindings_ 4；旧配置按 legacy 迁移保留自定义键，新装 quick；人工多屏/IME/取消另存项待发布前实机验收（见 007-capture.md）|
 
 ## 分批验收
