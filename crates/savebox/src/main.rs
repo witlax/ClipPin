@@ -21,21 +21,27 @@ use windows_sys::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::Shell::{
     SHBrowseForFolderW, SHGetPathFromIDListW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
     BIF_RETURNONLYFSDIRS, BROWSEINFOW,
 };
-use windows_sys::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-const BG: egui::Color32 = egui::Color32::from_rgba_premultiplied(238, 238, 239, 244);
-const CARD: egui::Color32 = egui::Color32::from_rgb(251, 251, 252);
-const LINE: egui::Color32 = egui::Color32::from_rgb(224, 224, 227);
-const TEXT: egui::Color32 = egui::Color32::from_rgb(32, 32, 34);
-const DIM: egui::Color32 = egui::Color32::from_rgb(120, 120, 126);
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(26, 115, 232);
+use pickboard_ui_kit::{action, ActionId, Role, Theme};
+
+const fn role(r: Role) -> egui::Color32 {
+    let [r, g, b] = r.rgb(Theme::Light);
+    egui::Color32::from_rgb(r, g, b)
+}
+const BG: egui::Color32 = role(Role::Base);
+const CARD: egui::Color32 = role(Role::Surface);
+const LINE: egui::Color32 = role(Role::Border);
+const TEXT: egui::Color32 = role(Role::TextPrimary);
+const DIM: egui::Color32 = role(Role::TextSecondary);
+const ACCENT: egui::Color32 = role(Role::Accent);
 
 const W: f32 = 960.0;
 const H: f32 = 600.0;
@@ -111,7 +117,12 @@ struct SaveApp {
 }
 
 impl SaveApp {
-    fn new(cc: &eframe::CreationContext<'_>, frame: Frame, config: &Config, out: Option<PathBuf>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        frame: Frame,
+        config: &Config,
+        out: Option<PathBuf>,
+    ) -> Self {
         install_fonts(&cc.egui_ctx);
         style(&cc.egui_ctx);
 
@@ -198,7 +209,12 @@ impl SaveApp {
         };
         let path = unique_path(&self.out_path());
         let path_str = path.to_string_lossy().into_owned();
-        match save_image(&frame, &path_str, self.fmt.ext(), self.quality.clamp(1, 100) as u8) {
+        match save_image(
+            &frame,
+            &path_str,
+            self.fmt.ext(),
+            self.quality.clamp(1, 100) as u8,
+        ) {
             Ok(()) => {
                 if let Some(out) = &self.out_file {
                     let _ = std::fs::write(out, path_str.as_bytes());
@@ -254,10 +270,8 @@ impl eframe::App for SaveApp {
 
         let pad = sc(14.0);
         let foot = sc(52.0);
-        let body = egui::Rect::from_min_max(
-            egui::pos2(full.left(), head.bottom()),
-            full.right_bottom(),
-        );
+        let body =
+            egui::Rect::from_min_max(egui::pos2(full.left(), head.bottom()), full.right_bottom());
         let preview_w = (body.width() * 0.56).max(220.0);
         let card_h = (body.height() - foot - pad).max(120.0);
 
@@ -270,8 +284,10 @@ impl eframe::App for SaveApp {
             egui::vec2(body.right() - pad - (left.right() + pad), card_h),
         );
 
-        ui.painter().rect_filled(left, egui::CornerRadius::same(sc(8.0) as u8), CARD);
-        ui.painter().rect_filled(right, egui::CornerRadius::same(sc(8.0) as u8), CARD);
+        ui.painter()
+            .rect_filled(left, egui::CornerRadius::same(sc(8.0) as u8), CARD);
+        ui.painter()
+            .rect_filled(right, egui::CornerRadius::same(sc(8.0) as u8), CARD);
 
         self.preview(ui, left);
         self.panel(ui, &ctx, right);
@@ -287,35 +303,34 @@ impl eframe::App for SaveApp {
             egui::vec2(sc(84.0), sc(32.0)),
         );
         let p = ui.painter();
-        p.rect_filled(cancel, egui::CornerRadius::same(sc(6.0) as u8), egui::Color32::from_rgb(226, 226, 229));
-        p.text(cancel.center(), egui::Align2::CENTER_CENTER, "取消", egui::FontId::proportional(sc(13.0)), TEXT);
+        p.rect_filled(
+            cancel,
+            egui::CornerRadius::same(sc(6.0) as u8),
+            egui::Color32::from_rgb(226, 226, 229),
+        );
+        p.text(
+            cancel.center(),
+            egui::Align2::CENTER_CENTER,
+            "取消",
+            egui::FontId::proportional(sc(13.0)),
+            TEXT,
+        );
         p.rect_filled(save, egui::CornerRadius::same(sc(6.0) as u8), ACCENT);
-        // 磁盘图标 + 文字
-        let d = egui::Rect::from_center_size(
-            egui::pos2(save.center().x - sc(16.0), save.center().y),
-            egui::vec2(sc(11.0), sc(11.0)),
-        );
-        p.rect_filled(d, egui::CornerRadius::same(sc(1.5) as u8), egui::Color32::WHITE);
-        p.rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(d.left() + sc(2.5), d.top()),
-                egui::vec2(sc(6.0), sc(3.5)),
+        // 共享 Save 字形 + 文字（不再手画磁盘）
+        p.text(
+            egui::pos2(save.center().x - sc(15.0), save.center().y),
+            egui::Align2::CENTER_CENTER,
+            action(ActionId::SaveAs).icon.code().to_string(),
+            egui::FontId::new(
+                sc(15.0),
+                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
             ),
-            egui::CornerRadius::same(sc(1.0) as u8),
-            ACCENT,
-        );
-        p.rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(d.left() + sc(2.0), d.bottom() - sc(4.0)),
-                egui::vec2(sc(7.0), sc(4.0)),
-            ),
-            egui::CornerRadius::ZERO,
-            egui::Color32::from_rgb(200, 224, 255),
+            egui::Color32::WHITE,
         );
         p.text(
             save.center() + egui::vec2(sc(9.0), 0.0),
             egui::Align2::CENTER_CENTER,
-            "保存",
+            action(ActionId::SaveAs).zh,
             egui::FontId::proportional(sc(13.0)),
             egui::Color32::WHITE,
         );
@@ -357,19 +372,23 @@ impl SaveApp {
         );
         let hover = ui.rect_contains_pointer(close);
         if hover {
-            p.rect_filled(close, egui::CornerRadius::same(sc(6.0) as u8), egui::Color32::from_rgb(232, 90, 82));
+            p.rect_filled(
+                close,
+                egui::CornerRadius::same(sc(6.0) as u8),
+                egui::Color32::from_rgb(232, 90, 82),
+            );
         }
-        // 手画一个叉：字体里没有 ✕ 时不会变成豆腐块
-        let c = close.center();
-        let r = sc(5.0);
+        // 关闭：统一使用共享动作表的 Close 字形
         let col = if hover { egui::Color32::WHITE } else { DIM };
-        p.line_segment(
-            [egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)],
-            egui::Stroke::new(sc(1.4), col),
-        );
-        p.line_segment(
-            [egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)],
-            egui::Stroke::new(sc(1.4), col),
+        p.text(
+            close.center(),
+            egui::Align2::CENTER_CENTER,
+            action(ActionId::Close).icon.code().to_string(),
+            egui::FontId::new(
+                sc(14.0),
+                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+            ),
+            col,
         );
         if hover && ui.input(|i| i.pointer.primary_clicked()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -433,10 +452,7 @@ impl SaveApp {
                     );
                     let ic = ui.painter();
                     ic.rect_filled(
-                        egui::Rect::from_min_size(
-                            ir.left_top(),
-                            egui::vec2(sc(6.0), sc(3.0)),
-                        ),
+                        egui::Rect::from_min_size(ir.left_top(), egui::vec2(sc(6.0), sc(3.0))),
                         egui::CornerRadius::same(sc(1.0) as u8),
                         DIM,
                     );
@@ -494,11 +510,11 @@ impl SaveApp {
                     if self.keep_ratio {
                         let ratio = self.frame.width as f32 / self.frame.height as f32;
                         if self.px_w != old_w {
-                            self.px_h = ((self.px_w as f32 / ratio).round() as i32)
-                                .clamp(1, 20000) as u32;
+                            self.px_h =
+                                ((self.px_w as f32 / ratio).round() as i32).clamp(1, 20000) as u32;
                         } else if self.px_h != old_h {
-                            self.px_w = ((self.px_h as f32 * ratio).round() as i32)
-                                .clamp(1, 20000) as u32;
+                            self.px_w =
+                                ((self.px_h as f32 * ratio).round() as i32).clamp(1, 20000) as u32;
                         }
                     }
                 } else {
@@ -558,6 +574,14 @@ fn human_size(n: usize) -> String {
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        pickboard_ui_kit::ICON_FAMILY.to_owned(),
+        Arc::new(egui::FontData::from_static(pickboard_ui_kit::ICON_FONT)),
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+        vec![pickboard_ui_kit::ICON_FAMILY.to_owned()],
+    );
     let candidates = [
         "C:\\Windows\\Fonts\\msyh.ttc",
         "C:\\Windows\\Fonts\\msyhbd.ttc",
@@ -565,9 +589,10 @@ fn install_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\simsun.ttc",
     ];
     if let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) {
-        fonts
-            .font_data
-            .insert("cjk".to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.font_data.insert(
+            "cjk".to_owned(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             fonts
                 .families
@@ -731,7 +756,11 @@ fn pick_folder() -> Option<String> {
         }
         let end = path.iter().position(|c| *c == 0).unwrap_or(0);
         let dir = String::from_utf16_lossy(&path[..end]);
-        if dir.is_empty() { None } else { Some(dir) }
+        if dir.is_empty() {
+            None
+        } else {
+            Some(dir)
+        }
     }
 }
 
@@ -749,8 +778,10 @@ fn near_cursor(w: f32, h: f32) -> [f32; 2] {
         if GetMonitorInfoW(mon, &mut info) != 0 {
             // 夹进工作区，否则窗口下半截会掉到任务栏下面去
             let work = info.rcWork;
-            let x = (pt.x - (w / 2.0) as i32).clamp(work.left, (work.right - w as i32).max(work.left));
-            let y = (pt.y - (h / 2.0) as i32).clamp(work.top, (work.bottom - h as i32).max(work.top));
+            let x =
+                (pt.x - (w / 2.0) as i32).clamp(work.left, (work.right - w as i32).max(work.left));
+            let y =
+                (pt.y - (h / 2.0) as i32).clamp(work.top, (work.bottom - h as i32).max(work.top));
             return [x as f32, y as f32];
         }
         [

@@ -68,3 +68,13 @@ panel/src/theme.rs:46–69 有深浅 Palette，overlay/src/toolbar.rs:495–498 
 ## 停止条件与维护
 
 若字体不能同时被 GDI 和 egui 正确加载、上游许可或素材来源不清、窄屏有不可达动作或引入常驻 UI 依赖，停止该批次。先交付工具栏与面板的样板，再迁移其他窗口；保留旧图标映射直至六处验收完成。以后新增动作必须登记中文名、图标、提示、禁用原因与键盘入口。 同一步合理修正后连续两次失败或需越界修改时标记 BLOCKED 并说明原因，禁止绕过验收。
+
+
+## 交付记录（2026-12-15）
+
+- 新增纯数据 crate `pickboard-ui-kit`（`Role`/`Metrics`/`IconId`/`ActionLabel`，无 UI 依赖），workspace 9 个包；`cargo tree -p myco-daemon` 无 `egui/eframe/pickboard-ui-kit`。
+- 图标：交付环境无外网，无法获取 Fluent System Icons 上游素材，改用 `tools/icons/build_font.py` 自绘的 20 DIP 离线字形集（71 枚，family `PickBoard Icons`，清单/校验和/许可见 `tools/icons/upstream.lock.json`、`tools/icons/README.md`、`THIRD-PARTY-NOTICES.md`）。GDI `GetTextFaceW` 与 egui family 均实测一致；旧两份 Bootstrap 字体保留未删除（不再加载）。
+- 六个表面：工具栏 44 DIP + 工具参数行 36 DIP（窄屏折叠、DPI 单次换算、复制为唯一实心主按钮）；面板顶栏品牌/搜索/布局/更多、次行全部/文本/图片/文件/置顶 + 图库/表情独立入口、行高 56/缩略图 40/两级文本/悬停次动作/选中描边；OCR 与保存窗左预览右操作、主按钮右下并接入共享图标与 token；贴图仅配色改用 Border 角色，导出边界未改。
+- 自动测试：`tokens_` 9、`icons_` 4、`toolbar_` 8、`view_` 5；`cargo check -p myco-pin -p myco-save -p myco-ocr` 通过。
+- 未测项：48 格（6 表面×2 主题×4 缩放）目前只由 `tokens_acceptance_matrix_covers_6_surfaces_2_themes_4_scales` 在 token/图标/度量层验证，未逐格截图人工检查合成桌面像素；窗口级真实 DPI 切换、无方框字与裁切的实机人工复核留待发布前人工验收。
+- 回退：本批改动集中在 `work-002` 的 006 提交，`git revert` 该提交即可恢复旧主题/图标/工具栏。

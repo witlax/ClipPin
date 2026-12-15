@@ -6,6 +6,7 @@
 
 use eframe::egui;
 use myco_core::config::Config;
+use pickboard_ui_kit::{Metrics, Role, Theme};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -43,35 +44,34 @@ pub struct Palette {
     pub dark: bool,
 }
 
+fn rgb(role: Role, theme: Theme) -> egui::Color32 {
+    let [r, g, b] = role.rgb(theme);
+    egui::Color32::from_rgb(r, g, b)
+}
+
+fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    egui::Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
+}
+
 pub fn palette(dark: bool) -> Palette {
-    if dark {
-        Palette {
-            bg: egui::Color32::from_rgba_unmultiplied(32, 32, 34, 244),
-            sidebar: egui::Color32::from_rgba_unmultiplied(43, 43, 46, 232),
-            card: egui::Color32::from_rgba_unmultiplied(48, 48, 51, 248),
-            line: egui::Color32::from_rgba_unmultiplied(255, 255, 255, 24),
-            text: egui::Color32::from_rgb(240, 240, 242),
-            weak: egui::Color32::from_rgb(152, 154, 160),
-            accent: egui::Color32::from_rgb(96, 172, 255),
-            sel: egui::Color32::from_rgba_unmultiplied(96, 172, 255, 46),
-            hover: egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-            field: egui::Color32::from_rgba_unmultiplied(28, 28, 30, 220),
-            dark: true,
-        }
-    } else {
-        Palette {
-            bg: egui::Color32::from_rgba_unmultiplied(243, 243, 245, 244),
-            sidebar: egui::Color32::from_rgba_unmultiplied(232, 232, 235, 230),
-            card: egui::Color32::from_rgba_unmultiplied(252, 252, 253, 248),
-            line: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 20),
-            text: egui::Color32::from_rgb(26, 26, 28),
-            weak: egui::Color32::from_rgb(108, 110, 118),
-            accent: egui::Color32::from_rgb(0, 95, 184),
-            sel: egui::Color32::from_rgba_unmultiplied(0, 95, 184, 26),
-            hover: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 14),
-            field: egui::Color32::from_rgba_unmultiplied(255, 255, 255, 214),
-            dark: false,
-        }
+    let theme = if dark { Theme::Dark } else { Theme::Light };
+    let base = rgb(Role::Base, theme);
+    let surface = rgb(Role::Surface, theme);
+    let text = rgb(Role::TextPrimary, theme);
+    Palette {
+        bg: base,
+        sidebar: mix(base, surface, 0.55),
+        card: surface,
+        line: rgb(Role::Border, theme),
+        text,
+        weak: rgb(Role::TextSecondary, theme),
+        accent: rgb(Role::Accent, theme),
+        sel: rgb(Role::SelectedFill, theme),
+        hover: mix(surface, text, 0.07),
+        field: if dark { base } else { surface },
+        dark,
     }
 }
 
@@ -102,8 +102,8 @@ pub fn apply_look(ctx: &egui::Context, config: &Config) {
     visuals.faint_bg_color = p.card;
     visuals.extreme_bg_color = p.field;
     visuals.window_stroke = egui::Stroke::new(1.0, p.line);
-    visuals.window_corner_radius = 10.into();
-    visuals.menu_corner_radius = 8.into();
+    visuals.window_corner_radius = (Metrics::RADIUS_SURFACE as u8).into();
+    visuals.menu_corner_radius = (Metrics::RADIUS_SURFACE as u8).into();
     visuals.override_text_color = Some(p.text);
     visuals.selection.bg_fill = p.sel;
     visuals.selection.stroke = egui::Stroke::new(1.0, p.accent);
@@ -113,7 +113,7 @@ pub fn apply_look(ctx: &egui::Context, config: &Config) {
     visuals.widgets.noninteractive.weak_bg_fill = egui::Color32::TRANSPARENT;
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.line);
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, p.text);
-    visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 10);
+    visuals.widgets.inactive.weak_bg_fill = p.hover;
     visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.line);
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, p.text);
@@ -136,26 +136,33 @@ pub fn apply_look(ctx: &egui::Context, config: &Config) {
         &mut visuals.widgets.active,
         &mut visuals.widgets.open,
     ] {
-        state.corner_radius = 6.into();
+        state.corner_radius = (Metrics::RADIUS_BUTTON as u8).into();
     }
 
     ctx.set_visuals(visuals);
 
+    let m = Metrics::new(ctx.pixels_per_point().max(1.0));
     let size = config.panel_font_size.clamp(11.0, 20.0);
     ctx.all_styles_mut(|style| {
         style.text_styles = [
-            (egui::TextStyle::Heading, egui::FontId::proportional(size + 4.0)),
+            (
+                egui::TextStyle::Heading,
+                egui::FontId::proportional((size + 2.0).max(Metrics::FONT_TITLE)),
+            ),
             (egui::TextStyle::Body, egui::FontId::proportional(size)),
             (egui::TextStyle::Button, egui::FontId::proportional(size)),
-            (egui::TextStyle::Small, egui::FontId::proportional(size - 2.0)),
+            (
+                egui::TextStyle::Small,
+                egui::FontId::proportional((size - 2.0).max(Metrics::FONT_SECONDARY)),
+            ),
             (egui::TextStyle::Monospace, egui::FontId::monospace(size)),
         ]
         .into();
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.icon_spacing = 7.0;
-        style.spacing.button_padding = egui::vec2(9.0, 4.0);
-        style.spacing.menu_margin = egui::Margin::same(6);
-        style.visuals.menu_corner_radius = 8.into();
+        style.spacing.item_spacing = egui::vec2(Metrics::SPACE_2, m.px_f32(6.0));
+        style.spacing.icon_spacing = m.px_f32(Metrics::SPACE_2);
+        style.spacing.button_padding = egui::vec2(m.px_f32(Metrics::SPACE_2), m.px_f32(4.0));
+        style.spacing.menu_margin = egui::Margin::same(Metrics::SPACE_2 as i8);
+        style.visuals.menu_corner_radius = (Metrics::RADIUS_SURFACE as u8).into();
     });
 }
 
@@ -210,4 +217,3 @@ fn find_own_window() -> HWND {
     }
     found
 }
-

@@ -1264,7 +1264,7 @@ fn apply_btn(app: &mut App, btn: Btn) {
                 _ => false,
             };
             let was_open = app.popup == Some(group);
-            if in_group && was_open && group != Group::Colors {
+            if in_group && was_open {
                 // 同一个功能图标再点一次：收起弹层，退回「移动截图框」
                 app.tool = Tool::Move;
                 app.popup = None;
@@ -1278,10 +1278,6 @@ fn apply_btn(app: &mut App, btn: Btn) {
                         _ => {}
                     }
                 }
-            }
-            // 打开颜色板时顺手把画笔切回去，不然点色块没反应（取色工具下滑点=取色）
-            if app.popup.is_some() && app.tool == Tool::Picker {
-                app.tool = Tool::Move;
             }
         }
         Btn::PopColor(i) | Btn::Opt(toolbar::Opt::Color(i)) => {
@@ -1330,12 +1326,16 @@ fn apply_btn(app: &mut App, btn: Btn) {
             }
         }
         Btn::Emoji => {
-            // ★ = 收藏菜单：展开两项（表情包 / 收藏夹），再点一次收起
-            app.popup = if app.popup == Some(Group::Collect) {
-                None
+            // 更多标注里的收藏入口 → 展开收藏菜单；再次点击收起
+            if app.popup == Some(Group::More) {
+                app.popup = Some(Group::Collect);
             } else {
-                Some(Group::Collect)
-            };
+                app.popup = if app.popup == Some(Group::Collect) {
+                    None
+                } else {
+                    Some(Group::Collect)
+                };
+            }
         }
         Btn::CollectEmoji => {
             app.popup = None;

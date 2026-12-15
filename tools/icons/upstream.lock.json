@@ -1,0 +1,443 @@
+{
+  "set": "pickboard-icon-set",
+  "version": "0.3.0",
+  "gridDip": 20,
+  "family": "PickBoard Icons",
+  "style": "Regular",
+  "codepointBase": "0xf0000",
+  "glyphCount": 71,
+  "fontFile": "crates/ui-kit/assets/icons.ttf",
+  "fontBytes": 12960,
+  "sha256": "fbfe183263736fce2a78f717b4e53c2e3c2f9a257c68d10f4b2b5914b39861bb",
+  "fnv1a64": "0xf629f3b3ef60950a",
+  "license": "Apache-2.0 (project-owned outlines)",
+  "sourceNote": "Self-authored offline glyph set following the plan's 20 DIP regular-grid icon direction. Network access was unavailable in the build environment, so Microsoft Fluent SVG assets could not be fetched; no Fluent or Bootstrap artwork is included. See README.md.",
+  "glyphs": [
+    {
+      "name": "Move",
+      "code": "U+F0000",
+      "description": "四向箭头（移动选区）",
+      "nonEmpty": true
+    },
+    {
+      "name": "Shapes",
+      "code": "U+F0001",
+      "description": "形状（矩形/椭圆/箭头）",
+      "nonEmpty": true
+    },
+    {
+      "name": "Pen",
+      "code": "U+F0002",
+      "description": "画笔",
+      "nonEmpty": true
+    },
+    {
+      "name": "Highlight",
+      "code": "U+F0003",
+      "description": "高亮",
+      "nonEmpty": true
+    },
+    {
+      "name": "Mosaic",
+      "code": "U+F0004",
+      "description": "马赛克",
+      "nonEmpty": true
+    },
+    {
+      "name": "Text",
+      "code": "U+F0005",
+      "description": "文字标注",
+      "nonEmpty": true
+    },
+    {
+      "name": "Number",
+      "code": "U+F0006",
+      "description": "序号标注",
+      "nonEmpty": true
+    },
+    {
+      "name": "Picker",
+      "code": "U+F0007",
+      "description": "取色器",
+      "nonEmpty": true
+    },
+    {
+      "name": "Palette",
+      "code": "U+F0008",
+      "description": "颜色",
+      "nonEmpty": true
+    },
+    {
+      "name": "Undo",
+      "code": "U+F0009",
+      "description": "撤销",
+      "nonEmpty": true
+    },
+    {
+      "name": "Redo",
+      "code": "U+F000A",
+      "description": "重做",
+      "nonEmpty": true
+    },
+    {
+      "name": "Copy",
+      "code": "U+F000B",
+      "description": "复制",
+      "nonEmpty": true
+    },
+    {
+      "name": "Save",
+      "code": "U+F000C",
+      "description": "保存",
+      "nonEmpty": true
+    },
+    {
+      "name": "Ocr",
+      "code": "U+F000D",
+      "description": "识别文字（OCR）",
+      "nonEmpty": true
+    },
+    {
+      "name": "Smile",
+      "code": "U+F000E",
+      "description": "表情",
+      "nonEmpty": true
+    },
+    {
+      "name": "Pin",
+      "code": "U+F000F",
+      "description": "置顶（未选中）",
+      "nonEmpty": true
+    },
+    {
+      "name": "PinFilled",
+      "code": "U+F0010",
+      "description": "置顶（已选中）",
+      "nonEmpty": true
+    },
+    {
+      "name": "PinWindow",
+      "code": "U+F0011",
+      "description": "贴图到屏幕",
+      "nonEmpty": true
+    },
+    {
+      "name": "Star",
+      "code": "U+F0012",
+      "description": "收藏到图库",
+      "nonEmpty": true
+    },
+    {
+      "name": "StarOutline",
+      "code": "U+F0013",
+      "description": "收藏（未选中）",
+      "nonEmpty": true
+    },
+    {
+      "name": "Scroll",
+      "code": "U+F0014",
+      "description": "长截图",
+      "nonEmpty": true
+    },
+    {
+      "name": "Close",
+      "code": "U+F0015",
+      "description": "关闭",
+      "nonEmpty": true
+    },
+    {
+      "name": "Search",
+      "code": "U+F0016",
+      "description": "搜索",
+      "nonEmpty": true
+    },
+    {
+      "name": "Layout",
+      "code": "U+F0017",
+      "description": "切换布局",
+      "nonEmpty": true
+    },
+    {
+      "name": "More",
+      "code": "U+F0018",
+      "description": "更多",
+      "nonEmpty": true
+    },
+    {
+      "name": "Settings",
+      "code": "U+F0019",
+      "description": "设置",
+      "nonEmpty": true
+    },
+    {
+      "name": "Paste",
+      "code": "U+F001A",
+      "description": "粘贴",
+      "nonEmpty": true
+    },
+    {
+      "name": "Delete",
+      "code": "U+F001B",
+      "description": "删除",
+      "nonEmpty": true
+    },
+    {
+      "name": "Image",
+      "code": "U+F001C",
+      "description": "图片",
+      "nonEmpty": true
+    },
+    {
+      "name": "Files",
+      "code": "U+F001D",
+      "description": "文件",
+      "nonEmpty": true
+    },
+    {
+      "name": "FolderOpen",
+      "code": "U+F001E",
+      "description": "打开文件夹",
+      "nonEmpty": true
+    },
+    {
+      "name": "Grip",
+      "code": "U+F001F",
+      "description": "拖动工具栏",
+      "nonEmpty": true
+    },
+    {
+      "name": "Plus",
+      "code": "U+F0020",
+      "description": "加粗/变大",
+      "nonEmpty": true
+    },
+    {
+      "name": "Minus",
+      "code": "U+F0021",
+      "description": "变细/变小",
+      "nonEmpty": true
+    },
+    {
+      "name": "ChevronDown",
+      "code": "U+F0022",
+      "description": "展开",
+      "nonEmpty": true
+    },
+    {
+      "name": "ChevronUp",
+      "code": "U+F0023",
+      "description": "收起",
+      "nonEmpty": true
+    },
+    {
+      "name": "ChevronRight",
+      "code": "U+F0024",
+      "description": "返回/前进",
+      "nonEmpty": true
+    },
+    {
+      "name": "ArrowLeft",
+      "code": "U+F0025",
+      "description": "返回",
+      "nonEmpty": true
+    },
+    {
+      "name": "ArrowUpRight",
+      "code": "U+F0026",
+      "description": "箭头",
+      "nonEmpty": true
+    },
+    {
+      "name": "ArrowDownUp",
+      "code": "U+F0027",
+      "description": "排序/上下",
+      "nonEmpty": true
+    },
+    {
+      "name": "Check",
+      "code": "U+F0028",
+      "description": "成功/勾选",
+      "nonEmpty": true
+    },
+    {
+      "name": "CheckCircle",
+      "code": "U+F0029",
+      "description": "已完成",
+      "nonEmpty": true
+    },
+    {
+      "name": "Camera",
+      "code": "U+F002A",
+      "description": "截图",
+      "nonEmpty": true
+    },
+    {
+      "name": "Keyboard",
+      "code": "U+F002B",
+      "description": "快捷键",
+      "nonEmpty": true
+    },
+    {
+      "name": "Display",
+      "code": "U+F002C",
+      "description": "显示器",
+      "nonEmpty": true
+    },
+    {
+      "name": "Database",
+      "code": "U+F002D",
+      "description": "历史数据",
+      "nonEmpty": true
+    },
+    {
+      "name": "Tools",
+      "code": "U+F002E",
+      "description": "工具",
+      "nonEmpty": true
+    },
+    {
+      "name": "Reload",
+      "code": "U+F002F",
+      "description": "刷新",
+      "nonEmpty": true
+    },
+    {
+      "name": "Record",
+      "code": "U+F0030",
+      "description": "录制/状态",
+      "nonEmpty": true
+    },
+    {
+      "name": "Sun",
+      "code": "U+F0031",
+      "description": "浅色主题",
+      "nonEmpty": true
+    },
+    {
+      "name": "Moon",
+      "code": "U+F0032",
+      "description": "深色主题",
+      "nonEmpty": true
+    },
+    {
+      "name": "Half",
+      "code": "U+F0033",
+      "description": "跟随系统",
+      "nonEmpty": true
+    },
+    {
+      "name": "Warn",
+      "code": "U+F0034",
+      "description": "警告",
+      "nonEmpty": true
+    },
+    {
+      "name": "Info",
+      "code": "U+F0035",
+      "description": "信息",
+      "nonEmpty": true
+    },
+    {
+      "name": "Power",
+      "code": "U+F0036",
+      "description": "常驻/退出",
+      "nonEmpty": true
+    },
+    {
+      "name": "Scissors",
+      "code": "U+F0037",
+      "description": "裁剪",
+      "nonEmpty": true
+    },
+    {
+      "name": "Crop",
+      "code": "U+F0038",
+      "description": "区域选择",
+      "nonEmpty": true
+    },
+    {
+      "name": "Fullscreen",
+      "code": "U+F0039",
+      "description": "全屏/虚拟桌面",
+      "nonEmpty": true
+    },
+    {
+      "name": "Mouse",
+      "code": "U+F003A",
+      "description": "鼠标操作",
+      "nonEmpty": true
+    },
+    {
+      "name": "TextCursor",
+      "code": "U+F003B",
+      "description": "文本输入",
+      "nonEmpty": true
+    },
+    {
+      "name": "Window",
+      "code": "U+F003C",
+      "description": "窗口",
+      "nonEmpty": true
+    },
+    {
+      "name": "BoundingBox",
+      "code": "U+F003D",
+      "description": "边界框",
+      "nonEmpty": true
+    },
+    {
+      "name": "ZoomIn",
+      "code": "U+F003E",
+      "description": "放大",
+      "nonEmpty": true
+    },
+    {
+      "name": "Download",
+      "code": "U+F003F",
+      "description": "保存到目录",
+      "nonEmpty": true
+    },
+    {
+      "name": "Clock",
+      "code": "U+F0040",
+      "description": "时间",
+      "nonEmpty": true
+    },
+    {
+      "name": "Tag",
+      "code": "U+F0041",
+      "description": "标签",
+      "nonEmpty": true
+    },
+    {
+      "name": "Translate",
+      "code": "U+F0042",
+      "description": "识别/翻译",
+      "nonEmpty": true
+    },
+    {
+      "name": "GripDots",
+      "code": "U+F0043",
+      "description": "拖动",
+      "nonEmpty": true
+    },
+    {
+      "name": "Rect",
+      "code": "U+F0044",
+      "description": "矩形工具",
+      "nonEmpty": true
+    },
+    {
+      "name": "Ellipse",
+      "code": "U+F0045",
+      "description": "椭圆工具",
+      "nonEmpty": true
+    },
+    {
+      "name": "Arrow",
+      "code": "U+F0046",
+      "description": "箭头工具",
+      "nonEmpty": true
+    }
+  ]
+}

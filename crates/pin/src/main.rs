@@ -14,7 +14,9 @@ use myco_capture::dib::{premultiply, Dib};
 use myco_capture::screen::{load_png, save_image, Frame};
 use myco_core::clipboard;
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SetStretchBltMode, StretchBlt,
     AC_SRC_ALPHA, BLENDFUNCTION, HALFTONE, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, SRCCOPY,
@@ -27,8 +29,8 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetFocus};
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS_NAME: &str = "MycoPinWindow";
 
@@ -52,7 +54,7 @@ const KEY_S: u32 = 0x53;
 /// 比之前的粗黑框轻很多，深色背景上也能看出边界。
 const PAD: i32 = 6;
 /// 描边颜色：接近白，但不是纯白，避免在浅色桌面上刺眼。
-const RIM: [u8; 3] = [236, 240, 246];
+const RIM: [u8; 3] = pickboard_ui_kit::Role::Border.rgb(pickboard_ui_kit::Theme::Light);
 
 struct Pin {
     hwnd: HWND,
@@ -307,15 +309,7 @@ fn render(pin: &Pin) -> Result<()> {
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let ok = UpdateLayeredWindow(
-            pin.hwnd,
-            screen,
-            &mut dst,
-            &size,
-            out.dc,
-            &src_pt,
-            0,
-            &blend,
-            ULW_ALPHA,
+            pin.hwnd, screen, &mut dst, &size, out.dc, &src_pt, 0, &blend, ULW_ALPHA,
         );
         ReleaseDC(std::ptr::null_mut(), screen);
         if ok == 0 {
@@ -325,12 +319,7 @@ fn render(pin: &Pin) -> Result<()> {
     Ok(())
 }
 
-unsafe extern "system" fn wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => {
             // 有别的置顶窗口盖上来时，点一下先把自己抢回最上层
@@ -543,7 +532,12 @@ fn reload_frame(path: &Path) -> Result<Frame> {
 unsafe fn notify(hwnd: HWND, text: &str) {
     let title = wide("PickBoard");
     let body = wide(text);
-    MessageBoxW(hwnd, body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(
+        hwnd,
+        body.as_ptr(),
+        title.as_ptr(),
+        MB_OK | MB_ICONINFORMATION,
+    );
 }
 
 fn toast(hwnd: HWND, text: &str) {
@@ -579,8 +573,16 @@ unsafe fn show_menu(hwnd: HWND) {
         MENU_OPAQUE_100,
         check(opacity > 0.9),
     );
-    add("不透明度 80%", MENU_OPAQUE_80, check((opacity - 0.8).abs() < 0.05));
-    add("不透明度 60%", MENU_OPAQUE_60, check((opacity - 0.6).abs() < 0.05));
+    add(
+        "不透明度 80%",
+        MENU_OPAQUE_80,
+        check((opacity - 0.8).abs() < 0.05),
+    );
+    add(
+        "不透明度 60%",
+        MENU_OPAQUE_60,
+        check((opacity - 0.6).abs() < 0.05),
+    );
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     add("鼠标穿透", MENU_PASS, check(pass));
     add("窗口置顶", MENU_TOPMOST, MF_CHECKED);

@@ -12,4 +12,5 @@ path = "src/main.rs"
 anyhow.workspace = true
 myco-core.workspace = true
 myco-capture.workspace = true
+pickboard-ui-kit.workspace = true
 windows-sys.workspace = true

@@ -9,6 +9,7 @@ members = [
     "crates/pin",
     "crates/savebox",
     "crates/ocrbox",
+    "crates/ui-kit",
 ]
 
 [workspace.package]
@@ -58,6 +59,7 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 myco-core = { path = "crates/core" }
+pickboard-ui-kit = { path = "crates/ui-kit" }
 myco-capture = { path = "crates/capture" }
 
 [profile.release]

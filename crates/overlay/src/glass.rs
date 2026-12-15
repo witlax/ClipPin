@@ -1,4 +1,4 @@
-//! Win11 观感的浮层底：浅灰圆角 + 半透明，外加内嵌图标字体（Bootstrap Icons 子集）。
+//! 浮层底：共享设计 token 的圆角 + 半透明，外加内嵌 `PickBoard Icons` 字体。
 //!
 //! 为什么不用 GDI 的 AlphaBlend 做半透明：AC_SRC_ALPHA 要求源位图预乘，
 //! 而且对 32bpp DIB 的通道解释在不同驱动上并不一致（实测蓝色块被画成品红）。
@@ -11,46 +11,47 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
     AddFontMemResourceEx, CreateFontW, DeleteObject, DrawTextW, SelectObject, SetBkMode,
     SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    FW_NORMAL, FW_SEMIBOLD, HDC, HFONT, OUT_TT_PRECIS, TRANSPARENT,
+    FW_NORMAL, HDC, HFONT, OUT_TT_PRECIS, TRANSPARENT,
 };
 
 pub type Rect = (i32, i32, i32, i32);
 
-pub const FAMILY: &str = "bootstrap-icons";
-pub const BYTES: &[u8] = include_bytes!("../assets/icons.ttf");
+pub const FAMILY: &str = pickboard_ui_kit::ICON_FAMILY;
+pub const BYTES: &[u8] = pickboard_ui_kit::ICON_FONT;
 
-/// 用到的字形（Bootstrap Icons 1.13.1 的私用区码位，码位以官方 CSS 为准）。
+/// 用到的字形：统一来自 `pickboard-ui-kit` 的 IconId，不再自带码位表。
+#[allow(dead_code)]
 pub mod ico {
-    pub const GRIP: char = '\u{f3fe}';
-    pub const SQUARE: char = '\u{f584}';
-    pub const CIRCLE: char = '\u{f28a}';
-    pub const ARROW_UP_RIGHT: char = '\u{f144}';
-    pub const LINE: char = '\u{f660}';
-    pub const PENCIL: char = '\u{f4cb}';
-    pub const HIGHLIGHTER: char = '\u{f7f8}';
-    pub const GRID_3X3: char = '\u{f3f9}';
-    pub const TYPE: char = '\u{f5f7}';
-    pub const NUMBER_1: char = '\u{f797}';
-    pub const EYEDROPPER: char = '\u{f342}';
-    pub const PALETTE: char = '\u{f4b1}';
-    pub const DASH: char = '\u{f2ea}';
-    pub const PLUS: char = '\u{f4fe}';
-    pub const UNDO: char = '\u{f117}';
-    pub const REDO: char = '\u{f116}';
-    pub const CLIPBOARD: char = '\u{f290}';
-    pub const DOWNLOAD: char = '\u{f30a}';
-    pub const PIN: char = '\u{f4eb}';
-    pub const X_LG: char = '\u{f659}';
-    pub const CHEVRON_DOWN: char = '\u{f282}';
-    pub const CHEVRON_UP: char = '\u{f286}';
-    pub const CHECK2: char = '\u{f272}';
-    pub const TRASH: char = '\u{f5de}';
-    pub const SCROLL: char = '\u{f41f}';
-    pub const COPY: char = '\u{f759}';
-    pub const THREE_DOTS: char = '\u{f5d4}';
-    pub const MOUSE: char = '\u{f499}';
-    pub const BRUSH: char = '\u{f1d8}';
-    pub const SAVE: char = '\u{f525}';
+    use pickboard_ui_kit::IconId;
+    pub const GRIP: char = IconId::Grip.code();
+    pub const SQUARE: char = IconId::Rect.code();
+    pub const CIRCLE: char = IconId::Ellipse.code();
+    pub const ARROW_UP_RIGHT: char = IconId::Arrow.code();
+    pub const LINE: char = IconId::Minus.code();
+    pub const PENCIL: char = IconId::Pen.code();
+    pub const HIGHLIGHTER: char = IconId::Highlight.code();
+    pub const GRID_3X3: char = IconId::Mosaic.code();
+    pub const TYPE: char = IconId::Text.code();
+    pub const NUMBER_1: char = IconId::Number.code();
+    pub const EYEDROPPER: char = IconId::Picker.code();
+    pub const PALETTE: char = IconId::Palette.code();
+    pub const DASH: char = IconId::Minus.code();
+    pub const PLUS: char = IconId::Plus.code();
+    pub const UNDO: char = IconId::Undo.code();
+    pub const REDO: char = IconId::Redo.code();
+    pub const CLIPBOARD: char = IconId::Copy.code();
+    pub const DOWNLOAD: char = IconId::Download.code();
+    pub const PIN: char = IconId::PinWindow.code();
+    pub const X_LG: char = IconId::Close.code();
+    pub const CHEVRON_DOWN: char = IconId::ChevronDown.code();
+    pub const CHECK2: char = IconId::Check.code();
+    pub const TRASH: char = IconId::Delete.code();
+    pub const SCROLL: char = IconId::Scroll.code();
+    pub const COPY: char = IconId::Copy.code();
+    pub const THREE_DOTS: char = IconId::More.code();
+    pub const MOUSE: char = IconId::Move.code();
+    pub const BRUSH: char = IconId::Pen.code();
+    pub const SAVE: char = IconId::Save.code();
 }
 
 static FONT_OK: AtomicBool = AtomicBool::new(false);
@@ -87,9 +88,8 @@ fn font(len: i32) -> HFONT {
             0,
             0,
             0,
-            // 600 = semibold：Bootstrap Icons 只有一套细笔画字形，
-            // 小字号下会显得发虚，交给 GDI 做一次合成加粗，图标立刻"立"起来。
-            FW_SEMIBOLD as i32,
+            // 自绘字形本身已按 20 DIP 实心轮廓设计，不再做合成加粗。
+            FW_NORMAL as i32,
             0,
             0,
             0,
@@ -122,7 +122,13 @@ pub unsafe fn icon_in(hdc: HDC, ch: char, r: Rect, size: i32, rgb: [u8; 3]) {
         bottom: r.3,
     };
     // DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
-    DrawTextW(hdc, buf.as_ptr(), len as i32, &mut rect, 0x1 | 0x4 | 0x20 | 0x800);
+    DrawTextW(
+        hdc,
+        buf.as_ptr(),
+        len as i32,
+        &mut rect,
+        0x1 | 0x4 | 0x20 | 0x800,
+    );
     SelectObject(hdc, old);
 }
 
@@ -173,7 +179,13 @@ pub unsafe fn caption(hdc: HDC, r: Rect, text: &str, size: i32, rgb: [u8; 3]) {
         right: r.2,
         bottom: r.3,
     };
-    DrawTextW(hdc, wide.as_ptr(), wide.len() as i32, &mut rect, 0x1 | 0x4 | 0x20 | 0x800);
+    DrawTextW(
+        hdc,
+        wide.as_ptr(),
+        wide.len() as i32,
+        &mut rect,
+        0x1 | 0x4 | 0x20 | 0x800,
+    );
     SelectObject(hdc, old);
     DeleteObject(f);
 }
@@ -246,10 +258,46 @@ pub fn blend_hairline(
     rgb: [u8; 3],
     alpha: u8,
 ) {
-    blend_round(canvas, stride, cw, ch, (r.0, r.1, r.2, r.1 + 1), 0, rgb, alpha);
-    blend_round(canvas, stride, cw, ch, (r.0, r.3 - 1, r.2, r.3), 0, rgb, alpha);
-    blend_round(canvas, stride, cw, ch, (r.0, r.1, r.0 + 1, r.3), 0, rgb, alpha);
-    blend_round(canvas, stride, cw, ch, (r.2 - 1, r.1, r.2, r.3), 0, rgb, alpha);
+    blend_round(
+        canvas,
+        stride,
+        cw,
+        ch,
+        (r.0, r.1, r.2, r.1 + 1),
+        0,
+        rgb,
+        alpha,
+    );
+    blend_round(
+        canvas,
+        stride,
+        cw,
+        ch,
+        (r.0, r.3 - 1, r.2, r.3),
+        0,
+        rgb,
+        alpha,
+    );
+    blend_round(
+        canvas,
+        stride,
+        cw,
+        ch,
+        (r.0, r.1, r.0 + 1, r.3),
+        0,
+        rgb,
+        alpha,
+    );
+    blend_round(
+        canvas,
+        stride,
+        cw,
+        ch,
+        (r.2 - 1, r.1, r.2, r.3),
+        0,
+        rgb,
+        alpha,
+    );
 }
 
 /// 圆点（色块、线宽预览）。
@@ -279,7 +327,3 @@ pub fn blend_dot(
         alpha,
     );
 }
-
-
-
-

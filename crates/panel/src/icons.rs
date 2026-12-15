@@ -1,78 +1,78 @@
-//! 图标：Bootstrap Icons 1.13.1 的子集（MIT License，https://icons.getbootstrap.com）。
+//! 图标：统一走 `pickboard-ui-kit` 的嵌入式 `PickBoard Icons` 字体。
 //!
-//! 只打包面板真正用到的字形（27KB TTF，字形全在私用区 PUA），
-//! 用 `include_bytes!` 嵌进 exe，不依赖系统装了什么字体。
+//! 同一动作在所有界面共用同一个 [`IconId`]，这里保留旧常量名只是为了让
+//! 面板各处调用点先迁移过来；新代码请直接使用 `pickboard_ui_kit::action`。
 
 #![allow(dead_code)]
 
 use eframe::egui;
+use pickboard_ui_kit::{IconId, ICON_FONT};
 
-pub const BYTES: &[u8] = include_bytes!("../assets/icons.ttf");
-pub const FAMILY: &str = "myco-icons";
+pub const BYTES: &[u8] = ICON_FONT;
+pub const FAMILY: &str = pickboard_ui_kit::ICON_FAMILY;
 
-// 顶栏 / 筛选 / 设置页导航 / 动作（码位以 Bootstrap Icons 官方 CSS 为准）
-pub const CAMERA: char = '\u{f220}';
-pub const GEAR: char = '\u{f3e5}';
-pub const X_LG: char = '\u{f659}';
-pub const ARROW_LEFT: char = '\u{f12f}';
-pub const CHEVRON_RIGHT: char = '\u{f285}';
-pub const GRID: char = '\u{f3fc}';
-pub const FILE_TEXT: char = '\u{f3b9}';
-pub const FOLDER: char = '\u{f3d7}';
-pub const FOLDER_OPEN: char = '\u{f3d8}';
-pub const PIN: char = '\u{f4eb}';
-pub const SEARCH: char = '\u{f52a}';
-pub const CLIPBOARD: char = '\u{f290}';
-pub const IMAGE: char = '\u{f42a}';
-pub const FILE_IMAGE: char = '\u{f36d}';
-pub const FILE: char = '\u{f3c0}';
-pub const KEYBOARD: char = '\u{f451}';
-pub const DISPLAY: char = '\u{f302}';
-pub const DATABASE: char = '\u{f8c4}';
-pub const PALETTE: char = '\u{f4b1}';
-pub const TOOLS: char = '\u{f5db}';
-pub const CHECK2: char = '\u{f272}';
-pub const CHECK_CIRCLE: char = '\u{f26b}';
-pub const UNDO: char = '\u{f117}';
-pub const RELOAD: char = '\u{f116}';
-pub const TRASH: char = '\u{f5de}';
-pub const RECORD: char = '\u{f518}';
-pub const SUN: char = '\u{f5a2}';
-pub const MOON: char = '\u{f497}';
-pub const HALF: char = '\u{f288}';
-pub const WARN: char = '\u{f33b}';
-pub const INFO: char = '\u{f431}';
-pub const POWER: char = '\u{f4ff}';
-pub const SCISSORS: char = '\u{f528}';
-pub const CROP: char = '\u{f2dd}';
-pub const FULLSCREEN: char = '\u{f3df}';
-pub const EYEDROPPER: char = '\u{f342}';
-pub const HIGHLIGHTER: char = '\u{f7f8}';
-pub const TYPE: char = '\u{f5f7}';
-pub const NUMBERING: char = '\u{f797}';
-pub const MOUSE: char = '\u{f499}';
-pub const MOUSE2: char = '\u{f49b}';
-pub const CURSOR_TEXT: char = '\u{f2e2}';
-pub const ARROW_DOWN_UP: char = '\u{f127}';
-pub const WINDOW: char = '\u{f620}';
-pub const BOUNDING_BOX: char = '\u{f1b6}';
-pub const ZOOM_IN: char = '\u{f62c}';
-pub const SAVE: char = '\u{f525}';
-pub const DOWNLOAD: char = '\u{f30a}';
-pub const PENCIL: char = '\u{f4cb}';
-pub const SLIDERS: char = '\u{f56b}';
-pub const COLLECTION: char = '\u{f2cc}';
-pub const COLLECTION_PLAY: char = '\u{f2cb}';
-pub const CLOCK_HISTORY: char = '\u{f292}';
-pub const PLUS: char = '\u{f4fe}';
-pub const DASH: char = '\u{f2ea}';
-pub const COPY: char = '\u{f759}';
-pub const THREE_DOTS: char = '\u{f5d4}';
-pub const BOX_ARROW_UP_RIGHT: char = '\u{f1c5}';
-pub const GRID_3X3: char = '\u{f3f9}';
-pub const STARS: char = '\u{f589}';
-pub const TRANSLATE: char = '\u{f658}';
-pub const TAGS: char = '\u{f5b2}';
+pub const CAMERA: char = IconId::Camera.code();
+pub const GEAR: char = IconId::Settings.code();
+pub const X_LG: char = IconId::Close.code();
+pub const ARROW_LEFT: char = IconId::ArrowLeft.code();
+pub const CHEVRON_RIGHT: char = IconId::ChevronRight.code();
+pub const GRID: char = IconId::Layout.code();
+pub const FILE_TEXT: char = IconId::Text.code();
+pub const FOLDER: char = IconId::Files.code();
+pub const FOLDER_OPEN: char = IconId::FolderOpen.code();
+pub const PIN: char = IconId::Pin.code();
+pub const SEARCH: char = IconId::Search.code();
+pub const CLIPBOARD: char = IconId::Paste.code();
+pub const IMAGE: char = IconId::Image.code();
+pub const FILE_IMAGE: char = IconId::Image.code();
+pub const FILE: char = IconId::Files.code();
+pub const KEYBOARD: char = IconId::Keyboard.code();
+pub const DISPLAY: char = IconId::Display.code();
+pub const DATABASE: char = IconId::Database.code();
+pub const PALETTE: char = IconId::Palette.code();
+pub const TOOLS: char = IconId::Tools.code();
+pub const CHECK2: char = IconId::Check.code();
+pub const CHECK_CIRCLE: char = IconId::CheckCircle.code();
+pub const UNDO: char = IconId::Undo.code();
+pub const RELOAD: char = IconId::Reload.code();
+pub const TRASH: char = IconId::Delete.code();
+pub const RECORD: char = IconId::Record.code();
+pub const SUN: char = IconId::Sun.code();
+pub const MOON: char = IconId::Moon.code();
+pub const HALF: char = IconId::Half.code();
+pub const WARN: char = IconId::Warn.code();
+pub const INFO: char = IconId::Info.code();
+pub const POWER: char = IconId::Power.code();
+pub const SCISSORS: char = IconId::Scissors.code();
+pub const CROP: char = IconId::Crop.code();
+pub const FULLSCREEN: char = IconId::Fullscreen.code();
+pub const EYEDROPPER: char = IconId::Picker.code();
+pub const HIGHLIGHTER: char = IconId::Highlight.code();
+pub const TYPE: char = IconId::Text.code();
+pub const NUMBERING: char = IconId::Number.code();
+pub const MOUSE: char = IconId::Mouse.code();
+pub const MOUSE2: char = IconId::Mouse.code();
+pub const CURSOR_TEXT: char = IconId::TextCursor.code();
+pub const ARROW_DOWN_UP: char = IconId::ArrowDownUp.code();
+pub const WINDOW: char = IconId::Window.code();
+pub const BOUNDING_BOX: char = IconId::BoundingBox.code();
+pub const ZOOM_IN: char = IconId::ZoomIn.code();
+pub const SAVE: char = IconId::Save.code();
+pub const DOWNLOAD: char = IconId::Download.code();
+pub const PENCIL: char = IconId::Pen.code();
+pub const SLIDERS: char = IconId::Settings.code();
+pub const COLLECTION: char = IconId::Star.code();
+pub const COLLECTION_PLAY: char = IconId::Star.code();
+pub const CLOCK_HISTORY: char = IconId::Clock.code();
+pub const PLUS: char = IconId::Plus.code();
+pub const DASH: char = IconId::Minus.code();
+pub const COPY: char = IconId::Copy.code();
+pub const THREE_DOTS: char = IconId::More.code();
+pub const BOX_ARROW_UP_RIGHT: char = IconId::ArrowUpRight.code();
+pub const GRID_3X3: char = IconId::Mosaic.code();
+pub const STARS: char = IconId::Smile.code();
+pub const TRANSLATE: char = IconId::Translate.code();
+pub const TAGS: char = IconId::Tag.code();
 /// 按钮/正文用的字号（跟随面板字号设置）。
 pub fn current_size(ui: &egui::Ui) -> f32 {
     ui.style()
@@ -131,13 +131,14 @@ pub fn glyph(ch: char, size: f32) -> egui::RichText {
 /// 只有图标的方形按钮；`tip` 是悬停提示（也照顾看不清图标的人）。
 pub fn icon_button(ui: &mut egui::Ui, ch: char, tip: &str) -> egui::Response {
     let size = current_size(ui);
-    let (w, h) = (size + 12.0, size + 6.0);
+    let hit = pickboard_ui_kit::Metrics::HIT_MIN.max(size + 12.0);
+    let (w, h) = (hit, hit.min(size + 12.0).max(30.0));
     // 平时完全不铺底色（跟左边那排筛选图标一致），指针压上去才浮一层淡白
     let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(w, h));
     let hot = ui
         .ctx()
         .pointer_hover_pos()
-        .map_or(false, |q| rect.contains(q));
+        .is_some_and(|q| rect.contains(q));
     let fill = if hot {
         egui::Color32::from_white_alpha(26)
     } else {
@@ -156,4 +157,3 @@ pub fn text_button(ui: &mut egui::Ui, ch: char, text: &str, tip: &str) -> egui::
     ui.add(egui::Button::new(job(ch, text, size)))
         .on_hover_text(tip)
 }
-

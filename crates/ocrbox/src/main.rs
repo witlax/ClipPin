@@ -22,12 +22,46 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-const BG: egui::Color32 = egui::Color32::from_rgba_premultiplied(238, 238, 239, 244);
-const CARD: egui::Color32 = egui::Color32::from_rgb(251, 251, 252);
-const LINE: egui::Color32 = egui::Color32::from_rgb(222, 222, 226);
-const TEXT: egui::Color32 = egui::Color32::from_rgb(32, 32, 34);
-const DIM: egui::Color32 = egui::Color32::from_rgb(122, 122, 128);
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(26, 115, 232);
+use pickboard_ui_kit::{action, ActionId, IconId, Metrics, Role, Theme};
+
+const fn role(r: Role) -> egui::Color32 {
+    let [r, g, b] = r.rgb(Theme::Light);
+    egui::Color32::from_rgb(r, g, b)
+}
+const BG: egui::Color32 = role(Role::Base);
+const CARD: egui::Color32 = role(Role::Surface);
+const LINE: egui::Color32 = role(Role::Border);
+const TEXT: egui::Color32 = role(Role::TextPrimary);
+const DIM: egui::Color32 = role(Role::TextSecondary);
+const ACCENT: egui::Color32 = role(Role::Accent);
+
+/// 图标 + 文字同排（图标用内嵌 `PickBoard Icons`，文字用系统中文字体）。
+fn icon_text(icon: IconId, text: &str, size: f32, color: egui::Color32) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let mut job = LayoutJob::default();
+    job.append(
+        &icon.code().to_string(),
+        0.0,
+        TextFormat {
+            font_id: egui::FontId::new(
+                size,
+                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+            ),
+            color,
+            ..Default::default()
+        },
+    );
+    job.append(
+        &format!(" {text}"),
+        0.0,
+        TextFormat {
+            font_id: egui::FontId::proportional(size),
+            color,
+            ..Default::default()
+        },
+    );
+    job
+}
 
 const W: f32 = 900.0;
 const H: f32 = 560.0;
@@ -104,6 +138,15 @@ fn main() -> Result<()> {
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
+    // 与面板/覆盖层同一份内嵌图标字体
+    fonts.font_data.insert(
+        pickboard_ui_kit::ICON_FAMILY.to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(pickboard_ui_kit::ICON_FONT)),
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+        vec![pickboard_ui_kit::ICON_FAMILY.to_owned()],
+    );
     let candidates = [
         "C:\\Windows\\Fonts\\msyh.ttc",
         "C:\\Windows\\Fonts\\msyhbd.ttc",
@@ -417,12 +460,14 @@ impl eframe::App for OcrApp {
                     );
                     ui.label(egui::RichText::new(&self.status).size(sc(12.0)).color(DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new(
-                                egui::RichText::new("关闭").size(sc(12.5)).color(TEXT),
-                            ))
-                            .clicked()
-                        {
+                        let close = egui::Button::new(icon_text(
+                            action(ActionId::Close).icon,
+                            action(ActionId::Close).zh,
+                            sc(12.5),
+                            TEXT,
+                        ))
+                        .min_size(egui::vec2(Metrics::HIT_MIN, Metrics::HIT_MIN * 0.75));
+                        if ui.add(close).on_hover_text("关闭（Esc）").clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
@@ -457,27 +502,43 @@ impl eframe::App for OcrApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let copy = egui::Button::new(
-                            egui::RichText::new("复制")
-                                .size(sc(12.5))
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(ACCENT);
-                        if ui.add(copy).clicked() && set_clipboard(&self.text) {
+                        let copy = egui::Button::new(icon_text(
+                            action(ActionId::Copy).icon,
+                            action(ActionId::Copy).zh,
+                            sc(12.5),
+                            egui::Color32::WHITE,
+                        ))
+                        .fill(ACCENT)
+                        .min_size(egui::vec2(sc(76.0), Metrics::HIT_MIN));
+                        if ui.add(copy).on_hover_text("复制识别结果").clicked()
+                            && set_clipboard(&self.text)
+                        {
                             self.status = "已复制到剪贴板".to_owned();
                         }
                         if ui
-                            .add(egui::Button::new(
-                                egui::RichText::new("保存为 txt").size(sc(12.5)).color(TEXT),
-                            ))
+                            .add(
+                                egui::Button::new(icon_text(
+                                    action(ActionId::SaveAs).icon,
+                                    "保存为 txt",
+                                    sc(12.5),
+                                    TEXT,
+                                ))
+                                .min_size(egui::vec2(sc(100.0), Metrics::HIT_MIN)),
+                            )
                             .clicked()
                         {
                             self.save_txt();
                         }
                         if ui
-                            .add(egui::Button::new(
-                                egui::RichText::new("重新识别").size(sc(12.5)).color(TEXT),
-                            ))
+                            .add(
+                                egui::Button::new(icon_text(
+                                    IconId::Reload,
+                                    "重新识别",
+                                    sc(12.5),
+                                    TEXT,
+                                ))
+                                .min_size(egui::vec2(sc(94.0), Metrics::HIT_MIN)),
+                            )
                             .clicked()
                         {
                             self.start();
