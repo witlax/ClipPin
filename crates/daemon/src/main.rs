@@ -7,6 +7,8 @@
 //! - 面板、覆盖层、贴图都是独立进程，daemon 只负责拉起它们，自己不画 UI。
 //! - 跨进程只传短命令（命名管道 + postcard），图片一律走文件路径。
 
+mod cleanup;
+
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -341,55 +343,19 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// 清掉库里已经没有引用的图片与缩略图。
-///
-/// 删条目 / 淘汰 / 清空都只动数据库，文件会攒下来——一张 4K 截图几 MB，
-/// 几百条历史就能吃掉几个 G。这里按「blobs 文件名 = hash、thumbs 文件名 = 同 hash」对齐，
-/// 顺手把两处孤儿一起收掉。两分钟内刚写的文件跳过，避免误删正在生成的缩略图。
+/// 清掉库里不再引用的旧原图和缩略图。引用查询异常时整批保留。
 fn sweep_orphans(store: &Store) {
     let now = myco_core::db::now_ts();
     LAST_SWEEP.store(now as isize, Ordering::Relaxed);
-
-    let mut alive: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for path in store.blob_paths() {
-        if let Some(stem) = std::path::Path::new(&path).file_stem() {
-            alive.insert(stem.to_string_lossy().into_owned());
-        }
-    }
-
-    let mut removed = 0usize;
-    for dir in [paths::blobs_dir(), paths::data_dir().join("thumbs")] {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
-                continue;
-            };
-            if alive.contains(&stem) {
-                continue;
-            }
-            let fresh = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| (now - d.as_secs() as i64) < 120)
-                .unwrap_or(false);
-            if fresh {
-                continue;
-            }
-            if std::fs::remove_file(&path).is_ok() {
-                removed += 1;
-            }
-        }
-    }
-    if removed > 0 {
-        log_line(&format!("清理了 {removed} 个无引用的图片文件"));
+    match cleanup::sweep(
+        &paths::blobs_dir(),
+        &paths::data_dir().join("thumbs"),
+        std::time::SystemTime::now(),
+        || store.blob_paths(),
+    ) {
+        Ok(0) => {}
+        Ok(removed) => log_line(&format!("清理了 {removed} 个无引用的图片文件")),
+        Err(err) => log_line(&format!("图片引用读取异常，已跳过清理：{err:#}")),
     }
 }
 

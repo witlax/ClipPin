@@ -1,7 +1,7 @@
 # 002 数据库异常时保全原图，统一历史变更入口
 
 P0 · L · 高风险 · 数据可靠性 · 依赖 001  
-计划基线：2026-12-15，PickBoard 0.1.0，本地目录无 Git HEAD。交接文件：`plans/002-history.md`。
+计划基线：2026-12-15，PickBoard 0.1.0，独立工作树 work-002，基线 2d2f3aa。交接文件：`plans/002-history.md`。
 
 ## 执行边界与漂移检查
 
@@ -9,7 +9,7 @@ P0 · L · 高风险 · 数据可靠性 · 依赖 001
 
 上列文件，新增 crates/daemon/src/history.rs、cleanup.rs；不改数据库格式、不改图像编码、不迁移真实用户目录。保留当前 IPC 枚举原有顺序，新增项仅追加。
 
-先运行 `git rev-parse --short HEAD`；本次基线返回非仓库。若已有基线提交，以实际登记的 SHA 执行 `git diff --stat <基线SHA>..HEAD -- <本项文件>`。用 `Get-FileHash -Algorithm SHA256 <文件>` 比对以下前 12 位（新文件须先确认不存在）：
+先运行 `git rev-parse --short HEAD`；本工作树应为 2d2f3aa。若已有基线提交，以实际登记的 SHA 执行 `git diff --stat <基线SHA>..HEAD -- <本项文件>`。用 `Get-FileHash -Algorithm SHA256 <文件>` 比对以下前 12 位（新文件须先确认不存在）：
 
 - `crates/core/src/db.rs F98AE57A6B66`
 - `crates/daemon/src/main.rs DCA2E5220B19`
@@ -18,6 +18,16 @@ P0 · L · 高风险 · 数据可靠性 · 依赖 001
 - `crates/core/tests/store.rs 47074A0CF7E0`
 
 前置任务改过同一文件时先审阅差异、记录已批准的新散列再继续。无法解释的变化或引文不符须停报。
+
+## 2026-12-15 审阅：第 1 步通过，第 2 步暂停
+
+在 `D:\desktop111\myco\PickBoard-dev\work-002`、分支 `advisor/002-history` 续跑。不修改 baseline。项目专用依赖缓存使用 `$env:CARGO_HOME=(Resolve-Path '..\work-001\target\cargo-home').Path`，仅进程内设 `$env:CARGO_NET_OFFLINE='true'`。不启动应用，不接触个人历史和剪贴板。
+
+- 第 1 步审阅后 SHA-256 前 12 位：`crates/core/src/db.rs 04A1EB0AF92D`、`crates/core/tests/store.rs 9EADC580EC76`、`crates/daemon/src/main.rs 246898FE2091`、`crates/daemon/src/cleanup.rs D873CA9E01D0`。未提交。按这些值检查续跑漂移，不要覆盖现有实现。错误、异常路径、复核中引用改变均取消本轮清理；只检查自有命名的旧文件，保留 120 秒保护。读写尚未统一，不宣称所有并发风险已消除。
+- 复核：cleanup_ 10/10，store 6/6；`cargo test --locked --workspace` 共 40 项通过（核心 18、存储 6、清理 10、截图 6），0 失败；check 全目标及 Clippy 均退出 0。扣除重复项仍 65 条警告，fmt 仍 175 个历史差异块，新模块 rustfmt 通过。原 main.rs 为 CRLF，默认 git diff --check 将 CR 计为空白，保留原行尾，`git -c core.whitespace=cr-at-eol diff --check` 通过。002 未进行全工作区 Release 验收，不能用 001 构建替代。
+- 停止原因：原始 `crates/overlay/src/main.rs:2282–2296` 按分钟生成 incoming 文件名，直接写入并忽略 SaveImage 的返回值；`crates/core/src/timefmt.rs:34–39` 精度为分钟。原始 `crates/daemon/src/main.rs:234–245,277–296` 会按请求路径读图后删除，并在启动时遍历清理 incoming。两个截图进程如果同时使用同一分钟的路径，无法确认文件属于哪次请求。此为源码审阅发现，未使用真实截图复现。仅修改后台不足以同时保证归属和用户提示。
+- 建议将 005 第 4 步中的独占文件及回执部分提前到 002 第 2 步之前，范围仅增加 `crates/overlay/src/main.rs 633C7DECE5E7` 的交接与错误反馈。新增唯一文件须独占创建，写完关闭后交接，使用可辨识的新协议并保留旧枚举顺序；不得依据未经验证的输入路径删除文件。旧版交接不明时保留文件并显式失败，不得假报成功。清理限可确认自有且闲置的文件，禁止整目录删除。去重、解码优化留给 005。
+- 验收补充：使用合成输入，`cargo test --locked -p myco-overlay export_` 至少 4 项（同一时间并发、同名已存在、服务断开、业务拒绝）；`cargo test --locked -p myco-daemon incoming_` 至少 4 项（非自有路径、普通自有文件、未完成交接、重放或旧版请求）。成功与失败路径均核对文件内容、数量及反馈，外部文件不受影响。以上通过再继续下方第 2、3 步，随后执行完整 Release 验收。
 
 ## 现状与约束
 

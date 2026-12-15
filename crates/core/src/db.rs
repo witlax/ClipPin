@@ -350,18 +350,16 @@ impl Store {
     }
 
     /// 库里所有条目的文件引用（blobs 的绝对路径），给孤儿回收用。
-    pub fn blob_paths(&self) -> Vec<String> {
-        let Ok(mut stmt) = self
+    pub fn blob_paths(&self) -> Result<Vec<String>> {
+        let mut stmt = self
             .conn
             .prepare("SELECT blob_path FROM items WHERE blob_path IS NOT NULL")
-        else {
-            return Vec::new();
-        };
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0));
-        match rows {
-            Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
-            Err(_) => Vec::new(),
-        }
+            .context("准备图片引用查询失败")?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .context("查询图片引用失败")?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("读取图片引用失败")
     }
 
     /// 连置顶一起清（用户在清除对话框里明确取消了「保留置顶」）。

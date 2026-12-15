@@ -108,3 +108,42 @@ fn migrates_v1_database() {
     };
     assert_eq!(version, 2);
 }
+
+#[test]
+fn blob_paths_rejects_missing_items_table() {
+    let path = tmp_db("blob-paths-missing-table");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated (id INTEGER);")
+            .unwrap();
+    }
+    let store = Store::open_readonly(&path).unwrap();
+    assert!(store.blob_paths().is_err());
+}
+
+#[test]
+fn blob_paths_rejects_bad_row_instead_of_returning_partial_results() {
+    let path = tmp_db("blob-paths-bad-row");
+    let store = Store::open(&path).unwrap();
+    assert!(store.blob_paths().unwrap().is_empty());
+    let conn = Connection::open(&path).unwrap();
+    store.insert_text(ItemKind::Text, "ordinary", None).unwrap();
+    assert_eq!(
+        conn.execute("UPDATE items SET blob_path = '0123456789abcdef.png'", [])
+            .unwrap(),
+        1
+    );
+    assert_eq!(store.blob_paths().unwrap(), vec!["0123456789abcdef.png"]);
+    store
+        .insert_text(ItemKind::Text, "malformed", None)
+        .unwrap();
+    assert_eq!(
+        conn.execute(
+            "UPDATE items SET blob_path = X'FF' WHERE blob_path IS NULL",
+            [],
+        )
+        .unwrap(),
+        1
+    );
+    assert!(store.blob_paths().is_err());
+}
