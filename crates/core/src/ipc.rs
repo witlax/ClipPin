@@ -53,12 +53,49 @@ pub enum Request {
     },
     /// 退出常驻进程。
     Shutdown,
+    /// v2 截图交接：覆盖层已独占写入 incoming 目录，只传文件名与尺寸。
+    /// daemon 只接受 incoming 目录内自有命名；旧版 `SaveImage` 不再接受。
+    HandoffImage {
+        name: String,
+        width: u32,
+        height: u32,
+    },
+    /// 分时清除，连置顶一起清（用户在清除对话框里明确取消「保留置顶」）。
+    ClearIncludingPinned {
+        ts: i64,
+    },
+    /// 读取当前生效配置快照（rev + TOML）。
+    GetConfig,
+    /// 字段级配置补丁：base_rev 与 daemon 当前修订不一致时返回 ConfigSnapshot 供合并重试。
+    ApplyConfigPatch {
+        base_rev: u64,
+        patch: String,
+    },
+    /// 先登记自身写入的回声（在真正写剪贴板之前调用），防止被当成新复制内容顶回最前。
+    EchoRegister {
+        hash: String,
+        text: String,
+    },
+    /// 写剪贴板失败时撤销预先登记的回声。
+    EchoRevoke {
+        hash: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Response {
     Ok,
     Err(String),
+    /// 设置已由 daemon 真正应用，返回新的配置修订号。
+    ConfigApplied {
+        rev: u64,
+    },
+    /// 配置快照：GetConfig 的返回值；或配置补丁遇到版本冲突时返回当前快照。
+    ConfigSnapshot {
+        rev: u64,
+        toml: String,
+    },
 }
 
 fn write_frame(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {

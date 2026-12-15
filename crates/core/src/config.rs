@@ -1,7 +1,20 @@
-use anyhow::Result;
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
+
+/// 配置文件读取结果：首次启动 / 命中有效配置 / 内容不可读或不合法。
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+pub enum ConfigLoad {
+    /// 文件不存在：只有这种情况才允许初始化并写入默认配置。
+    FirstRun,
+    Loaded(Config),
+    /// 读取、解码、解析或取值范围校验失败：原文件必须原样保留。
+    Invalid(String),
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -20,6 +33,10 @@ pub struct Config {
     pub max_text_kb: usize,
     /// 命中敏感内容（私钥/云密钥/JWT）时不入库。
     pub skip_sensitive: bool,
+    /// 严格来源模式：来源应用未知时也不记录。
+    pub privacy_strict: bool,
+    /// 排除的来源应用（逗号/分号分隔，大小写不敏感，可省略 .exe）。
+    pub exclude_apps: String,
     /// 是否把图片也存进历史（关掉只留文字/文件，省磁盘）。
     pub store_images: bool,
     /// 截图完成后自动复制到剪贴板。
@@ -85,6 +102,8 @@ impl Default for Config {
             max_days: 30,
             max_text_kb: 256,
             skip_sensitive: true,
+            privacy_strict: false,
+            exclude_apps: String::new(),
             store_images: true,
             capture_to_clipboard: true,
             capture_auto_save: false,
@@ -124,17 +143,118 @@ impl Default for Config {
 }
 
 impl Config {
+    /// 读取有效配置；读不到或不合法时退回默认值（只读消费者使用，不写盘）。
     pub fn load() -> Self {
-        std::fs::read_to_string(paths::config_path())
-            .ok()
-            .and_then(|s| toml::from_str::<Config>(&s).ok())
-            .unwrap_or_default()
+        match load_strict() {
+            ConfigLoad::Loaded(config) => config,
+            _ => Config::default(),
+        }
     }
 
     pub fn save(&self) -> Result<()> {
         paths::ensure_dirs()?;
-        let text = toml::to_string_pretty(self)?;
-        std::fs::write(paths::config_path(), text)?;
+        save_atomic_block(&paths::config_path(), self)
+    }
+
+    /// 取值范围与快捷键合法性检查（补丁合并与配置读取共用）。
+    pub fn validate(&self) -> Result<()> {
+        if self.max_text_kb == 0 || self.max_text_kb > 4096 {
+            bail!("max_text_kb 超出范围 1..=4096");
+        }
+        if self.max_days < 0 || self.max_items > 1_000_000 {
+            bail!("max_items / max_days 超出范围");
+        }
+        if !(1..=100).contains(&self.jpg_quality) {
+            bail!("jpg_quality 超出范围 1..=100");
+        }
+        if !matches!(self.image_format.as_str(), "png" | "jpg" | "jpeg") {
+            bail!("image_format 只能是 png 或 jpg");
+        }
+        if !self.overlay_dim.is_finite() || !(0.0..=0.9).contains(&self.overlay_dim) {
+            bail!("overlay_dim 超出范围 0..=0.9");
+        }
+        if self.image_max_px > 32_768 || self.emoji_max_px > 32_768 {
+            bail!("图片尺寸上限过大");
+        }
+        if !self.panel_font_size.is_finite() || !(8.0..=40.0).contains(&self.panel_font_size) {
+            bail!("panel_font_size 超出范围 8..=40");
+        }
+        if self.panel_w < 0.0
+            || self.panel_h < 0.0
+            || self.panel_w > 10_000.0
+            || self.panel_h > 10_000.0
+        {
+            bail!("面板尺寸超出范围");
+        }
+        if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
+            bail!("theme 只能是 system / light / dark");
+        }
+        if !matches!(self.panel_view.as_str(), "list" | "card") {
+            bail!("panel_view 只能是 list / card");
+        }
+        if self.exclude_apps.len() > 2048 {
+            bail!("exclude_apps 过长");
+        }
+
+        // 三个全局热键：格式合法、至少一个修饰键、规范 (mods, vk) 两两不同。
+        let globals = [
+            ("hotkey", &self.hotkey),
+            ("capture_hotkey", &self.capture_hotkey),
+            ("search_hotkey", &self.search_hotkey),
+        ];
+        let mut parsed_globals: Vec<(&str, (u32, u32))> = Vec::new();
+        for (name, spec) in globals {
+            let Some((mods, vk)) = crate::hotkey::parse(spec) else {
+                bail!("{name} 格式不正确（例：Ctrl+Shift+V）");
+            };
+            if mods == 0 {
+                bail!("{name} 必须带至少一个修饰键");
+            }
+            let canonical = (mods, vk);
+            if parsed_globals.iter().any(|(_, c)| *c == canonical) {
+                bail!("{name} 与其他全局热键重复");
+            }
+            parsed_globals.push((name, canonical));
+        }
+
+        // 面板内 5 个与截图内 9 个快捷键：可解析、不接受被静默忽略的 Win 修饰键、同上下文不重复。
+        let validate_ctx = |title: &str, keys: &[(&str, &String)]| -> Result<()> {
+            let mut seen: Vec<(String, Combo)> = Vec::new();
+            for (name, spec) in keys {
+                let Some(combo) = parse_combo(spec) else {
+                    bail!("{title}快捷键 {name} 格式不正确（不接受 Win 修饰键或无法解析的写法）");
+                };
+                if seen.iter().any(|(_, c)| *c == combo) {
+                    bail!("{title}快捷键 {name} 与其他按键重复");
+                }
+                seen.push((name.to_string(), combo));
+            }
+            Ok(())
+        };
+        validate_ctx(
+            "面板",
+            &[
+                ("key_paste", &self.key_paste),
+                ("key_copy", &self.key_copy),
+                ("key_pin", &self.key_pin),
+                ("key_delete", &self.key_delete),
+                ("key_close", &self.key_close),
+            ],
+        )?;
+        validate_ctx(
+            "截图",
+            &[
+                ("key_shot_confirm", &self.key_shot_confirm),
+                ("key_shot_copy", &self.key_shot_copy),
+                ("key_shot_save", &self.key_shot_save),
+                ("key_shot_pin", &self.key_shot_pin),
+                ("key_shot_scroll", &self.key_shot_scroll),
+                ("key_shot_undo", &self.key_shot_undo),
+                ("key_shot_redo", &self.key_shot_redo),
+                ("key_shot_back", &self.key_shot_back),
+                ("key_shot_close", &self.key_shot_close),
+            ],
+        )?;
         Ok(())
     }
 
@@ -158,7 +278,9 @@ impl Config {
     /// 收藏夹目标路径：`收藏_{date}_{time}.png`，重名自动加序号。
     pub fn next_collect_path(&self) -> std::path::PathBuf {
         let dir = self.collect_dir();
-        let stamp = crate::timefmt::now().iso_minute().replace([':', '-', ' '], "");
+        let stamp = crate::timefmt::now()
+            .iso_minute()
+            .replace([':', '-', ' '], "");
         let mut candidate = dir.join(format!("收藏_{stamp}.png"));
         if candidate.exists() {
             for n in 2..1000 {
@@ -270,7 +392,8 @@ pub fn parse_combo(spec: &str) -> Option<Combo> {
             "ctrl" | "ctl" | "control" => combo.ctrl = true,
             "shift" => combo.shift = true,
             "alt" => combo.alt = true,
-            "win" | "meta" | "super" | "cmd" => {}
+            // 旧的解析会把 Win 静默忽略（Win+S 被当成 S），这里明确拒绝。
+            "win" | "meta" | "super" | "cmd" => return None,
             _ if is_last => {
                 combo.vk = vk_of(&low)?;
             }
@@ -360,5 +483,242 @@ mod combo_tests {
     #[test]
     fn modifier_order_does_not_matter() {
         assert_eq!(parse_combo("Shift+Ctrl+A"), parse_combo("Ctrl+Shift+A"));
+    }
+}
+
+// ---------------------------------------------------------------- 读写与补丁
+
+pub fn load_strict() -> ConfigLoad {
+    load_strict_at(&paths::config_path())
+}
+
+/// 区分「文件不存在 / 合法 / 不可读或解析失败 / 取值非法」，失败时绝不改写原文件。
+pub fn load_strict_at(path: &Path) -> ConfigLoad {
+    match std::fs::read(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ConfigLoad::FirstRun,
+        Err(err) => ConfigLoad::Invalid(format!("读取配置失败: {err}")),
+        Ok(bytes) => {
+            let text = match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(_) => return ConfigLoad::Invalid("配置文件不是有效的 UTF-8".to_owned()),
+            };
+            match from_toml(&text) {
+                Ok(config) => ConfigLoad::Loaded(config),
+                Err(err) => ConfigLoad::Invalid(format!("{err:#}")),
+            }
+        }
+    }
+}
+
+/// 解析并校验一段 TOML 配置（沿用 `#[serde(default)]` 兼容旧字段）。
+pub fn from_toml(text: &str) -> Result<Config> {
+    let config: Config = toml::from_str(text).context("解析配置文件失败")?;
+    config.validate().context("配置值不合法")?;
+    Ok(config)
+}
+
+pub fn config_to_toml(config: &Config) -> Result<String> {
+    toml::to_string_pretty(config).context("序列化配置失败")
+}
+
+fn config_table(config: &Config) -> Result<toml::Table> {
+    let text = config_to_toml(config)?;
+    let value: toml::Value = toml::from_str(&text).context("配置转表失败")?;
+    match value {
+        toml::Value::Table(table) => Ok(table),
+        _ => bail!("配置不是键值表"),
+    }
+}
+
+/// 只把 old → new 之间有变化的字段序列化成 TOML 补丁，供字段级提交。
+pub fn diff_patch(old: &Config, new: &Config) -> Result<String> {
+    let old_table = config_table(old)?;
+    let new_table = config_table(new)?;
+    let mut out = String::new();
+    for (key, value) in &new_table {
+        if old_table.get(key) != Some(value) {
+            let mut one = toml::map::Map::new();
+            one.insert(key.clone(), value.clone());
+            let text = toml::to_string(&toml::Value::Table(one)).context("生成配置补丁失败")?;
+            out.push_str(&text);
+        }
+    }
+    Ok(out)
+}
+
+/// 把补丁合并进当前配置并做完整校验；未知字段、类型错误、非法取值都拒绝。
+pub fn merge_patch(current: &Config, patch: &str) -> Result<Config> {
+    if patch.trim().is_empty() {
+        return Ok(current.clone());
+    }
+    let mut table = config_table(current)?;
+    let patch_val: toml::Value = toml::from_str(patch).context("解析配置补丁失败")?;
+    let Some(patch_table) = patch_val.as_table() else {
+        bail!("配置补丁必须是键值表");
+    };
+    for (key, value) in patch_table {
+        if !table.contains_key(key) {
+            bail!("未知配置项: {key}");
+        }
+        table.insert(key.clone(), value.clone());
+    }
+    let text = toml::to_string(&toml::Value::Table(table)).context("合并配置失败")?;
+    from_toml(&text)
+}
+
+fn save_atomic_block(path: &Path, config: &Config) -> Result<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let temp = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
+    save_atomic_with_temp(path, &temp, config)
+}
+
+/// 同目录临时文件写入 + flush + sync，再原子 rename 替换；任何失败都不动原件。
+pub fn save_atomic_with_temp(path: &Path, temp: &Path, config: &Config) -> Result<()> {
+    use std::io::Write;
+
+    let text = config_to_toml(config)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    let write_result = (|| -> Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(temp)
+            .context("创建配置临时文件失败")?;
+        file.write_all(text.as_bytes())
+            .context("写配置临时文件失败")?;
+        file.flush().context("刷新配置临时文件失败")?;
+        file.sync_all().context("同步配置临时文件失败")?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(temp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(temp, path) {
+        let _ = std::fs::remove_file(temp);
+        return Err(err).context("替换配置文件失败");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod config_io_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pickboard-cfg-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn config_io_missing_file_is_first_run_then_roundtrips() {
+        let dir = temp_dir("first-run");
+        let path = dir.join("config.toml");
+        assert!(matches!(load_strict_at(&path), ConfigLoad::FirstRun));
+        let mut cfg = Config::default();
+        cfg.panel_font_size = 15.0;
+        cfg.save_dir = "D:/captures".to_owned();
+        let tmp = dir.join(".config.toml.tmp");
+        save_atomic_with_temp(&path, &tmp, &cfg).unwrap();
+        assert!(!tmp.exists(), "临时文件必须已 rename 成正式文件");
+        match load_strict_at(&path) {
+            ConfigLoad::Loaded(loaded) => {
+                assert_eq!(loaded.panel_font_size, 15.0);
+                assert_eq!(loaded.save_dir, "D:/captures");
+                assert_eq!(loaded, cfg);
+            }
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_io_bad_toml_preserves_original_bytes() {
+        let dir = temp_dir("bad-toml");
+        let path = dir.join("config.toml");
+        let raw = b"hotkey = \"Ctrl+Alt+V\"\nmax_items = [unterminated\n";
+        std::fs::write(&path, raw).unwrap();
+        match load_strict_at(&path) {
+            ConfigLoad::Invalid(reason) => assert!(!reason.is_empty()),
+            other => panic!("坏 TOML 必须判为 Invalid: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), raw, "坏文件必须原字节保留");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_io_non_utf8_and_illegal_values_are_invalid_and_untouched() {
+        let dir = temp_dir("non-utf8");
+        let path = dir.join("config.toml");
+        let raw = [0xffu8, 0xfe, 0x00, 0x01, 0x80];
+        std::fs::write(&path, raw).unwrap();
+        assert!(matches!(load_strict_at(&path), ConfigLoad::Invalid(_)));
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+
+        let illegal = b"jpg_quality = 200\n";
+        std::fs::write(&path, illegal).unwrap();
+        assert!(matches!(load_strict_at(&path), ConfigLoad::Invalid(_)));
+        assert_eq!(std::fs::read(&path).unwrap(), illegal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_io_old_fields_are_filled_from_defaults() {
+        let dir = temp_dir("old-fields");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "hotkey = \"Ctrl+Alt+V\"\n").unwrap();
+        match load_strict_at(&path) {
+            ConfigLoad::Loaded(cfg) => {
+                assert_eq!(cfg.hotkey, "Ctrl+Alt+V", "已有字段保持");
+                assert_eq!(
+                    cfg.max_items,
+                    Config::default().max_items,
+                    "旧文件缺的字段补默认"
+                );
+                assert_eq!(cfg.search_hotkey, "Ctrl+Shift+F");
+                cfg.validate().unwrap();
+            }
+            other => panic!("旧字段文件应加载成功: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_io_write_failure_keeps_original_and_cleans_temp() {
+        let dir = temp_dir("write-fail");
+        let path = dir.join("config.toml");
+        let good = Config::default();
+        save_atomic_with_temp(&path, &dir.join("ok.tmp"), &good).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        // 用一个同名目录占住临时文件路径，模拟写临时文件失败
+        let blocked_tmp = dir.join("blocked.tmp");
+        std::fs::create_dir_all(&blocked_tmp).unwrap();
+        let mut changed = good.clone();
+        changed.panel_font_size = 18.0;
+        assert!(save_atomic_with_temp(&path, &blocked_tmp, &changed).is_err());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            original,
+            "写失败时原件必须不变"
+        );
+        assert!(matches!(load_strict_at(&path), ConfigLoad::Loaded(_)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -9,13 +9,14 @@
 
 mod annotate;
 mod glass;
+mod handoff;
 mod toolbar;
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use anyhow::{Context, Result};
 use annotate::{Shape, Tool, PALETTE};
+use anyhow::{Context, Result};
 use myco_capture::dib::Dib;
 use myco_capture::screen::{capture_screen, save_image, Frame};
 use myco_core::config::Config;
@@ -36,8 +37,8 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS_NAME: &str = "MycoOverlayWindow";
 
@@ -206,7 +207,10 @@ static APP: OnceLock<Mutex<App>> = OnceLock::new();
 impl App {
     /// 当前颜色：前 5 个来自调色板，第 6 个是取色器抓的自定义色。
     fn color(&self) -> [u8; 3] {
-        PALETTE.get(self.color_index).copied().unwrap_or(self.custom)
+        PALETTE
+            .get(self.color_index)
+            .copied()
+            .unwrap_or(self.custom)
     }
 
     /// 底图取样：滚动长截图时取拼接结果，否则取冻结帧。
@@ -298,8 +302,7 @@ fn main() -> Result<()> {
     };
     let canvas = Dib::from_frame(&frame)?;
     let back = Dib::new(frame.width, frame.height)?;
-    let (origin, width, height) =
-        ((frame.x, frame.y), frame.width as i32, frame.height as i32);
+    let (origin, width, height) = ((frame.x, frame.y), frame.width as i32, frame.height as i32);
     drop(frame);
 
     let app = App {
@@ -333,7 +336,7 @@ fn main() -> Result<()> {
         popup: None,
         bar_offset: (0, 0),
         bar_drag: None,
-            sel_grab: None,
+        sel_grab: None,
         win_hover: None,
 
         hint: None,
@@ -491,12 +494,7 @@ fn force_foreground(hwnd: HWND) {
     }
 }
 
-unsafe extern "system" fn wndproc(
-    hwnd: HWND,
-    msg: u32,
-    iparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         // 工具栏按「复制/保存/贴图」时，回投一条消息再收尾：
         // 不能在按钮处理里直接 DestroyWindow，那样 paint 还没结束。
@@ -554,12 +552,13 @@ unsafe extern "system" fn wndproc(
                     // 鼠标一动就自己定一次光标：新进程刚起时系统会给一个"转圈"
                     // （IDC_APPSTARTING），只在 WM_SETCURSOR 里设会被它压住，
                     // 走一次 WM_MOUSEMOVE 就彻底顶掉了。
-                    let inside_sel = app.sel.is_some_and(|s| {
-                        pt.0 > s.0 && pt.0 < s.2 && pt.1 > s.1 && pt.1 < s.3
-                    });
+                    let inside_sel = app
+                        .sel
+                        .is_some_and(|s| pt.0 > s.0 && pt.0 < s.2 && pt.1 > s.1 && pt.1 < s.3);
                     let cur = if hover.is_some() {
                         LoadCursorW(std::ptr::null_mut(), IDC_ARROW)
-                    } else if inside_sel && app.phase == Phase::Annotating && app.tool == Tool::Move {
+                    } else if inside_sel && app.phase == Phase::Annotating && app.tool == Tool::Move
+                    {
                         LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL)
                     } else {
                         small_cross()
@@ -568,7 +567,8 @@ unsafe extern "system" fn wndproc(
 
                     // 选择阶段没拖框时，跟随鼠标识别下面的窗口
                     if app.phase == Phase::Selecting && !app.dragging {
-                        app.win_hover = top_window_under_cursor(hwnd, app.origin).map(|hit| hit.rect);
+                        app.win_hover =
+                            top_window_under_cursor(hwnd, app.origin).map(|hit| hit.rect);
                     } else {
                         app.win_hover = None;
                     }
@@ -758,10 +758,8 @@ unsafe extern "system" fn wndproc(
                             if let Some(draft) = app.draft.take() {
                                 // 用原始落点算拖动距离：bounds() 带了笔宽内边距，
                                 // 拿它判断会把「点一下」误当成 6px 的小图形。
-                                let (dx, dy) = (
-                                    (draft.b.0 - draft.a.0).abs(),
-                                    (draft.b.1 - draft.a.1).abs(),
-                                );
+                                let (dx, dy) =
+                                    ((draft.b.0 - draft.a.0).abs(), (draft.b.1 - draft.a.1).abs());
                                 if dx >= 3 || dy >= 3 {
                                     push_shape(&mut app, draft);
                                 } else {
@@ -909,7 +907,8 @@ unsafe extern "system" fn wndproc(
                             }
                             // 1-9 选工具
                             0x31..=0x39 if !ctrl => {
-                                app.tool = Tool::ALL[((key - 0x31) as usize).min(Tool::ALL.len() - 1)];
+                                app.tool =
+                                    Tool::ALL[((key - 0x31) as usize).min(Tool::ALL.len() - 1)];
                                 app.text_at = None;
                             }
                             // Ctrl+1..6 选颜色（6 号是做取色器抓的自定义色）
@@ -951,7 +950,8 @@ unsafe extern "system" fn wndproc(
                             }
                             32..=0xFFFF => {
                                 if let Some(c) = char::from_u32(ch) {
-                                    if c != '\r' && c != '\n' && app.text_buf.chars().count() < 200 {
+                                    if c != '\r' && c != '\n' && app.text_buf.chars().count() < 200
+                                    {
                                         app.text_buf.push(c);
                                         dirty = true;
                                     }
@@ -1364,9 +1364,7 @@ fn apply_btn(app: &mut App, btn: Btn) {
             // 快速保存：不弹对话框，按配置的收藏夹目录直接落一张原图
             match compose(app) {
                 Ok(frame) => match save_to_collect_dir(app, &frame) {
-                    Ok(path) => {
-                        app.hint = Some(format!("已存入收藏夹：{}", path.display()))
-                    }
+                    Ok(path) => app.hint = Some(format!("已存入收藏夹：{}", path.display())),
                     Err(err) => app.hint = Some(format!("保存失败: {err}")),
                 },
                 Err(err) => app.hint = Some(format!("保存失败: {err}")),
@@ -1624,7 +1622,14 @@ fn scroll_step(app: &mut App) {
     // 先判方向：哪种位移占画面的比例更大就是哪种，太小的一律当没滚
     if scroll.axis == 0 {
         let dy = find_shift(prev.bits(), fresh.bits(), fh as usize, stride, footer);
-        let dx = find_shift_x(prev.bits(), fresh.bits(), fw as usize, fh as usize, stride, right);
+        let dx = find_shift_x(
+            prev.bits(),
+            fresh.bits(),
+            fw as usize,
+            fh as usize,
+            stride,
+            right,
+        );
         let vy = dy as f32 / fh.max(1) as f32;
         let vx = dx as f32 / fw.max(1) as f32;
         scroll_dbg(format!(
@@ -1668,7 +1673,10 @@ fn scroll_step(app: &mut App) {
 
     if scroll.axis == 1 {
         let shift = find_shift(prev.bits(), fresh.bits(), fh as usize, stride, footer);
-        scroll_dbg(format!("v fresh_h={fh} used={} footer={footer} shift={shift}", scroll.used));
+        scroll_dbg(format!(
+            "v fresh_h={fh} used={} footer={footer} shift={shift}",
+            scroll.used
+        ));
         if shift > 0 {
             // 第一次确认在滚动：首帧是整屏拷进去的，把它的静态尾部从画布底边去掉
             if !scroll.trimmed {
@@ -1680,7 +1688,17 @@ fn scroll_step(app: &mut App) {
             let append = new_rois.min(cap - scroll.used);
             if append > 0 {
                 unsafe {
-                    BitBlt(buf.dc, 0, scroll.used, fw, append, fresh.dc, 0, src_y, SRCCOPY);
+                    BitBlt(
+                        buf.dc,
+                        0,
+                        scroll.used,
+                        fw,
+                        append,
+                        fresh.dc,
+                        0,
+                        src_y,
+                        SRCCOPY,
+                    );
                 }
                 scroll.used += append;
             }
@@ -1694,7 +1712,10 @@ fn scroll_step(app: &mut App) {
             stride,
             right,
         );
-        scroll_dbg(format!("h fresh_w={fw} used={} right={right} shift={shift}", scroll.used));
+        scroll_dbg(format!(
+            "h fresh_w={fw} used={} right={right} shift={shift}",
+            scroll.used
+        ));
         if shift > 0 {
             if !scroll.trimmed {
                 scroll.used = (scroll.used - right as i32).max(1);
@@ -1811,7 +1832,9 @@ fn col_hash(bytes: &[u8], stride: usize, x: usize, height: usize) -> u64 {
         if off + 4 > bytes.len() {
             break;
         }
-        hash = (hash ^ u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as u64)
+        hash = (hash
+            ^ u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+                as u64)
             .wrapping_mul(0x0000_0100_0000_01b3);
         y += 4;
     }
@@ -1882,12 +1905,7 @@ fn finish_scroll(app: &mut App, hwnd: HWND) {
     let Some(buf) = scroll.buf.as_ref() else {
         if let Some(first) = scroll.first {
             let (x0, y0) = (scroll.rect.0, scroll.rect.1);
-            app.sel = Some((
-                x0,
-                y0,
-                x0 + first.width as i32,
-                y0 + first.height as i32,
-            ));
+            app.sel = Some((x0, y0, x0 + first.width as i32, y0 + first.height as i32));
             app.scroll_result = Some(first);
             app.phase = Phase::Annotating;
             app.hint = None;
@@ -2140,9 +2158,30 @@ fn finish_capture(hwnd: HWND, finish: Finish) {
                     errors.push(format!("路径入剪贴板失败: {err}"));
                 }
             }
-        } else if finish == Finish::Copy || (config.capture_to_clipboard && finish != Finish::Pin)
-        {
+        } else if finish == Finish::Copy || (config.capture_to_clipboard && finish != Finish::Pin) {
+            // 先登记回声（按 BGRA 像素指纹），再写剪贴板：daemon 的剪贴板监听会精确吞掉这次
+            // 回声，图片只由下方 push_to_daemon 一条路径入库；写入失败则撤销登记。
+            let mut echo_hash: Option<String> = None;
+            if config.store_images && frame.width > 0 && frame.height > 0 {
+                let hash =
+                    myco_core::image_util::fingerprint_bgra(&frame.bgra, frame.width, frame.height);
+                if matches!(
+                    ipc::call(&ipc::Request::EchoRegister {
+                        hash: hash.clone(),
+                        text: String::new(),
+                    }),
+                    Ok(ipc::Response::Ok)
+                ) {
+                    echo_hash = Some(hash);
+                }
+            }
             if let Err(err) = clipboard::write_image_bgra(&frame.bgra, frame.width, frame.height) {
+                if let Some(hash) = echo_hash {
+                    let _ = ipc::call(&ipc::Request::EchoRevoke {
+                        hash,
+                        text: String::new(),
+                    });
+                }
                 errors.push(format!("复制失败: {err}"));
             } else {
                 copied_image = true;
@@ -2155,15 +2194,25 @@ fn finish_capture(hwnd: HWND, finish: Finish) {
             }
         }
 
+        let mut history_error: Option<String> = None;
         if config.store_images {
             if let Err(err) = push_to_daemon(&frame) {
-                errors.push(format!("入库失败: {err}"));
+                history_error = Some(format!("{err:#}"));
+                errors.push(format!("入库失败: {err:#}"));
             }
         }
 
         // 气泡提示：点一下直接打开刚存的文件
         if config.notify_after_capture {
-            let (title, text) = if let Some(path) = &saved {
+            let (title, text) = if let Some(reason) = &history_error {
+                if copied_image {
+                    ("已复制，未入历史", reason.clone())
+                } else if let Some(path) = &saved {
+                    ("截图已保存，未入历史", format!("{path}\n{reason}"))
+                } else {
+                    ("截图完成，未入历史", reason.clone())
+                }
+            } else if let Some(path) = &saved {
                 ("截图已保存", path.clone())
             } else if copy_path {
                 ("路径已复制", "文件路径已在剪贴板".to_owned())
@@ -2224,21 +2273,26 @@ fn save_to_file(config: &Config, frame: &Frame) -> Result<String> {
 
 /// 手动保存：拉起 myco-save 那个 PixPin 式的保存窗口，让它选路径 / 格式 / 缩放。
 /// 返回 Ok(None) 表示用户点了取消。
-/// 把选区写成 PNG 交给 `myco-ocr.exe`，窗口自己去识别、自己显示。
+/// 用专属目录独占写临时 PNG 交给 `myco-ocr.exe`；启动失败时父进程立即回收。
+/// OCR 窗口只回收符合自有命名与归属的文件，外部命令行传入的文件保持只读。
 fn spawn_ocr(frame: &Frame) -> Result<()> {
     let exe = paths::sibling_exe("myco-ocr");
     if !exe.exists() {
         return Err(anyhow::anyhow!("找不到 myco-ocr.exe"));
     }
-    let stamp = myco_core::timefmt::now().iso_minute().replace([':', '-', ' '], "");
-    let tmp = std::env::temp_dir().join(format!("pickboard-ocr-{stamp}-{}.png", std::process::id()));
+    static OCR_SEQ: AtomicU64 = AtomicU64::new(1);
+    let dir = myco_core::temp_image::ocr_temp_dir();
     let bytes = myco_capture::screen::to_png_bytes(frame)?;
-    std::fs::write(&tmp, &bytes).context("写临时 PNG 失败")?;
-    std::process::Command::new(&exe)
-        .arg(&tmp)
-        .spawn()
-        .context("启动识别窗口失败")?;
-    Ok(())
+    let seq = OCR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = myco_core::temp_image::create_owned(&dir, std::process::id(), seq, &bytes)
+        .context("写临时 PNG 失败")?;
+    match std::process::Command::new(&exe).arg(&tmp).spawn() {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            let _ = myco_core::temp_image::release_owned(&dir, &tmp);
+            Err(err).context("启动识别窗口失败")
+        }
+    }
 }
 
 fn save_with_dialog(hwnd: HWND, frame: &Frame) -> Result<Option<String>> {
@@ -2248,9 +2302,13 @@ fn save_with_dialog(hwnd: HWND, frame: &Frame) -> Result<Option<String>> {
         return save_to_file(&Config::load(), frame).map(Some);
     }
 
-    let stamp = myco_core::timefmt::now().iso_minute().replace([':', '-', ' '], "");
-    let tmp = std::env::temp_dir().join(format!("pickboard-save-{stamp}-{}.png", std::process::id()));
-    let out = std::env::temp_dir().join(format!("pickboard-save-{stamp}-{}.txt", std::process::id()));
+    let stamp = myco_core::timefmt::now()
+        .iso_minute()
+        .replace([':', '-', ' '], "");
+    let tmp =
+        std::env::temp_dir().join(format!("pickboard-save-{stamp}-{}.png", std::process::id()));
+    let out =
+        std::env::temp_dir().join(format!("pickboard-save-{stamp}-{}.txt", std::process::id()));
     let bytes = myco_capture::screen::to_png_bytes(frame)?;
     std::fs::write(&tmp, &bytes).context("写临时 PNG 失败")?;
     let _ = std::fs::remove_file(&out);
@@ -2278,22 +2336,26 @@ fn save_with_dialog(hwnd: HWND, frame: &Frame) -> Result<Option<String>> {
     }
 }
 
-/// 写进 incoming 目录，让 daemon 自己算指纹后搬进 blobs。
+/// 独占写入 incoming 的临时 PNG，再按 v2 协议只传文件名交接；
+/// 失败时由 handoff 清理自己的文件并返回错误供界面提示“已复制、未入历史”。
 fn push_to_daemon(frame: &Frame) -> Result<()> {
     let dir = paths::incoming_dir();
-    std::fs::create_dir_all(&dir).ok();
-    let path = dir.join(format!(
-        "{}.png",
-        myco_core::timefmt::now().iso_minute().replace([':', '-', ' '], "")
-    ));
     let bytes = myco_capture::screen::to_png_bytes(frame)?;
-    std::fs::write(&path, &bytes).context("写临时 PNG 失败")?;
-    let _ = ipc::call(&ipc::Request::SaveImage {
-        png_path: path.to_string_lossy().into_owned(),
-        width: frame.width,
-        height: frame.height,
-    });
-    Ok(())
+    let name = handoff::unique_name(std::process::id(), handoff::next_seq());
+    handoff::deliver(
+        &dir,
+        &name,
+        &bytes,
+        frame.width,
+        frame.height,
+        |name, width, height| {
+            ipc::call(&ipc::Request::HandoffImage {
+                name: name.to_owned(),
+                width,
+                height,
+            })
+        },
+    )
 }
 
 fn spawn_pin(path: &str) -> bool {
@@ -2310,17 +2372,7 @@ unsafe fn paint(hdc: HDC, app: &mut App) {
     // 双缓冲：整屏画进后备 DIB 再一次性 BitBlt，拖框不闪。
     let back_dc = app.back.dc;
     paint_into(back_dc, app);
-    BitBlt(
-        hdc,
-        0,
-        0,
-        app.width,
-        app.height,
-        app.back.dc,
-        0,
-        0,
-        SRCCOPY,
-    );
+    BitBlt(hdc, 0, 0, app.width, app.height, app.back.dc, 0, 0, SRCCOPY);
 }
 
 unsafe fn paint_into(hdc: HDC, app: &mut App) {
@@ -2413,7 +2465,12 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                 if let Some(index) = app.selected {
                     if let Some(shape) = app.shapes.get(index) {
                         let (bx0, by0, bx1, by1) = shape.bounds();
-                        outline(hdc, (bx0 - 4, by0 - 4, bx1 + 4, by1 + 4), [255, 255, 255], 1);
+                        outline(
+                            hdc,
+                            (bx0 - 4, by0 - 4, bx1 + 4, by1 + 4),
+                            [255, 255, 255],
+                            1,
+                        );
                     }
                 }
                 if app.tool == Tool::Picker {
@@ -2457,7 +2514,16 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
             let (w, h, stride) = (app.width, app.height, app.back.stride);
             let bits = app.back.bits_mut();
             for tint in &d.tints {
-                glass::blend_round(bits, stride, w, h, tint.rect, tint.radius, tint.rgb, tint.alpha);
+                glass::blend_round(
+                    bits,
+                    stride,
+                    w,
+                    h,
+                    tint.rect,
+                    tint.radius,
+                    tint.rgb,
+                    tint.alpha,
+                );
             }
             for glyph in &d.glyphs {
                 glass::icon_in(hdc, glyph.ch, glyph.rect, glyph.size, glyph.rgb);
@@ -2508,7 +2574,12 @@ unsafe fn magnifier(hdc: HDC, app: &App) {
 
     // 光标压着的那一格
     let cell = (ox + (N / 2) * Z, oy + (N / 2) * Z);
-    outline(hdc, (cell.0, cell.1, cell.0 + Z, cell.1 + Z), [255, 255, 255], 1);
+    outline(
+        hdc,
+        (cell.0, cell.1, cell.0 + Z, cell.1 + Z),
+        [255, 255, 255],
+        1,
+    );
 
     let rgb = app.sample(cx, cy);
     fill_rect(
@@ -2622,9 +2693,3 @@ unsafe fn outline(hdc: HDC, r: (i32, i32, i32, i32), rgb: [u8; 3], width: i32) {
     SelectObject(hdc, old_pen);
     DeleteObject(pen);
 }
-
-
-
-
-
-

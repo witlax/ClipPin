@@ -1,11 +1,11 @@
 //! Windows 剪贴板读写：文本、文件列表、位图，以及 HTML/RTF 富文本的纯文本提取。
 
 use anyhow::{bail, Context, Result};
+use windows_sys::Win32::Foundation::HGLOBAL;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows_sys::Win32::Foundation::HGLOBAL;
 use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
@@ -219,8 +219,16 @@ pub fn has_image() -> bool {
     unsafe { IsClipboardFormatAvailable(CF_DIB) != 0 || IsClipboardFormatAvailable(CF_DIBV5) != 0 }
 }
 
-/// 读取位图并转成 PNG 字节，返回 (png, 宽, 高)。
-pub fn read_image_png() -> Option<(Vec<u8>, u32, u32)> {
+/// 剪贴板图片的「快速快照」：只做 DIB 字节 memcpy 并记录序列号，不做任何解码/编码。
+/// 调用方在释放剪贴板后把快照交给后台线程处理，避免后续复制内容混入本次任务。
+pub struct ImageSnapshot {
+    pub dib: Vec<u8>,
+    /// 打开剪贴板期间读取的 GetClipboardSequenceNumber。
+    pub sequence: u32,
+}
+
+/// 快速拷贝当前位图（CF_DIBV5 优先，退回 CF_DIB）并释放系统剪贴板。
+pub fn snapshot_image() -> Option<ImageSnapshot> {
     if !has_image() {
         return None;
     }
@@ -228,13 +236,13 @@ pub fn read_image_png() -> Option<(Vec<u8>, u32, u32)> {
         return None;
     }
     let _guard = Guard;
-
     unsafe {
+        let sequence = GetClipboardSequenceNumber();
         let mut handle = GetClipboardData(CF_DIBV5);
-        if handle == zero() {
+        if handle.is_null() {
             handle = GetClipboardData(CF_DIB);
         }
-        if handle == zero() {
+        if handle.is_null() {
             return None;
         }
         let ptr = GlobalLock(handle as HGLOBAL);
@@ -248,12 +256,19 @@ pub fn read_image_png() -> Option<(Vec<u8>, u32, u32)> {
         }
         let dib = std::slice::from_raw_parts(ptr as *const u8, size).to_vec();
         GlobalUnlock(handle as HGLOBAL);
-        decode_dib(&dib)
+        Some(ImageSnapshot { dib, sequence })
     }
 }
 
+/// 读取位图并转成 PNG 字节，返回 (png, 宽, 高)（旧链路 / 参数兼容用）。
+pub fn read_image_png() -> Option<(Vec<u8>, u32, u32)> {
+    let snap = snapshot_image()?;
+    decode_dib_png(&snap.dib)
+}
+
 /// CF_DIB 是「没有文件头的 BMP」，补一个 BITMAPFILEHEADER 就能交给解码器。
-fn decode_dib(dib: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+/// 解码为图片对象；BI_JPEG / BI_PNG 时 payload 本身就是完整图流。
+fn dib_to_image(dib: &[u8]) -> Option<image::DynamicImage> {
     if dib.len() < 40 {
         return None;
     }
@@ -278,7 +293,11 @@ fn decode_dib(dib: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
         data_offset += 12;
     }
     if bit_count <= 8 {
-        let colors = if clr_used > 0 { clr_used } else { 1usize << bit_count };
+        let colors = if clr_used > 0 {
+            clr_used
+        } else {
+            1usize << bit_count
+        };
         data_offset += colors * 4;
     }
     if data_offset >= dib.len() {
@@ -293,7 +312,7 @@ fn decode_dib(dib: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
             } else {
                 image::ImageFormat::Png
             };
-            return reencode(&dib[data_offset..], format);
+            return image::load_from_memory_with_format(&dib[data_offset..], format).ok();
         }
         _ => {}
     }
@@ -304,11 +323,22 @@ fn decode_dib(dib: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     bmp.extend_from_slice(&[0u8; 4]);
     bmp.extend_from_slice(&((data_offset + 14) as u32).to_le_bytes());
     bmp.extend_from_slice(dib);
-    reencode(&bmp, image::ImageFormat::Bmp)
+    image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp).ok()
 }
 
-fn reencode(bytes: &[u8], format: image::ImageFormat) -> Option<(Vec<u8>, u32, u32)> {
-    let img = image::load_from_memory_with_format(bytes, format).ok()?;
+/// 把 DIB 直接解码成 RGBA 像素（不经过中间的 PNG 编码/解码）。
+pub fn decode_dib_rgba(dib: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let img = dib_to_image(dib)?.into_rgba8();
+    let (width, height) = img.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some((img.into_raw(), width, height))
+}
+
+/// 旧链路：DIB → PNG 字节。
+fn decode_dib_png(dib: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let img = dib_to_image(dib)?;
     let (width, height) = (img.width(), img.height());
     if width == 0 || height == 0 {
         return None;
@@ -319,10 +349,99 @@ fn reencode(bytes: &[u8], format: image::ImageFormat) -> Option<(Vec<u8>, u32, u
     Some((png, width, height))
 }
 
+/// 写入 CF_HDROP 文件列表（资源管理器可粘贴）。调用方保证路径来自真实文件条目。
+pub fn write_files(files: &[String]) -> Result<()> {
+    if files.is_empty() {
+        bail!("没有文件可写");
+    }
+    let mut wide: Vec<u16> = Vec::new();
+    for f in files {
+        wide.extend(f.encode_utf16());
+        wide.push(0);
+    }
+    wide.push(0); // 列表结束的空结尾
+    let header_len = 20usize;
+    let mut buf = Vec::with_capacity(header_len + wide.len() * 2);
+    buf.extend_from_slice(&(header_len as u32).to_le_bytes()); // pFiles：DROPFILES 头长度
+    buf.extend_from_slice(&0i32.to_le_bytes()); // pt.x
+    buf.extend_from_slice(&0i32.to_le_bytes()); // pt.y
+    buf.extend_from_slice(&0u32.to_le_bytes()); // fNC
+    buf.extend_from_slice(&1u32.to_le_bytes()); // fWide = UTF-16
+    for unit in &wide {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+
+    if !open_with_retry() {
+        bail!("剪贴板被其他程序占用");
+    }
+    let _guard = Guard;
+    unsafe {
+        EmptyClipboard();
+        let handle = GlobalAlloc(GMEM_MOVEABLE, buf.len());
+        if handle == zero() {
+            bail!("GlobalAlloc 失败");
+        }
+        let ptr = GlobalLock(handle as HGLOBAL);
+        if ptr.is_null() {
+            bail!("GlobalLock 失败");
+        }
+        std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr as *mut u8, buf.len());
+        GlobalUnlock(handle as HGLOBAL);
+        if SetClipboardData(CF_HDROP, handle) == zero() {
+            bail!("SetClipboardData 失败");
+        }
+    }
+    Ok(())
+}
+
+/// 系统标记：`ExcludeClipboardContentFromMonitorProcessing` 或
+/// `CanIncludeInClipboardHistory = 0` 都表示这份内容不应进入剪贴板历史。
+/// 必须在读取正文/图片之前调用，排除项不接触内容本身。
+pub fn is_history_excluded() -> bool {
+    let id_exclude = format_id("ExcludeClipboardContentFromMonitorProcessing");
+    let id_can = format_id("CanIncludeInClipboardHistory");
+    if id_exclude == 0 && id_can == 0 {
+        return false;
+    }
+    if id_exclude != 0 && unsafe { IsClipboardFormatAvailable(id_exclude) } != 0 {
+        return true;
+    }
+    if id_can == 0 || unsafe { IsClipboardFormatAvailable(id_can) } == 0 {
+        return false;
+    }
+    if !open_with_retry() {
+        return false;
+    }
+    let _guard = Guard;
+    unsafe {
+        if id_exclude != 0 && !GetClipboardData(id_exclude).is_null() {
+            return true;
+        }
+        let handle = GetClipboardData(id_can);
+        if handle.is_null() {
+            return false;
+        }
+        let ptr = GlobalLock(handle as HGLOBAL);
+        if ptr.is_null() {
+            return false;
+        }
+        let size = GlobalSize(handle as HGLOBAL) as usize;
+        let value = if size >= 4 {
+            std::ptr::read_unaligned(ptr as *const u32)
+        } else {
+            1
+        };
+        GlobalUnlock(handle as HGLOBAL);
+        value == 0
+    }
+}
+
 /// 把磁盘上的 PNG 以 CF_DIB 写回剪贴板，让任意程序都能粘贴。
 pub fn write_image_file(path: &str) -> Result<()> {
     let bytes = std::fs::read(path)?;
-    let img = image::load_from_memory(&bytes).context("图片解码失败")?.to_rgba8();
+    let img = image::load_from_memory(&bytes)
+        .context("图片解码失败")?
+        .to_rgba8();
     let (width, height) = img.dimensions();
     let mut bgra = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
@@ -384,7 +503,6 @@ pub fn write_image_bgra(bgra: &[u8], width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-
 // ---------------------------------------------------------------- 富文本 → 纯文本
 
 /// 剪贴板里的 HTML 带一段 `StartHTML/StartFragment/EndFragment` 头，
@@ -394,7 +512,9 @@ fn html_to_text(data: &[u8]) -> String {
     let start = header_offset(&raw, "StartFragment:");
     let end = header_offset(&raw, "EndFragment:");
     let fragment = match (start, end) {
-        (Some(s), Some(e)) if s < e && e <= raw.len() && raw.is_char_boundary(s) && raw.is_char_boundary(e) => {
+        (Some(s), Some(e))
+            if s < e && e <= raw.len() && raw.is_char_boundary(s) && raw.is_char_boundary(e) =>
+        {
             &raw[s..e]
         }
         _ => &raw[..],
@@ -743,8 +863,12 @@ mod tests {
 
     #[test]
     fn html_skips_script_and_styles() {
-        let html = "<div>before</div><style>.a{color:red}</style><script>var x=1</script><div>after</div>";
-        assert_eq!(strip_html(html).split_whitespace().collect::<Vec<_>>(), vec!["before", "after"]);
+        let html =
+            "<div>before</div><style>.a{color:red}</style><script>var x=1</script><div>after</div>";
+        assert_eq!(
+            strip_html(html).split_whitespace().collect::<Vec<_>>(),
+            vec!["before", "after"]
+        );
     }
 
     #[test]

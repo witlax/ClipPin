@@ -63,6 +63,15 @@ fn main() -> Result<()> {
     let path = std::env::args()
         .nth(1)
         .context("用法：myco-ocr <图片路径>")?;
+    // 临时图归属：只有专属目录内符合自有命名的文件才由本程序负责回收；
+    // 命令行传入的外部图片一律只读，绝不删除。
+    let temp_dir = myco_core::temp_image::ocr_temp_dir();
+    let _ = myco_core::temp_image::cleanup_idle(
+        &temp_dir,
+        std::time::SystemTime::now(),
+        &myco_core::temp_image::process_alive,
+    );
+    let owned = myco_core::temp_image::is_owned_path(&temp_dir, std::path::Path::new(&path));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
@@ -80,7 +89,7 @@ fn main() -> Result<()> {
             .with_decorations(true),
         ..Default::default()
     };
-    let app = OcrApp::new(path);
+    let app = OcrApp::new(path, owned);
     eframe::run_native(
         "PickBoard 文字识别",
         options,
@@ -102,9 +111,10 @@ fn install_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\simsun.ttc",
     ];
     if let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) {
-        fonts
-            .font_data
-            .insert("cjk".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.font_data.insert(
+            "cjk".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             fonts
                 .families
@@ -163,15 +173,16 @@ fn recognize(path: &str) -> Result<Vec<String>> {
             .context("转位图失败")?;
 
         // 优先用户配置语言，失败再按中文、英文兜底
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages().or_else(|_| {
-            let lang = Language::CreateLanguage(&HSTRING::from("zh-Hans-CN"))?;
-            OcrEngine::TryCreateFromLanguage(&lang)
-        })
-        .or_else(|_| {
-            let lang = Language::CreateLanguage(&HSTRING::from("en-US"))?;
-            OcrEngine::TryCreateFromLanguage(&lang)
-        })
-        .context("系统没有可用的 OCR 语言包")?;
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+            .or_else(|_| {
+                let lang = Language::CreateLanguage(&HSTRING::from("zh-Hans-CN"))?;
+                OcrEngine::TryCreateFromLanguage(&lang)
+            })
+            .or_else(|_| {
+                let lang = Language::CreateLanguage(&HSTRING::from("en-US"))?;
+                OcrEngine::TryCreateFromLanguage(&lang)
+            })
+            .context("系统没有可用的 OCR 语言包")?;
 
         let result = engine
             .RecognizeAsync(&bitmap)
@@ -215,8 +226,15 @@ fn relayout(lines: &[String], mode: Layout) -> String {
                     .unwrap_or(false);
                 if prev_end {
                     out.push('\n');
-                } else if out.chars().last().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
-                    && t.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+                } else if out
+                    .chars()
+                    .last()
+                    .map(|c| c.is_ascii_alphanumeric())
+                    .unwrap_or(false)
+                    && t.chars()
+                        .next()
+                        .map(|c| c.is_ascii_alphanumeric())
+                        .unwrap_or(false)
                 {
                     out.push(' ');
                 }
@@ -277,6 +295,8 @@ fn set_clipboard(text: &str) -> bool {
 
 struct OcrApp {
     path: PathBuf,
+    /// 是否为本程序自有临时图：只有自有文件在正常关闭时回收，外部路径只读。
+    owned_temp: bool,
     texture: Option<egui::TextureHandle>,
     image_size: (u32, u32),
     lines: Vec<String>,
@@ -289,11 +309,21 @@ struct OcrApp {
     first_frame: bool,
 }
 
+impl Drop for OcrApp {
+    fn drop(&mut self) {
+        if self.owned_temp {
+            let dir = myco_core::temp_image::ocr_temp_dir();
+            let _ = myco_core::temp_image::release_owned(&dir, &self.path);
+        }
+    }
+}
+
 impl OcrApp {
-    fn new(path: String) -> Self {
+    fn new(path: String, owned_temp: bool) -> Self {
         let path = PathBuf::from(path);
         let mut app = Self {
             path,
+            owned_temp,
             texture: None,
             image_size: (0, 0),
             lines: Vec::new(),
@@ -420,10 +450,7 @@ impl eframe::App for OcrApp {
                         } else {
                             egui::Color32::TRANSPARENT
                         })
-                        .stroke(egui::Stroke::new(
-                            1.0,
-                            if on { ACCENT } else { LINE },
-                        ));
+                        .stroke(egui::Stroke::new(1.0, if on { ACCENT } else { LINE }));
                         if ui.add(btn).clicked() {
                             self.mode = mode;
                             self.text = relayout(&self.lines, self.mode);
@@ -492,10 +519,7 @@ impl eframe::App for OcrApp {
                         ui.painter().with_clip_rect(inner).image(
                             tex.id(),
                             dst,
-                            egui::Rect::from_min_max(
-                                egui::pos2(0.0, 0.0),
-                                egui::pos2(1.0, 1.0),
-                            ),
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                             egui::Color32::WHITE,
                         );
                     } else {
@@ -544,7 +568,8 @@ impl eframe::App for OcrApp {
             ui.ctx().request_repaint();
         }
         if self.busy {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(120));
         }
     }
 }

@@ -21,7 +21,9 @@ fn pinyin_and_cjk_search() {
     store
         .insert_text(ItemKind::Text, "背景噪声成像方法", None)
         .unwrap();
-    store.insert_text(ItemKind::Text, "hello world", None).unwrap();
+    store
+        .insert_text(ItemKind::Text, "hello world", None)
+        .unwrap();
 
     let by_initials = store.search("bj", 10).unwrap();
     assert_eq!(by_initials.len(), 1, "bj 应该命中「背景噪声」");
@@ -104,7 +106,8 @@ fn migrates_v1_database() {
     assert_eq!(hits.len(), 1, "迁移后 jtb 应该命中「剪贴板老数据」");
     let version: i64 = {
         let conn = Connection::open(&path).unwrap();
-        conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
     };
     assert_eq!(version, 2);
 }
@@ -146,4 +149,97 @@ fn blob_paths_rejects_bad_row_instead_of_returning_partial_results() {
         1
     );
     assert!(store.blob_paths().is_err());
+}
+
+#[test]
+fn search_page_filters_kind_before_limit_and_paginates() {
+    use myco_core::model::ItemKind as K;
+
+    let path = tmp_db("search-page");
+    let store = Store::open(&path).unwrap();
+    // 旧图片先插入（id 最小、时间最早），随后灌入 301 条新文本。
+    store
+        .insert_image(
+            b"fake-image-bytes-for-hash",
+            "C:/blobs/irrelevant.png",
+            800,
+            600,
+        )
+        .unwrap();
+    for i in 0..301 {
+        store
+            .insert_text(K::Text, &format!("newer text item {i}"), None)
+            .unwrap();
+    }
+    assert_eq!(store.count().unwrap(), 302);
+
+    // 按类型过滤必须在 LIMIT 之前生效：否则旧图片会被最新 300 条文本挤掉。
+    let images = store
+        .search_page("", Some(&[K::Image]), false, 10, 0)
+        .unwrap();
+    assert_eq!(images.len(), 1, "旧图片必须仍能被按图检索到");
+    assert!(matches!(images[0].kind, K::Image));
+    // 图片与文件是独立类型
+    let files = store
+        .search_page("", Some(&[K::Files]), false, 10, 0)
+        .unwrap();
+    assert!(files.is_empty());
+    let texts = store
+        .search_page("", Some(&[K::Text]), false, 5, 0)
+        .unwrap();
+    assert_eq!(texts.len(), 5);
+    assert!(texts.iter().all(|i| matches!(i.kind, K::Text)));
+
+    // 分页覆盖全部条目且不重不漏。
+    let mut ids = Vec::new();
+    for offset in [0usize, 100, 200, 300] {
+        let page = store.search_page("", None, false, 100, offset).unwrap();
+        ids.extend(page.into_iter().map(|i| i.id));
+    }
+    assert_eq!(ids.len(), 302);
+    let mut uniq = ids.clone();
+    uniq.sort_unstable();
+    uniq.dedup();
+    assert_eq!(uniq.len(), 302);
+
+    // 同秒写入用 id 降序稳定排序。
+    let first_page = store.search_page("", None, false, 5, 0).unwrap();
+    let first_ids: Vec<i64> = first_page.iter().map(|i| i.id).collect();
+    assert!(
+        first_ids.windows(2).all(|w| w[0] > w[1]),
+        "created_at 相同必须按 id 稳定排序: {first_ids:?}"
+    );
+
+    // limit=0 不返回任何行；prune 上限 0 表示不限条数。
+    assert!(store.search_page("", None, false, 0, 0).unwrap().is_empty());
+    store.prune(0, 0).unwrap();
+    assert_eq!(store.count().unwrap(), 302);
+}
+
+#[test]
+fn pinned_items_stay_at_top_across_pages() {
+    use myco_core::model::ItemKind as K;
+
+    let path = tmp_db("pinned-pages");
+    let store = Store::open(&path).unwrap();
+    for i in 0..5 {
+        store
+            .insert_text(K::Text, &format!("row {i}"), None)
+            .unwrap();
+    }
+    let items = store.recent(10).unwrap();
+    let oldest = items.iter().map(|i| i.id).min().unwrap();
+    store.toggle_pin(oldest).unwrap();
+
+    let page1 = store.search_page("", None, false, 2, 0).unwrap();
+    assert_eq!(page1[0].id, oldest, "置顶项永远在第一页最前");
+    assert!(page1[0].pinned);
+    let page2 = store.search_page("", None, false, 2, 2).unwrap();
+    assert!(
+        page2.iter().all(|i| i.id != oldest),
+        "置顶项不能在后一页重复出现"
+    );
+    let only_pinned = store.search_page("", None, true, 10, 0).unwrap();
+    assert_eq!(only_pinned.len(), 1);
+    assert_eq!(only_pinned[0].id, oldest);
 }

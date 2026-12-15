@@ -1,22 +1,23 @@
 # PickBoard 0.2.0 工程重构与统一交互实施方案
 
-2026-12-15 · Windows 优先 · 设计与开发交接版 · 001 已验收，002 清理保护通过测试，待解决截图临时文件归属
+2026-12-15 · Windows 优先 · 0.2.0 单轮交付（000/002a/002/003/004/005）已通过自动门禁，待维护者审核；006/007 留待 0.3.0
 
 ## 决策与范围
 
 延续 Rust、Win32、SQLite、按需进程和现有 egui/GDI 分工。先守住历史记录和剪贴板，再优化热键延迟；视觉样板可同步评审，行为变更需等回归基线完成。真正要统一的是一项操作的名称、图形、快捷键、反馈和失败处理，不是让每个窗口都长得一样。
 
-独立基线 `2d2f3aa`。001 在 `PickBoard-dev\work-001` 通过，Rust 源码及清单未变，未合并；002 基于同一份未变源码在 `PickBoard-dev\work-002` 上独立执行。验证使用 001 的已忽略 Cargo 缓存，不共享应用数据或目标产物。
+独立基线 `2d2f3aa`。001 在 `work-001` 已验收；002 第 1 步（清理保护）与 000/002a/002/003/004/005 在 `work-002` 单轮完成并通过 `PickBoard-dev\plan-v2\gates.json` 自动门禁（范围、测试下限、负向检查、公共构建/测试、诊断棘轮、性能阈值/不回归对比），状态见 `plan-v2/STATUS.md` 与各 `reports/<id>.json`。目标阈值修订与原始性能数据见 `plan-v2/PLAN.md` §4.3、`plans/000-perf.md` 与 `target/perf/*.json`。
 
 |编号与本地文件|交付结果|优先级|前置|状态|
 |---|---|---|---|---|
-|[001-baseline.md](001-baseline.md)|建立可重复构建、测试与版本基线|P0|无依赖|DONE：离线复测 28 项通过、6 个程序、Clippy 退出 0|
-|[002-history.md](002-history.md)|数据库异常时保全原图，统一历史变更入口|P0|依赖 001|BLOCKED：第 1 步完成，需提前处理 005 的截图临时文件归属与回执|
-|[003-config.md](003-config.md)|设置即时生效，写入失败可恢复|P0|依赖 001、002|TODO|
-|[004-privacy.md](004-privacy.md)|尊重历史排除意图，避免误粘贴和临时图残留|P0|依赖 002、003|TODO|
-|[005-images.md](005-images.md)|缩短热键等待，合并截图与剪贴板图片处理|P1|依赖 002、003、004|TODO|
-|[006-design.md](006-design.md)|统一 PickBoard 的视觉语言、图标和六个交互表面|P1|依赖 001；历史筛选接 002，设置落地接 003|TODO|
-|[007-capture.md](007-capture.md)|让快捷键、鼠标、工具栏使用同一套截图动作|P1|依赖 003、005、006|TODO|
+|[001-baseline.md](001-baseline.md)|建立可重复构建、测试与版本基线|P0|无依赖|DONE：verify 脚本、28 项起测、6 个程序、Clippy 退出 0|
+|[000-perf.md](000-perf.md)|性能基线脚本与首轮实测（新增）|P0|依赖 001|DONE：门禁 10/10，基线/复测数据已留档，阈值校准已记录|
+|[002-history.md](002-history.md)+[002a-handoff.md]|数据库异常时保全原图，统一历史变更入口；截图交接协议独立前置|P0|依赖 001、000|DONE：cleanup_ 11、incoming_ 5、history_ 6、store 8、面板无直接写库，门禁 11/11|
+|[003-config.md](003-config.md)|设置即时生效，写入失败可恢复|P0|依赖 001、002|DONE：config_io_ 5、config_apply_ 7、settings_live_ 5、面板无直接配置写入，门禁 11/11|
+|[004-privacy.md](004-privacy.md)|尊重历史排除意图，避免误粘贴和临时图残留|P0|依赖 002、003|DONE：privacy_ 7、paste_ 7、echo_ 4、temp_image_ 6、ocr+overlay 检查，门禁 12/12|
+|[005-images.md](005-images.md)|缩短热键等待，合并截图与剪贴板图片处理|P1|依赖 002、003、004|DONE：image_queue_ 6、image_flow_ 7、export_ 6、图片对比与性能阈值通过，门禁 14/14|
+|[006-design.md](006-design.md)|统一 PickBoard 的视觉语言、图标和六个交互表面|P1|依赖 001；历史筛选接 002，设置落地接 003|TODO（0.3.0）|
+|[007-capture.md](007-capture.md)|让快捷键、鼠标、工具栏使用同一套截图动作|P1|依赖 003、005、006|TODO（0.3.0）|
 
 ## 分批验收
 

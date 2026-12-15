@@ -35,6 +35,10 @@ fn main() -> anyhow::Result<()> {
     match call(&request)? {
         myco_core::ipc::Response::Ok => println!("OK"),
         myco_core::ipc::Response::Err(err) => println!("ERR: {err}"),
+        myco_core::ipc::Response::ConfigApplied { rev } => println!("OK rev={rev}"),
+        myco_core::ipc::Response::ConfigSnapshot { rev, toml } => {
+            println!("SNAPSHOT rev={rev}\n{toml}")
+        }
     }
     Ok(())
 }

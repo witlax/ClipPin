@@ -12,6 +12,8 @@ pub mod ipc;
 pub mod model;
 pub mod paths;
 pub mod pinyin;
+pub mod privacy;
 pub mod sensitive;
 pub mod shell;
+pub mod temp_image;
 pub mod timefmt;

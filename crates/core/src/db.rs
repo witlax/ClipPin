@@ -108,7 +108,10 @@ impl Store {
                 .exists([])?;
             if !has_py {
                 self.conn
-                    .execute("ALTER TABLE items ADD COLUMN py TEXT NOT NULL DEFAULT ''", [])
+                    .execute(
+                        "ALTER TABLE items ADD COLUMN py TEXT NOT NULL DEFAULT ''",
+                        [],
+                    )
                     .context("加 py 列失败")?;
             }
             self.backfill_py()?;
@@ -133,7 +136,9 @@ impl Store {
         if rows.is_empty() {
             return Ok(());
         }
-        let mut update = self.conn.prepare("UPDATE items SET py = ?1 WHERE id = ?2")?;
+        let mut update = self
+            .conn
+            .prepare("UPDATE items SET py = ?1 WHERE id = ?2")?;
         self.conn.execute_batch("BEGIN")?;
         for (id, text) in rows {
             update.execute(params![pinyin::initials(&text), id])?;
@@ -143,12 +148,7 @@ impl Store {
     }
 
     /// 插入一条文本类记录；同 hash 只更新时间为最新（不新增行）。
-    pub fn insert_text(
-        &self,
-        kind: ItemKind,
-        text: &str,
-        source_app: Option<&str>,
-    ) -> Result<()> {
+    pub fn insert_text(&self, kind: ItemKind, text: &str, source_app: Option<&str>) -> Result<()> {
         let hash = content_hash(kind.as_str(), text.as_bytes());
         let preview = make_preview(text);
         let py = pinyin::initials(text);
@@ -204,19 +204,36 @@ impl Store {
 
     /// 插入一张图片历史；png 只用来算指纹和大小。
     pub fn insert_image(&self, png: &[u8], blob_path: &str, width: u32, height: u32) -> Result<()> {
-        let hash = crate::image_util::png_fingerprint(png)
-            .unwrap_or_else(|| content_hash("image", png));
+        let hash =
+            crate::image_util::png_fingerprint(png).unwrap_or_else(|| content_hash("image", png));
+        self.insert_image_prehashed(&hash, png.len() as i64, blob_path, width, height)
+    }
+
+    /// 用调用方已算好的存储像素指纹入库（005：避免在写库阶段再次解码 PNG）。
+    pub fn insert_image_prehashed(
+        &self,
+        fingerprint: &str,
+        png_len: i64,
+        blob_path: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
         let preview = format!("图片 {width}×{height}");
         self.conn.execute(
             "INSERT INTO items(hash, kind, text, preview, py, size, blob_path, created_at)
              VALUES (?1, 'image', NULL, ?2, '', ?3, ?4, ?5)
-             ON CONFLICT(hash) DO UPDATE SET created_at = excluded.created_at",
-            params![hash, preview, png.len() as i64, blob_path, now_ts()],
+             ON CONFLICT(hash) DO UPDATE SET
+                created_at = excluded.created_at,
+                blob_path = excluded.blob_path,
+                preview = excluded.preview,
+                size = excluded.size",
+            params![fingerprint, preview, png_len, blob_path, now_ts()],
         )?;
         Ok(())
     }
 
-    pub fn recent(&self, limit: usize) -> Result<Vec<ClipItem>> {        let mut stmt = self.conn.prepare(
+    pub fn recent(&self, limit: usize) -> Result<Vec<ClipItem>> {
+        let mut stmt = self.conn.prepare(
             "SELECT id, kind, preview, text, source_app, size, pinned, created_at, blob_path
              FROM items ORDER BY pinned DESC, created_at DESC LIMIT ?1",
         )?;
@@ -225,49 +242,81 @@ impl Store {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<ClipItem>> {
+        self.search_page(query, None, false, limit, 0)
+    }
+
+    /// 过滤 + 分页查询：类型过滤在 SQL 里先做，再 LIMIT/OFFSET，不会只筛最新 300 条；
+    /// 排序按置顶、时间、id 稳定排序（同一秒写入也不会乱序）。
+    pub fn search_page(
+        &self,
+        query: &str,
+        kinds: Option<&[ItemKind]>,
+        pinned_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<ClipItem>> {
+        use rusqlite::types::Value;
+
         let q = query.trim();
-        if q.is_empty() {
-            return self.recent(limit);
-        }
-        let lower = q.to_lowercase();
+        let mut from = String::from("FROM items i");
+        let mut clauses: Vec<String> = Vec::new();
+        let mut params: Vec<Value> = Vec::new();
 
-        // 纯字母查询：走拼音首字母列（bj → 背景噪声），同时保留字面命中。
-        if pinyin::is_letter_query(&lower) {
-            let like = format!("%{}%", escape_like(&lower));
-            let mut stmt = self.conn.prepare(
-                "SELECT id, kind, preview, text, source_app, size, pinned, created_at, blob_path
-                 FROM items
-                 WHERE py LIKE ?1 ESCAPE '\\'
-                    OR text LIKE ?1 ESCAPE '\\'
-                    OR preview LIKE ?1 ESCAPE '\\'
-                 ORDER BY pinned DESC, created_at DESC LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![like, limit as i64], map_item)?;
-            return Ok(rows.filter_map(|r| r.ok()).collect());
+        if pinned_only {
+            clauses.push("i.pinned = 1".to_owned());
+        }
+        if let Some(list) = kinds {
+            if !list.is_empty() {
+                let marks = vec!["?"; list.len()].join(",");
+                clauses.push(format!("i.kind IN ({marks})"));
+                for kind in list {
+                    params.push(Value::Text(kind.as_str().to_owned()));
+                }
+            }
+        }
+        if !q.is_empty() {
+            let lower = q.to_lowercase();
+            if pinyin::is_letter_query(&lower) {
+                let like = format!("%{}%", escape_like(&lower));
+                clauses.push(
+                    "(i.py LIKE ? ESCAPE '\\' OR i.text LIKE ? ESCAPE '\\' OR i.preview LIKE ? ESCAPE '\\')"
+                        .to_owned(),
+                );
+                params.push(Value::Text(like.clone()));
+                params.push(Value::Text(like.clone()));
+                params.push(Value::Text(like));
+            } else if q.chars().count() < 3 {
+                let like = format!("%{}%", escape_like(q));
+                clauses
+                    .push("(i.text LIKE ? ESCAPE '\\' OR i.preview LIKE ? ESCAPE '\\')".to_owned());
+                params.push(Value::Text(like.clone()));
+                params.push(Value::Text(like));
+            } else {
+                from = "FROM items i JOIN items_fts f ON f.rowid = i.id".to_owned();
+                let fts_query = format!("\"{}\"", q.replace('"', "\"\""));
+                clauses.push("items_fts MATCH ?".to_owned());
+                params.push(Value::Text(fts_query));
+            }
         }
 
-        // trigram 分词对 1-2 个字符无法建索引，退回 LIKE。
-        if q.chars().count() < 3 {
-            let like = format!("%{}%", escape_like(q));
-            let mut stmt = self.conn.prepare(
-                "SELECT id, kind, preview, text, source_app, size, pinned, created_at, blob_path
-                 FROM items
-                 WHERE text LIKE ?1 ESCAPE '\\' OR preview LIKE ?1 ESCAPE '\\'
-                 ORDER BY pinned DESC, created_at DESC LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![like, limit as i64], map_item)?;
-            return Ok(rows.filter_map(|r| r.ok()).collect());
+        let mut sql = format!(
+            "SELECT i.id, i.kind, i.preview, i.text, i.source_app, i.size, i.pinned, i.created_at, i.blob_path {from}"
+        );
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
         }
+        sql.push_str(" ORDER BY i.pinned DESC, i.created_at DESC, i.id DESC LIMIT ? OFFSET ?");
+        params.push(Value::Integer(limit as i64));
+        params.push(Value::Integer(offset as i64));
 
-        let fts_query = format!("\"{}\"", q.replace('"', "\"\""));
-        let mut stmt = self.conn.prepare(
-            "SELECT i.id, i.kind, i.preview, i.text, i.source_app, i.size, i.pinned, i.created_at, i.blob_path
-             FROM items i JOIN items_fts f ON f.rowid = i.id
-             WHERE items_fts MATCH ?1
-             ORDER BY i.pinned DESC, i.created_at DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![fts_query, limit as i64], map_item)?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), map_item)?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        Ok(items)
     }
 
     pub fn toggle_pin(&self, id: i64) -> Result<()> {
@@ -425,4 +474,3 @@ pub fn make_preview(text: &str) -> String {
     }
     s
 }
-
