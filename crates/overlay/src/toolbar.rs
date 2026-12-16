@@ -35,6 +35,8 @@ pub enum Group {
     More,
     /// 收藏菜单：收藏到表情包 / 快速存到收藏夹
     Collect,
+    /// 表情贴纸选择：最近的表情缩略图网格。
+    Sticker,
 }
 
 /// 次级设置行里的一项（颜色、粗细）。
@@ -70,6 +72,10 @@ pub enum Btn {
     Save,
     Ocr,
     Emoji,
+    /// 表情贴纸里第 n 个缩略图（n 对应 img 缓存里的下标）。
+    StickerPick(usize),
+    StickerPrev,
+    StickerNext,
     CollectEmoji,
     CollectFolder,
     Pin,
@@ -84,6 +90,7 @@ impl Btn {
             Btn::Group(Group::Shapes) => "形状（矩形 / 椭圆 / 箭头）".into(),
             Btn::Group(Group::Brushes) => "画笔 / 高亮 / 马赛克".into(),
             Btn::Group(Group::More) => "更多标注（序号 / 取色 / 收藏）".into(),
+            Btn::Group(Group::Sticker) => "表情贴纸".into(),
             Btn::Group(Group::Collect) => "收藏".into(),
             Btn::PopColor(i) => match PALETTE.get(i) {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
@@ -113,6 +120,9 @@ impl Btn {
                 action(ActionId::Ocr).tip
             ),
             Btn::Emoji => format!("{}：表情包 / 收藏夹", action(ActionId::Collect).zh),
+            Btn::StickerPick(i) => format!("贴纸 #{i}"),
+            Btn::StickerPrev => "上一页表情".into(),
+            Btn::StickerNext => "下一页表情".into(),
             Btn::CollectEmoji => "收藏到表情包（自动压缩）".into(),
             Btn::CollectFolder => "快速保存到收藏夹文件夹".into(),
             Btn::Pin => format!("{}  Ctrl+T / 中键", action(ActionId::Pin).zh),
@@ -189,6 +199,7 @@ fn btn_of_key(key: &str) -> Option<Btn> {
         "text" => Some(tool(Tool::Text)),
         "number" => Some(tool(Tool::Number)),
         "picker" => Some(tool(Tool::Picker)),
+        "sticker" => Some(tool(Tool::Sticker)),
         "undo" => Some(Btn::Undo),
         "redo" => Some(Btn::Redo),
         "ocr" => Some(Btn::Ocr),
@@ -204,7 +215,7 @@ fn btn_of_key(key: &str) -> Option<Btn> {
 }
 
 /// 按配置顺序生成主栏按钮；开发构建（`debug_assertions`）强制显示全部功能。
-pub fn full_slots(keys: &[String]) -> Vec<Slot> {
+fn full_slots(keys: &[String]) -> Vec<Slot> {
     let list: Vec<String> = if cfg!(debug_assertions) {
         myco_core::config::TOOLBAR_ITEM_KEYS
             .iter()
@@ -382,6 +393,11 @@ pub fn compute_layout(
                 (3 * cell + 4 * cell_gap, cell + 2 * pop_pad, 3, cell, 1)
             }
             Group::Collect => (m.px(156.0), 2 * cell + 3 * cell_gap, 1, cell, 2),
+            // 贴纸选择：5 列 × 2 行缩略图 + 顶部分页。
+            Group::Sticker => {
+                let c = m.px(40.0);
+                (5 * c + 6 * cell_gap, 2 * c + 3 * cell_gap + cell, 5, c, 2)
+            }
         };
         let mut py = by - ph - m.px(6.0);
         if py < wt + safe {
@@ -396,7 +412,7 @@ pub fn compute_layout(
             Group::Shapes => &[Tool::Rect, Tool::Ellipse, Tool::Arrow],
             Group::Brushes => &[Tool::Pen, Tool::Highlight, Tool::Mosaic],
             Group::More => &[Tool::Number, Tool::Picker],
-            Group::Collect => &[],
+            Group::Collect | Group::Sticker => &[],
         };
         if group == Group::More {
             for (i, tool) in tools.iter().enumerate() {
@@ -418,6 +434,30 @@ pub fn compute_layout(
                     Btn::PopTool(index_of(*tool)),
                     (cx, cy, cx + cell_w, cy + cell),
                 ));
+            }
+        } else if group == Group::Sticker {
+            // 顶部两个分页按钮（上一页/下一页），下面是 5×2 缩略图命中区。
+            let top_y = py + pop_pad;
+            let half = (prect.2 - prect.0 - 2 * pop_pad) / 2;
+            citems.push((
+                Btn::StickerPrev,
+                (prect.0 + pop_pad, top_y, prect.0 + pop_pad + half, top_y + cell),
+            ));
+            citems.push((
+                Btn::StickerNext,
+                (prect.2 - pop_pad - half, top_y, prect.2 - pop_pad, top_y + cell),
+            ));
+            let grid_y = top_y + cell + cell_gap;
+            for r in 0..rows {
+                for c in 0..cols {
+                    let idx = r * cols + c;
+                    let cx = prect.0 + pop_pad + c as i32 * (cell_w + cell_gap);
+                    let cy = grid_y + r as i32 * (cell_w + cell_gap);
+                    citems.push((
+                        Btn::StickerPick(idx),
+                        (cx, cy, cx + cell_w, cy + cell_w),
+                    ));
+                }
             }
         } else {
             for (i, btn) in [Btn::CollectEmoji, Btn::CollectFolder].iter().enumerate() {
@@ -549,6 +589,7 @@ fn tool_icon(tool: Tool) -> char {
         Tool::Text => ico::TYPE,
         Tool::Number => ico::NUMBER_1,
         Tool::Picker => ico::EYEDROPPER,
+        Tool::Sticker => ico::SMILE,
     }
 }
 
@@ -558,6 +599,7 @@ fn group_icon(group: Group) -> char {
         Group::Brushes => ico::BRUSH,
         Group::More => ico::THREE_DOTS,
         Group::Collect => ico::PALETTE,
+        Group::Sticker => ico::SMILE,
     }
 }
 
@@ -569,6 +611,7 @@ fn group_active(app: &App, group: Group) -> bool {
             matches!(app.tool, Tool::Number | Tool::Picker) || app.popup == Some(Group::More)
         }
         Group::Collect => app.popup == Some(Group::Collect),
+        Group::Sticker => app.tool == Tool::Sticker || app.popup == Some(Group::Sticker),
     }
 }
 
@@ -613,10 +656,20 @@ pub struct Text {
     pub rgb: [u8; 3],
 }
 
+/// 一张要贴到画布上的图片（贴纸缩略图 / 已放置的贴纸）。
+pub struct ImageDraw {
+    pub rect: Rect,
+    /// BGRA 像素。
+    pub bgra: std::sync::Arc<Vec<u8>>,
+    pub w: u32,
+    pub h: u32,
+}
+
 pub struct Draw {
     pub tints: Vec<Tint>,
     pub glyphs: Vec<Glyph>,
     pub texts: Vec<Text>,
+    pub images: Vec<ImageDraw>,
 }
 
 impl Draw {
@@ -676,6 +729,7 @@ pub fn build(app: &App) -> Option<Draw> {
         tints: Vec::with_capacity(48),
         glyphs: Vec::with_capacity(40),
         texts: Vec::with_capacity(2),
+        images: Vec::new(),
     };
     let o = bar.outer;
 
@@ -741,8 +795,45 @@ pub fn build(app: &App) -> Option<Draw> {
                         },
                     );
                 }
+                Btn::StickerPick(slot) => {
+                    // 缩略图本体由 main 的 images 通道贴出；这里只画悬停高亮底。
+                    let hovered = app.hover == Some(*btn);
+                    if hovered {
+                        d.tint(shrink(*r, 1), radius_btn, ACCENT, 30);
+                    }
+                    let _ = slot;
+                }
+                Btn::StickerPrev | Btn::StickerNext => {
+                    let hovered = app.hover == Some(*btn);
+                    if hovered {
+                        d.tint(shrink(*r, 1), radius_btn, ACCENT, 22);
+                    }
+                    let ch = if *btn == Btn::StickerPrev {
+                        ico::ARROW_LEFT
+                    } else {
+                        ico::CHEVRON_RIGHT
+                    };
+                    d.glyph(ch, *r, glyph_small, FG);
+                }
                 _ => {
                     let _ = center;
+                }
+            }
+        }
+        // 贴纸缩略图：按当前页把对应表情的图片塞进 images 通道。
+        if *group == Group::Sticker {
+            let start = app.sticker_page * 10;
+            for (btn, r) in citems {
+                if let Btn::StickerPick(slot) = btn {
+                    if let Some(s) = app.sticker_src.get(start + *slot) {
+                        let pad = m.px(2.0);
+                        d.images.push(ImageDraw {
+                            rect: (r.0 + pad, r.1 + pad, r.2 - pad, r.3 - pad),
+                            bgra: s.bgra.clone(),
+                            w: s.w,
+                            h: s.h,
+                        });
+                    }
                 }
             }
         }
@@ -799,6 +890,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     }),
                     Group::More => group_icon(Group::More),
                     Group::Collect => group_icon(Group::Collect),
+                    Group::Sticker => group_icon(Group::Sticker),
                 };
                 d.glyph(cur, *r, glyph_size, fg);
             }
@@ -815,6 +907,7 @@ pub fn build(app: &App) -> Option<Draw> {
             Btn::Save => d.glyph(action(ActionId::SaveAs).icon.code(), *r, glyph_size, fg),
             Btn::Ocr => d.glyph(action(ActionId::Ocr).icon.code(), *r, glyph_size, fg),
             Btn::Emoji => d.glyph(action(ActionId::Collect).icon.code(), *r, glyph_size, fg),
+            Btn::StickerPick(_) | Btn::StickerPrev | Btn::StickerNext => {}
             Btn::CollectEmoji | Btn::CollectFolder | Btn::Opt(_) | Btn::Slider => {}
             Btn::Pin => d.glyph(action(ActionId::Pin).icon.code(), *r, glyph_size, fg),
             Btn::Scroll => d.glyph(
@@ -1092,7 +1185,8 @@ pub fn layout(app: &App) -> Option<Bar> {
         app.tool,
         app.color_index,
         app.width_px,
-        None,
+        // 只有表情贴纸面板需要二级弹层；其它二级分组已随「更多」按钮移除。
+        app.popup.filter(|g| *g == Group::Sticker),
         app.bar_offset,
         &keys,
     )

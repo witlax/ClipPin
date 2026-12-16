@@ -27,10 +27,12 @@ pub enum Tool {
     Number,
     /// 取色器：不落图形，只把光标处的颜色设成当前颜色。
     Picker,
+    /// 表情贴纸：把表情包里的 PNG 贴到截图上。
+    Sticker,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 10] = [
+    pub const ALL: [Tool; 11] = [
         Tool::Move,
         Tool::Rect,
         Tool::Ellipse,
@@ -41,6 +43,7 @@ impl Tool {
         Tool::Text,
         Tool::Number,
         Tool::Picker,
+        Tool::Sticker,
     ];
 
     pub fn label(self) -> &'static str {
@@ -55,8 +58,18 @@ impl Tool {
             Tool::Text => "文字",
             Tool::Number => "序号",
             Tool::Picker => "取色",
+            Tool::Sticker => "表情贴纸",
         }
     }
+}
+
+/// 表情贴纸的像素数据（RGBA，按 BGRA 顺序存好，方便 GDI AlphaBlend）。
+/// 放一份 Arc 让 Shape 的 clone 很便宜（撤销/拖动会频繁 clone）。
+#[derive(Debug, Clone)]
+pub struct Sticker {
+    pub bgra: std::sync::Arc<Vec<u8>>,
+    pub w: u32,
+    pub h: u32,
 }
 
 /// 调色板（参考图顺序）：红、橙、绿、蓝、灰；默认选蓝。
@@ -84,6 +97,8 @@ pub struct Shape {
     pub width: i32,
     /// 文字内容；序号工具里存的是序号本身。
     pub text: String,
+    /// 贴纸像素（仅 `Tool::Sticker` 有值）。
+    pub sticker: Option<Sticker>,
 }
 
 impl Shape {
@@ -96,10 +111,32 @@ impl Shape {
             color,
             width,
             text: String::new(),
+            sticker: None,
+        }
+    }
+
+    /// 贴纸的显示边长（DIP 概念里按物理像素，最长边 120px，等比缩放）。
+    pub fn sticker_side(&self) -> (i32, i32) {
+        if let Some(s) = &self.sticker {
+            let max = 120i32;
+            let w = s.w.max(1) as i32;
+            let h = s.h.max(1) as i32;
+            let k = (max as f32 / w.max(h) as f32).min(1.0);
+            (
+                (w as f32 * k).round().max(16.0) as i32,
+                (h as f32 * k).round().max(16.0) as i32,
+            )
+        } else {
+            (self.width.max(1), self.width.max(1))
         }
     }
 
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
+        if self.tool == Tool::Sticker {
+            let (sw, sh) = self.sticker_side();
+            let (cx, cy) = self.a;
+            return (cx - sw / 2 - 4, cy - sh / 2 - 4, cx + sw / 2 + 4, cy + sh / 2 + 4);
+        }
         let mut x0 = self.a.0.min(self.b.0);
         let mut y0 = self.a.1.min(self.b.1);
         let mut x1 = self.a.0.max(self.b.0);
@@ -129,8 +166,28 @@ impl Shape {
             Tool::Mosaic => self.draw_mosaic(hdc, offset, sample),
             Tool::Text => self.draw_text(hdc, offset),
             Tool::Number => self.draw_number(hdc, offset),
+            Tool::Sticker => self.draw_sticker(hdc, offset),
             // 取色器不留痕
             Tool::Picker | Tool::Move => {}
+        }
+    }
+
+    /// 贴纸：把 RGBA 按目标尺寸缩放后 AlphaBlend 到画布（ centers on `a` ）。
+    unsafe fn draw_sticker(&self, hdc: HDC, offset: (i32, i32)) {
+        let Some(s) = &self.sticker else { return };
+        let (sw, sh) = self.sticker_side();
+        let (cx, cy) = (self.a.0 - offset.0, self.a.1 - offset.1);
+        let x = cx - sw / 2;
+        let y = cy - sh / 2;
+        if let Ok(src) = myco_capture::dib::Dib::new(s.w.max(1), s.h.max(1)) {
+            src.copy_from(&s.bgra);
+            let blend = BLENDFUNCTION {
+                BlendOp: 0,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: 0,
+            };
+            AlphaBlend(hdc, x, y, sw, sh, src.dc, 0, 0, s.w as i32, s.h as i32, blend);
         }
     }
 
@@ -402,5 +459,44 @@ pub fn text_in_rect(hdc: HDC, rect: RECT, text: &str, size: i32, color: [u8; 3])
         );
         SelectObject(hdc, old_font);
         DeleteObject(font);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sticker(w: u32, h: u32) -> Shape {
+        let mut s = Shape::new(Tool::Sticker, (100, 100), [0, 0, 0], 3);
+        s.sticker = Some(Sticker {
+            bgra: std::sync::Arc::new(vec![0; (w * h * 4) as usize]),
+            w,
+            h,
+        });
+        s
+    }
+
+    #[test]
+    fn sticker_side_scales_long_edge_to_120_and_keeps_aspect() {
+        let s = sticker(400, 200);
+        assert_eq!(s.sticker_side(), (120, 60));
+        let s = sticker(50, 100);
+        assert_eq!(s.sticker_side(), (50, 100)); // 小图不放大，保持原尺寸
+        let s = sticker(32, 32);
+        assert_eq!(s.sticker_side(), (32, 32));
+    }
+
+    #[test]
+    fn sticker_bounds_center_on_anchor_with_padding() {
+        let s = sticker(120, 60); // side = (120,60)
+        let (x0, y0, x1, y1) = s.bounds();
+        assert_eq!((x0, y0, x1, y1), (100 - 60 - 4, 100 - 30 - 4, 100 + 60 + 4, 100 + 30 + 4));
+    }
+
+    #[test]
+    fn tool_all_contains_sticker() {
+        assert_eq!(Tool::ALL.len(), 11);
+        assert!(Tool::ALL.contains(&Tool::Sticker));
+        assert_eq!(Tool::Sticker.label(), "表情贴纸");
     }
 }

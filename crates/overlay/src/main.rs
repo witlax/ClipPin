@@ -206,6 +206,12 @@ struct App {
     started: std::time::Instant,
     /// 光标下识别到的窗口矩形，选择阶段画高亮、单击选整窗。
     win_hover: Option<(i32, i32, i32, i32)>,
+    /// 表情贴纸资源（首次打开贴纸面板时从图库加载）。
+    sticker_src: Vec<annotate::Sticker>,
+    /// 贴纸面板当前页（每页 10 张）。
+    sticker_page: usize,
+    /// 选中待放置的贴纸（在画布上点一下即放下）。
+    pending_sticker: Option<annotate::Sticker>,
     hint: Option<String>,
 }
 
@@ -226,6 +232,28 @@ static APP: OnceLock<Mutex<App>> = OnceLock::new();
 impl App {
     fn ime_clear(&self) {
         IME_COMPOSING.store(false, Ordering::Relaxed);
+    }
+
+    /// 首次调用时从表情包图库加载缩略图（RGBA→BGRA），之后复用缓存。
+    fn ensure_stickers(&mut self) {
+        if !self.sticker_src.is_empty() {
+            return;
+        }
+        for item in myco_core::emoji::list() {
+            if let Some((rgba, w, h)) = myco_core::emoji::load_rgba(&item.path) {
+                let mut bgra = Vec::with_capacity(rgba.len());
+                for px in rgba.chunks_exact(4) {
+                    bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                }
+                if !bgra.is_empty() {
+                    self.sticker_src.push(annotate::Sticker {
+                        bgra: std::sync::Arc::new(bgra),
+                        w,
+                        h,
+                    });
+                }
+            }
+        }
     }
 
     /// 当前颜色：前 5 个来自调色板，第 6 个是取色器抓的自定义色。
@@ -393,6 +421,8 @@ fn tool_kind(tool: Tool) -> ToolKindExt {
         Tool::Text => ToolKindExt::Text,
         Tool::Number => ToolKindExt::Number,
         Tool::Picker => ToolKindExt::Picker,
+        // 贴纸和序号一样是「点一下放一个」，复用同一套交互语义。
+        Tool::Sticker => ToolKindExt::Number,
     }
 }
 
@@ -602,7 +632,9 @@ fn main() -> Result<()> {
         dbl: selection::DoubleClickTracker::default(),
         started: std::time::Instant::now(),
         win_hover: None,
-
+        sticker_src: Vec::new(),
+        sticker_page: 0,
+        pending_sticker: None,
         hint: None,
     };
     let _ = APP.set(Mutex::new(app));
@@ -610,33 +642,55 @@ fn main() -> Result<()> {
     unsafe { run(origin, width, height) }
 }
 
-/// 自绘的实心十字光标：32×32 单色位图，贯穿连通的十字，无描边/无黑框。
+/// 自绘的十字光标：32×32 单色位图，3px 宽实心十字 + 1px 深色描边。
 ///
-/// 用反色方式（AND=0 不透明、XOR=1 反转屏幕像素）保证任意背景都看得清：
-/// 白底上是黑十字、黑底上是白十字，不需要再套一层黑影，也就没有难看的方框。
+/// 纯反色十字在复杂背景（灰底、照片、彩色界面）上仍会看不清；这里改成
+/// 「白色实体 + 1px 黑描边」的经典准星：先在描边层填黑，再在十字层填白。
+/// 描边只贴着十字走，不会形成方框。臂长 11px、线宽 3px，够粗也够醒目。
 unsafe fn small_cross() -> windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR {
     static CACHE: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
     let h = *CACHE.get_or_init(|| {
         const S: i32 = 32;
         const CX: i32 = 15;
         const CY: i32 = 15;
-        const ARM: i32 = 9; // 中心到端点，总长 19px
+        const ARM: i32 = 11; // 中心到端点，总长 23px
+        const HALF: i32 = 1; // 线宽 = HALF*2+1 = 3px
         let mut and_bits = [0xFFu8; (S * S / 8) as usize]; // 默认全透明
         let mut xor_bits = [0u8; (S * S / 8) as usize];
-        let mut put = |x: i32, y: i32| {
+        // white=true → 白(XOR=1)，false → 黑(XOR=0)；两者都置为不透明(AND=0)
+        let mut put = |x: i32, y: i32, white: bool| {
             if !(0..S).contains(&x) || !(0..S).contains(&y) {
                 return;
             }
             let idx = (y * S + x) as usize;
             let byte = idx / 8;
             let bit = 0x80 >> (idx % 8);
-            and_bits[byte] &= !bit; // AND=0 → 该像素不透明
-            xor_bits[byte] |= bit; // XOR=1 → 反转屏幕像素
+            and_bits[byte] &= !bit;
+            if white {
+                xor_bits[byte] |= bit;
+            } else {
+                xor_bits[byte] &= !bit;
+            }
         };
-        // 实心十字：横竖贯穿且在中心连通。
-        for d in -ARM..=ARM {
-            put(CX + d, CY);
-            put(CX, CY + d);
+        // 十字本体（含 3px 宽度）：横竖贯穿、中心连通。
+        let on_cross = |x: i32, y: i32| -> bool {
+            let dx = (x - CX).abs();
+            let dy = (y - CY).abs();
+            (dy <= HALF && dx <= ARM) || (dx <= HALF && dy <= ARM)
+        };
+        // 先画描边：十字外扩一圈；再画白色本体盖住中间，留下 1px 黑边。
+        for y in 0..S {
+            for x in 0..S {
+                if on_cross(x, y) {
+                    put(x, y, true);
+                } else if on_cross(x - 1, y)
+                    || on_cross(x + 1, y)
+                    || on_cross(x, y - 1)
+                    || on_cross(x, y + 1)
+                {
+                    put(x, y, false);
+                }
+            }
         }
         let inst = GetModuleHandleW(std::ptr::null());
         CreateCursor(
@@ -962,6 +1016,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     shape.text = app.next_number.to_string();
                                     app.next_number += 1;
                                     push_shape(&mut app, shape);
+                                    app.selected = None;
+                                }
+                                Tool::Sticker => {
+                                    commit_text(&mut app);
+                                    if let Some(s) = app.pending_sticker.clone() {
+                                        let mut shape =
+                                            Shape::new(Tool::Sticker, pt, app.color(), app.width_px);
+                                        shape.sticker = Some(s);
+                                        push_shape(&mut app, shape);
+                                        app.hint = Some("已放下贴纸，点其它工具可继续".to_owned());
+                                    } else {
+                                        // 还没选贴纸：重新打开选择面板
+                                        app.ensure_stickers();
+                                        app.popup = Some(Group::Sticker);
+                                    }
                                     app.selected = None;
                                 }
                                 Tool::Picker => {
@@ -1794,20 +1863,46 @@ fn text_extent(at: (i32, i32), text: &str, width: i32) -> (i32, i32) {
 }
 
 fn apply_btn(app: &mut App, btn: Btn) {
+    if std::env::var("MYCO_BAR_DEBUG").is_ok() {
+        log(&format!("apply_btn: {btn:?} tool={:?}", app.tool));
+    }
     match btn {
         Btn::Tool(i) | Btn::PopTool(i) => {
             let picked = Tool::ALL[i.min(Tool::ALL.len() - 1)];
             // 再点一次同一个工具 = 取消这个功能，退回「移动截图框」
             if picked == app.tool && picked != Tool::Move {
                 app.tool = Tool::Move;
+                app.popup = None;
             } else {
                 app.tool = picked;
+                // 选到贴纸工具：加载图库并直接展开贴纸选择面板。
+                if picked == Tool::Sticker {
+                    app.ensure_stickers();
+                    app.popup = Some(Group::Sticker);
+                    app.pending_sticker = None;
+                }
             }
             app.text_at = None;
-            // 从弹层里选完就收起来，别挡着画面
-            if matches!(btn, Btn::PopTool(_)) {
+            // 从弹层里选完就收起来，别挡着画面（贴纸面板自己管理开关）
+            if matches!(btn, Btn::PopTool(_)) && picked != Tool::Sticker {
                 app.popup = None;
             }
+        }
+        Btn::StickerPick(slot) => {
+            let start = app.sticker_page * 10;
+            if let Some(s) = app.sticker_src.get(start + slot).cloned() {
+                app.pending_sticker = Some(s);
+                app.tool = Tool::Sticker;
+                app.popup = None;
+                app.hint = Some("在选区里点一下放下表情贴纸".to_owned());
+            }
+        }
+        Btn::StickerPrev => {
+            app.sticker_page = app.sticker_page.saturating_sub(1);
+        }
+        Btn::StickerNext => {
+            let pages = app.sticker_src.len().div_ceil(10).saturating_sub(1);
+            app.sticker_page = (app.sticker_page + 1).min(pages);
         }
         Btn::Group(group) => {
             let in_group = match group {
@@ -3152,8 +3247,26 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
             for text in &d.texts {
                 glass::caption(hdc, text.rect, &text.body, text.size, text.rgb);
             }
+            for img in &d.images {
+                draw_image_scaled(hdc, img.rect, &img.bgra, img.w, img.h);
+            }
         }
     }
+}
+
+/// 把 BGRA 图片按目标矩形缩放贴出（贴纸缩略图用）。
+unsafe fn draw_image_scaled(hdc: windows_sys::Win32::Graphics::Gdi::HDC, r: (i32, i32, i32, i32), bgra: &[u8], w: u32, h: u32) {
+    let Ok(src) = myco_capture::dib::Dib::new(w.max(1), h.max(1)) else { return };
+    src.copy_from(bgra);
+    let blend = windows_sys::Win32::Graphics::Gdi::BLENDFUNCTION {
+        BlendOp: 0,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: 0,
+    };
+    windows_sys::Win32::Graphics::Gdi::AlphaBlend(
+        hdc, r.0, r.1, r.2 - r.0, r.3 - r.1, src.dc, 0, 0, w as i32, h as i32, blend,
+    );
 }
 
 /// 放大镜：光标处 11×11 的像素按 8 倍最近邻放大，配 HEX 值。

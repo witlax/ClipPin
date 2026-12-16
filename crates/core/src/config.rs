@@ -107,14 +107,14 @@ pub struct Config {
 }
 
 /// 截图工具栏可用的按钮 key（稳定标识，设置页与覆盖层共用）。
-pub const TOOLBAR_ITEM_KEYS: [&str; 20] = [
+pub const TOOLBAR_ITEM_KEYS: [&str; 21] = [
     "move", "rect", "ellipse", "arrow", "pen", "highlight", "mosaic", "text", "number",
-    "picker", "undo", "redo", "ocr", "scroll", "pin", "save", "copy", "close",
+    "picker", "sticker", "undo", "redo", "ocr", "scroll", "pin", "save", "copy", "close",
     "collect_emoji", "collect_folder",
 ];
 
 /// 默认按钮顺序：全部显示（开发构建与首次运行都用它）。
-pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,arrow,pen,highlight,mosaic,text,number,picker,undo,redo,ocr,scroll,pin,save,copy,close,collect_emoji,collect_folder";
+pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,arrow,pen,highlight,mosaic,text,number,picker,sticker,undo,redo,ocr,scroll,pin,save,copy,close,collect_emoji,collect_folder";
 
 /// 工具栏按钮的中文名（设置页用；core 不依赖任何 UI crate）。
 pub fn toolbar_item_label(key: &str) -> &'static str {
@@ -129,6 +129,7 @@ pub fn toolbar_item_label(key: &str) -> &'static str {
         "text" => "文字",
         "number" => "序号",
         "picker" => "取色",
+        "sticker" => "表情贴纸",
         "undo" => "撤销",
         "redo" => "重做",
         "ocr" => "识别文字",
@@ -868,6 +869,8 @@ mod config_io_tests {
         // 空串 = 默认全量
         c.shot_toolbar_items.clear();
         assert_eq!(c.toolbar_items().len(), TOOLBAR_ITEM_KEYS.len());
+        // 表情贴纸是默认按钮之一
+        assert!(c.toolbar_items().iter().any(|k| k == "sticker"));
     }
 
     #[test]

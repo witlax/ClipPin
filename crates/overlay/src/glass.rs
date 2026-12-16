@@ -52,6 +52,9 @@ pub mod ico {
     pub const MOUSE: char = IconId::Move.code();
     pub const BRUSH: char = IconId::Pen.code();
     pub const SAVE: char = IconId::Save.code();
+    pub const SMILE: char = IconId::Smile.code();
+    pub const ARROW_LEFT: char = IconId::ArrowLeft.code();
+    pub const CHEVRON_RIGHT: char = IconId::ChevronRight.code();
 }
 
 static FONT_OK: AtomicBool = AtomicBool::new(false);

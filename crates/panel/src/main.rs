@@ -1624,7 +1624,12 @@ impl eframe::App for PanelApp {
                             } else {
                                 self.row(ui, pos, row_h, font, &p)
                             };
-                            if out.clicked || out.double || out.menu.is_some() || out.row_menu {
+                            if out.clicked
+                                || out.double
+                                || out.menu.is_some()
+                                || out.row_menu
+                                || out.quick.is_some()
+                            {
                                 hit = Some((pos, out));
                             }
                         }
