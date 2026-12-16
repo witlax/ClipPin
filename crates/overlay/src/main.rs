@@ -610,19 +610,20 @@ fn main() -> Result<()> {
     unsafe { run(origin, width, height) }
 }
 
-/// 自绘的小十字光标：32×32 单色位图，白线 + 右下 1px 黑影。
+/// 自绘的实心十字光标：32×32 单色位图，贯穿连通的十字，无描边/无黑框。
 ///
-/// 系统 `IDC_CROSS` 是撑满 32px 的大十字，截图上显得笨重；这里把臂长收到 8px、
-/// 中间留 7px 空隙，落在像素上是个"准星"而不是"大十字"。
+/// 用反色方式（AND=0 不透明、XOR=1 反转屏幕像素）保证任意背景都看得清：
+/// 白底上是黑十字、黑底上是白十字，不需要再套一层黑影，也就没有难看的方框。
 unsafe fn small_cross() -> windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR {
     static CACHE: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
     let h = *CACHE.get_or_init(|| {
         const S: i32 = 32;
         const CX: i32 = 15;
         const CY: i32 = 15;
-        let mut and_bits = [0u8; (S * S / 8) as usize];
+        const ARM: i32 = 9; // 中心到端点，总长 19px
+        let mut and_bits = [0xFFu8; (S * S / 8) as usize]; // 默认全透明
         let mut xor_bits = [0u8; (S * S / 8) as usize];
-        let mut put = |x: i32, y: i32, white: bool| {
+        let mut put = |x: i32, y: i32| {
             if !(0..S).contains(&x) || !(0..S).contains(&y) {
                 return;
             }
@@ -630,26 +631,12 @@ unsafe fn small_cross() -> windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR 
             let byte = idx / 8;
             let bit = 0x80 >> (idx % 8);
             and_bits[byte] &= !bit; // AND=0 → 该像素不透明
-            if white {
-                xor_bits[byte] |= bit;
-            } else {
-                xor_bits[byte] &= !bit;
-            }
+            xor_bits[byte] |= bit; // XOR=1 → 反转屏幕像素
         };
-        let on_cross = |x: i32, y: i32| {
-            let v = x == CX && ((4..=11).contains(&y) || (19..=26).contains(&y));
-            let h = y == CY && ((4..=11).contains(&x) || (19..=26).contains(&x));
-            v || h
-        };
-        for y in 0..S {
-            for x in 0..S {
-                if on_cross(x, y) {
-                    put(x, y, true);
-                } else if on_cross(x - 1, y - 1) {
-                    // 左上侧描一层黑边，浅色背景下也看得清
-                    put(x, y, false);
-                }
-            }
+        // 实心十字：横竖贯穿且在中心连通。
+        for d in -ARM..=ARM {
+            put(CX + d, CY);
+            put(CX, CY + d);
         }
         let inst = GetModuleHandleW(std::ptr::null());
         CreateCursor(

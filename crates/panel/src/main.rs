@@ -2763,19 +2763,12 @@ enum RowAction {
     More,
 }
 
-/// 每一行右侧常驻「置顶 + 更多」；图片额外露出「识别文字」（参考图：每行都有置顶和更多）。
-fn row_actions_for(kind: ItemKind) -> &'static [(ActionId, RowAction)] {
-    match kind {
-        ItemKind::Image => &[
-            (ActionId::Ocr, RowAction::Ocr),
-            (ActionId::PinHistory, RowAction::Pin),
-            (ActionId::More, RowAction::More),
-        ],
-        _ => &[
-            (ActionId::PinHistory, RowAction::Pin),
-            (ActionId::More, RowAction::More),
-        ],
-    }
+/// 每一行右侧只保留「置顶 + 更多」两个按钮；按内容类型的操作都在「更多」菜单里。
+fn row_actions_for(_kind: ItemKind) -> &'static [(ActionId, RowAction)] {
+    &[
+        (ActionId::PinHistory, RowAction::Pin),
+        (ActionId::More, RowAction::More),
+    ]
 }
 
 /// 次动作按钮的命中矩形：每个 32×32 DIP，右对齐、不压标题；只返回该行实际显示的个数。
@@ -3432,39 +3425,25 @@ mod view_tests {
 
     #[test]
     fn view_row_secondary_actions_follow_reference_by_kind() {
-        // 每行右侧都有「置顶 + 更多」；图片多一枚「识别文字」
-        let image = row_actions_for(ItemKind::Image);
-        assert_eq!(
-            image,
-            &[
-                (ActionId::Ocr, RowAction::Ocr),
-                (ActionId::PinHistory, RowAction::Pin),
-                (ActionId::More, RowAction::More),
-            ]
-        );
-        let text = row_actions_for(ItemKind::Text);
-        assert_eq!(
-            text,
-            &[
-                (ActionId::PinHistory, RowAction::Pin),
-                (ActionId::More, RowAction::More),
-            ]
-        );
-        let files = row_actions_for(ItemKind::Files);
-        assert_eq!(
-            files,
-            &[
-                (ActionId::PinHistory, RowAction::Pin),
-                (ActionId::More, RowAction::More),
-            ]
-        );
-        let icons: Vec<_> = image.iter().map(|(id, _)| action(*id).icon).collect();
-        assert_ne!(icons[0], icons[1]);
-        assert_ne!(icons[1], icons[2]);
-        assert_ne!(icons[0], icons[2]);
-        // 每行都有「更多」入口，删除在更多菜单里，不占额外行内位
-        assert!(image.iter().any(|(_, a)| matches!(a, RowAction::More)));
-        assert!(text.iter().any(|(_, a)| matches!(a, RowAction::More)));
+        // 所有内容类型右侧都只保留「置顶 + 更多」两个按钮
+        let expected = &[
+            (ActionId::PinHistory, RowAction::Pin),
+            (ActionId::More, RowAction::More),
+        ];
+        for kind in [
+            ItemKind::Image,
+            ItemKind::Text,
+            ItemKind::Files,
+            ItemKind::Html,
+            ItemKind::Rtf,
+        ] {
+            assert_eq!(row_actions_for(kind), expected, "{kind:?}");
+        }
+        let icons: Vec<_> = row_actions_for(ItemKind::Image)
+            .iter()
+            .map(|(id, _)| action(*id).icon)
+            .collect();
+        assert_ne!(icons[0], icons[1], "置顶与更多图标不同");
     }
 
     #[test]
