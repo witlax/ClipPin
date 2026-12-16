@@ -212,6 +212,8 @@ struct App {
     sticker_page: usize,
     /// 选中待放置的贴纸（在画布上点一下即放下）。
     pending_sticker: Option<annotate::Sticker>,
+    /// 正在拖动某个贴纸：(shapes 下标, 上次指针位置)。
+    sticker_drag: Option<(usize, (i32, i32))>,
     hint: Option<String>,
 }
 
@@ -635,6 +637,7 @@ fn main() -> Result<()> {
         sticker_src: Vec::new(),
         sticker_page: 0,
         pending_sticker: None,
+        sticker_drag: None,
         hint: None,
     };
     let _ = APP.set(Mutex::new(app));
@@ -653,7 +656,7 @@ unsafe fn small_cross() -> windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR 
         const S: i32 = 32;
         const CX: i32 = 15;
         const CY: i32 = 15;
-        const ARM: i32 = 11; // 中心到端点，总长 23px
+        const ARM: i32 = 8; // 中心到端点，总长 17px
         const HALF: i32 = 1; // 线宽 = HALF*2+1 = 3px
         let mut and_bits = [0xFFu8; (S * S / 8) as usize]; // 默认全透明
         let mut xor_bits = [0u8; (S * S / 8) as usize];
@@ -900,6 +903,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         );
                         app.sel = Some(rect);
                     }
+                    // 贴纸拖动：按指针位移整体平移中心点 a。
+                    if let Some((index, last)) = app.sticker_drag {
+                        let dx = pt.0 - last.0;
+                        let dy = pt.1 - last.1;
+                        if let Some(shape) = app.shapes.get_mut(index) {
+                            shape.a = (shape.a.0 + dx, shape.a.1 + dy);
+                        }
+                        app.sticker_drag = Some((index, pt));
+                    }
                     if app.dragging {
                         match app.phase {
                             Phase::Selecting | Phase::Scrolling => {}
@@ -976,8 +988,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             }
                             Phase::Annotating => match app.tool {
                                 Tool::Move => {
-                                    // 选区内按下 = 整体挪；贴近边/角 = 缩放；选外面不动
-                                    if let Some(sel) = app.sel {
+                                    // 先判贴纸：点中贴纸就拖动它（优先于整图移动）。
+                                    let hit_sticker = app.hit_shape(pt).filter(|i| {
+                                        app.shapes[*i].tool == Tool::Sticker
+                                    });
+                                    if let Some(index) = hit_sticker {
+                                        commit_text(&mut app);
+                                        app.selected = Some(index);
+                                        app.sticker_drag = Some((index, pt));
+                                        app.dragging = true;
+                                        SetCapture(hwnd);
+                                    } else if let Some(sel) = app.sel {
+                                        // 选区内按下 = 整体挪；贴近边/角 = 缩放；选外面不动
                                         if let Some(drag) = selection::begin_move_drag(sel, pt, 8) {
                                             if matches!(drag.kind, selection::DragKind::Move { .. })
                                             {
@@ -1020,18 +1042,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 }
                                 Tool::Sticker => {
                                     commit_text(&mut app);
-                                    if let Some(s) = app.pending_sticker.clone() {
+                                    if let Some(s) = app.pending_sticker.take() {
+                                        // 一次性放置：放完就回到移动工具，不再每点一下冒一个。
                                         let mut shape =
                                             Shape::new(Tool::Sticker, pt, app.color(), app.width_px);
                                         shape.sticker = Some(s);
                                         push_shape(&mut app, shape);
-                                        app.hint = Some("已放下贴纸，点其它工具可继续".to_owned());
+                                        app.selected = Some(app.shapes.len() - 1);
+                                        app.tool = Tool::Move;
+                                        app.hint =
+                                            Some("贴纸已放下：拖动可调整位置，Delete 可删除".to_owned());
                                     } else {
-                                        // 还没选贴纸：重新打开选择面板
+                                        // 手上没贴纸：重新打开选择面板
                                         app.ensure_stickers();
                                         app.popup = Some(Group::Sticker);
                                     }
-                                    app.selected = None;
                                 }
                                 Tool::Picker => {
                                     commit_text(&mut app);
@@ -1073,6 +1098,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     let was_slider = app.slider_drag;
                     app.slider_drag = false;
                     let finished_drag = app.drag.take();
+                    if app.sticker_drag.take().is_some() {
+                        app.selected = app.hit_shape(pt);
+                    }
 
                     ReleaseCapture();
                     if was_bar_drag || was_slider {

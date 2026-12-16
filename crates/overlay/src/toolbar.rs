@@ -908,7 +908,19 @@ pub fn build(app: &App) -> Option<Draw> {
             Btn::Ocr => d.glyph(action(ActionId::Ocr).icon.code(), *r, glyph_size, fg),
             Btn::Emoji => d.glyph(action(ActionId::Collect).icon.code(), *r, glyph_size, fg),
             Btn::StickerPick(_) | Btn::StickerPrev | Btn::StickerNext => {}
-            Btn::CollectEmoji | Btn::CollectFolder | Btn::Opt(_) | Btn::Slider => {}
+            Btn::CollectEmoji => d.glyph(
+                action(ActionId::Collect).icon.code(),
+                *r,
+                glyph_size,
+                fg,
+            ),
+            Btn::CollectFolder => d.glyph(
+                action(ActionId::QuickSave).icon.code(),
+                *r,
+                glyph_size,
+                fg,
+            ),
+            Btn::Opt(_) | Btn::Slider => {}
             Btn::Pin => d.glyph(action(ActionId::Pin).icon.code(), *r, glyph_size, fg),
             Btn::Scroll => d.glyph(
                 action(ActionId::ScrollCapture).icon.code(),
