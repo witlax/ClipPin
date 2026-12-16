@@ -41,6 +41,8 @@ pub struct Palette {
     pub hover: egui::Color32,
     /// 输入框底
     pub field: egui::Color32,
+    /// 失败/危险提示色（只用于错误和破坏性动作）。
+    pub danger: egui::Color32,
     pub dark: bool,
 }
 
@@ -71,6 +73,7 @@ pub fn palette(dark: bool) -> Palette {
         sel: rgb(Role::SelectedFill, theme),
         hover: mix(surface, text, 0.07),
         field: if dark { base } else { surface },
+        danger: rgb(Role::Danger, theme),
         dark,
     }
 }

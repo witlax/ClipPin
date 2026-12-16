@@ -575,7 +575,7 @@ fn main() -> Result<()> {
         slider_drag: false,
         sel: None,
         tool: Tool::Move,
-        color_index: 0,
+        color_index: 3,
         width_px: 3,
         shapes: Vec::new(),
         redo: Vec::new(),
@@ -895,16 +895,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     // 先判工具栏：点按钮不落笔，避免在选区上划出图形
                     if app.phase == Phase::Annotating {
                         if let Some(bar) = toolbar::layout(&app) {
-                            // 握把 → 进入拖动
-                            if pt.0 >= bar.handle.0
-                                && pt.0 < bar.handle.2
-                                && pt.1 >= bar.handle.1
-                                && pt.1 < bar.handle.3
-                            {
-                                app.bar_drag = Some(pt);
-                                handled = true;
-                                SetCapture(hwnd);
-                            } else if let Some(btn) = bar.hit(pt) {
+                            // 参考图没有单独握把：按住主条空白处即可拖动工具栏
+                            if let Some(btn) = bar.hit(pt) {
                                 handled = true;
                                 if btn == Btn::Slider {
                                     if let Some(v) = toolbar::slider_value_at(&bar, pt.0) {
@@ -915,6 +907,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 } else {
                                     apply_btn(&mut app, btn);
                                 }
+                            } else if pt.0 >= bar.outer.0
+                                && pt.0 < bar.outer.2
+                                && pt.1 >= bar.outer.1
+                                && pt.1 < bar.outer.3
+                            {
+                                app.bar_drag = Some(pt);
+                                handled = true;
+                                SetCapture(hwnd);
                             } else if bar.contains(pt) {
                                 // 点底板空白处：只吃掉，不动笔
                                 handled = true;
@@ -1204,6 +1204,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             0
         }
         WM_KEYDOWN => {
+            let mut pass_to_def = false;
             if let Some(app_holder) = APP.get() {
                 let mut finish: Option<FinishAction> = None;
                 let mut quit = false;
@@ -1230,16 +1231,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     }
                     let ime = IME_COMPOSING.load(Ordering::Relaxed);
                     if ime {
-                        // 中文输入法组合期间，按键与候选 Enter 全部归输入法，不复制/不退出
-                        if key == KEY_ESCAPE {
-                            app.text_at = None;
-                            app.text_buf.clear();
-                            app.text_edit = None;
-                            app.ime_clear();
-                            app.hint = Some("已取消文字输入".to_owned());
-                        }
+                        // 中文输入法组合期间所有按键（含候选回车/数字）都交给输入法窗口处理，
+                        // 不能在这里吞掉，否则候选无法选、汉字永远上不了屏。
+                        pass_to_def = true;
                     } else if app.text_at.is_some() {
-                        // 文字编辑：只认 Esc/回车，其余交给 WM_CHAR；Ctrl+C 等不穿透成截图动作
+                        // 文字编辑：Esc 取消、回车提交；其余按键（字符、退格、方向键、输入法切换）
+                        // 必须继续走 DefWindowProc -> TranslateMessage -> WM_CHAR，之前在这里
+                        // 全部返回 0，导致标注文字完全打不出来。
                         if key == KEY_ESCAPE {
                             app.text_at = None;
                             app.text_buf.clear();
@@ -1247,6 +1245,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             app.hint = Some("已取消文字输入".to_owned());
                         } else if key == KEY_RETURN {
                             commit_text(&mut app);
+                        } else if ctrl && key == 0x56 {
+                            // Ctrl+V：把剪贴板文本贴进标注输入框
+                            if let Some(text) = clipboard::read_text() {
+                                for c in text.chars() {
+                                    if c != '\r' && c != '\n' && app.text_buf.chars().count() < 200 {
+                                        app.text_buf.push(c);
+                                    }
+                                }
+                            }
+                        } else {
+                            pass_to_def = true;
                         }
                     } else if let Some(spec) = key_spec(key, ctrl, shift, alt) {
                         let profile = BindingProfile::from_config(&cfg);
@@ -1435,7 +1444,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     return 0;
                 }
             }
+            if pass_to_def {
+                // 交给系统生成 WM_CHAR / 喂给当前输入法（文字输入与 IME 组合必须走这条路）
+                return DefWindowProcW(hwnd, msg, iparam, lparam);
+            }
             InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_IME_CHAR => {
+            let ch = iparam as u32;
+            if let Some(app) = APP.get() {
+                if let Ok(mut app) = app.lock() {
+                    if app.text_at.is_some() {
+                        if let Some(c) = char::from_u32(ch) {
+                            if !c.is_control() && app.text_buf.chars().count() < 200 {
+                                app.text_buf.push(c);
+                                InvalidateRect(hwnd, std::ptr::null(), 0);
+                            }
+                        }
+                    }
+                }
+            }
             0
         }
         WM_CHAR => {

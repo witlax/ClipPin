@@ -7,9 +7,9 @@
   "codepointBase": "0xf0000",
   "glyphCount": 71,
   "fontFile": "crates/ui-kit/assets/icons.ttf",
-  "fontBytes": 12912,
-  "sha256": "58795f6d386294807f8ba7fc4b6de04b2ade13e8b490f8696f97cde98effb622",
-  "fnv1a64": "0xfe0c638da3152f0a",
+  "fontBytes": 13348,
+  "sha256": "9246c7b966bbb28596ac470df7763720548c7901496f4036f665ed7d753e2e8c",
+  "fnv1a64": "0xa22177b7fa2f5aab",
   "license": "Apache-2.0 (project-owned outlines)",
   "sourceNote": "Self-authored offline glyph set following the plan's 20 DIP regular-grid icon direction. Network access was unavailable in the build environment, so Microsoft Fluent SVG assets could not be fetched; no Fluent or Bootstrap artwork is included. See README.md.",
   "glyphs": [

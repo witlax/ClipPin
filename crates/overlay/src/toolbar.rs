@@ -1,8 +1,9 @@
 //! 截图工具栏（统一设计 token 版）。
 //!
 //! - 主栏 44 DIP：移动、形状、画笔、文字、更多标注｜撤销、重做｜识别、长截图、
-//!   贴图、保存、复制、关闭；最右的复制是唯一实心主按钮。
-//! - 标注工具选中时才出现 36 DIP 第二行，放颜色、粗细与工具专属说明。
+//!   贴图、保存、复制、关闭；最右的复制是唯一实心主按钮（参考图实心蓝底）。
+//! - 主栏无拖动握把：整条按 32 DIP 方形命中区排布，分组之间用细竖线。
+//! - 标注工具选中时才出现居中 36 DIP 参数胶囊：`3 px` + 滑杆 + 5 个色点。
 //! - 窄屏按优先级折叠次要项，复制、关闭、更多始终保留。
 //! - 布局为纯函数 `compute_layout`：绘制和命中用同一份几何，测试不需要真窗口。
 
@@ -21,11 +22,10 @@ pub const BAR_H: f32 = Metrics::TOOLBAR_H;
 pub const OPT_H: f32 = Metrics::TOOLBAR_OPT_H;
 
 const SAFE_DIP: f32 = 8.0;
-const PAD_DIP: f32 = 8.0;
+const PAD_DIP: f32 = 14.0;
 const BTN_DIP: f32 = 32.0;
-const HANDLE_DIP: f32 = 20.0;
+const GAP_DIP: f32 = 2.0;
 const SEP_DIP: f32 = 9.0;
-const BTN_WIDE_DIP: f32 = 40.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
@@ -124,7 +124,6 @@ impl Btn {
 
 pub struct Bar {
     pub outer: Rect,
-    pub handle: Rect,
     pub items: Vec<(Btn, Rect)>,
     pub seps: Vec<i32>,
     pub pop: Option<(Group, Rect, Vec<(Btn, Rect)>)>,
@@ -185,12 +184,12 @@ fn full_slots() -> Vec<Slot> {
         },
         Slot {
             btn: Btn::Group(Group::Shapes),
-            dip: BTN_WIDE_DIP,
+            dip: BTN_DIP,
             sep_after: false,
         },
         Slot {
             btn: Btn::Group(Group::Brushes),
-            dip: BTN_WIDE_DIP,
+            dip: BTN_DIP,
             sep_after: false,
         },
         Slot {
@@ -271,8 +270,20 @@ fn required(btn: Btn) -> bool {
 
 fn total_width(slots: &[Slot], m: Metrics) -> i32 {
     let content: i32 = slots.iter().map(|s| m.px(s.dip)).sum();
-    let seps = slots.iter().filter(|s| s.sep_after).count() as i32;
-    m.px(PAD_DIP) * 2 + m.px(HANDLE_DIP) + m.px(4.0) + content + seps * m.px(SEP_DIP)
+    let mut extra = 0;
+    for (i, slot) in slots.iter().enumerate() {
+        if i > 0 {
+            let prev_sep = slots[i - 1].sep_after;
+            extra += if prev_sep {
+                m.px(SEP_DIP)
+            } else {
+                m.px(GAP_DIP)
+            };
+        }
+        let _ = slot;
+    }
+    // 最后一槽之后没有分隔线（Redo 的 sep 由下一槽前的间距消费）
+    m.px(PAD_DIP) * 2 + content + extra
 }
 
 /// 在可用宽度内挑选槽位：先尝试完整主栏，超出时按 `FOLD_ORDER` 逐个折叠。
@@ -320,17 +331,11 @@ pub fn compute_layout(
     let btn = m.px(BTN_DIP);
     let bar_h = m.px(BAR_H);
     let sep_w = m.px(SEP_DIP);
-    let handle_w = m.px(HANDLE_DIP);
-    let gap = m.px(4.0);
+    let gap = m.px(GAP_DIP);
 
     let avail = (wr - wl - safe * 2).max(0);
     let slots = fit_slots(avail, scale);
-    let seps_count = slots.iter().filter(|s| s.sep_after).count() as i32;
-    let bw = pad * 2
-        + handle_w
-        + gap
-        + slots.iter().map(|s| m.px(s.dip)).sum::<i32>()
-        + seps_count * sep_w;
+    let bw = total_width(&slots, m);
     let bw = bw.min(avail.max(bw.min(m.px(BTN_DIP) * 3)));
 
     let fit = |y: i32| y >= wt + safe && y + bar_h <= wb - safe;
@@ -359,23 +364,19 @@ pub fn compute_layout(
 
     let outer = (bx, by, bx + bw, by + bar_h);
     let row_y = by + (bar_h - btn) / 2;
-    let handle = (
-        bx + pad,
-        by + m.px(8.0),
-        bx + pad + handle_w,
-        by + bar_h - m.px(8.0),
-    );
 
     let mut items = Vec::with_capacity(slots.len());
     let mut seps = Vec::with_capacity(2);
-    let mut x = bx + pad + handle_w + gap;
-    for slot in &slots {
+    let mut x = bx + pad;
+    for (i, slot) in slots.iter().enumerate() {
+        if i > 0 {
+            x += if slots[i - 1].sep_after { sep_w } else { gap };
+        }
         let w = m.px(slot.dip);
         items.push((slot.btn, (x, row_y, x + w, row_y + btn)));
         x += w;
         if slot.sep_after {
             seps.push(x + sep_w / 2);
-            x += sep_w;
         }
     }
 
@@ -439,8 +440,8 @@ pub fn compute_layout(
     // 次级设置行：标注工具选中才出现，胶囊条在主条下方居中。
     let opt = opt_slots(tool).map(|slot_defs| {
         let label = opt_label(tool, width_px);
-        let char_w = m.px(8.0);
-        let label_w = label.chars().count() as i32 * char_w + m.px(8.0);
+        let char_w = m.px(7.0);
+        let label_w = label.chars().count() as i32 * char_w + m.px(4.0);
         let content: i32 = slot_defs.iter().map(|(_, w)| m.px(*w)).sum();
         let ow = pad + label_w + content + sep_w + pad;
         let opt_h = m.px(OPT_H);
@@ -455,9 +456,11 @@ pub fn compute_layout(
         let centered = bx + (bw - ow) / 2;
         let ox = centered.clamp(ox_min, ox_max);
         let outer = (ox, oy, ox + ow, oy + opt_h);
-        let label_rect = (ox + pad, oy, ox + pad + label_w, oy + opt_h);
         let mut items = Vec::with_capacity(slot_defs.len());
-        let mut x = ox + pad + label_w;
+        let mut x = ox + pad;
+        let mut label_rect = (x, oy, x + label_w, oy + opt_h);
+        let _ = &mut label_rect;
+        x += label_w;
         for (i, (btn, w)) in slot_defs.iter().enumerate() {
             if i == 1 {
                 // 滑杆与色点之间一条竖分隔线
@@ -468,7 +471,7 @@ pub fn compute_layout(
             x += wpx;
         }
         OptRow {
-            outer: (outer.0, outer.1, x + pad, outer.3),
+            outer: (ox, outer.1, x + pad, outer.3),
             items,
             label: Some((label_rect, label)),
         }
@@ -476,7 +479,6 @@ pub fn compute_layout(
 
     Some(Bar {
         outer,
-        handle,
         items,
         seps,
         pop,
@@ -500,7 +502,8 @@ fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
     if !on {
         return None;
     }
-    let mut slots = vec![(Btn::Slider, 104.0)];
+    // 滑杆占 44 DIP，后面 5 个色点各 32 DIP 命中区（视觉 16 DIP 圆点）。
+    let mut slots = vec![(Btn::Slider, 44.0)];
     for i in 0..PALETTE.len() {
         slots.push((Btn::Opt(Opt::Color(i)), 32.0));
     }
@@ -527,8 +530,9 @@ fn slider_track(bar: &Bar) -> Option<Rect> {
 /// 指针 x 对应的线宽/字号档位（1..=12）；不在滑杆上返回 None。
 pub fn slider_value_at(bar: &Bar, x: i32) -> Option<i32> {
     let track = slider_track(bar)?;
-    let inner_left = track.0 + (track.2 - track.0) / 10;
-    let inner_right = track.2 - (track.2 - track.0) / 10;
+    let margin = ((track.2 - track.0) as f32 * 0.136).round() as i32;
+    let inner_left = track.0 + margin;
+    let inner_right = track.2 - margin;
     let span = (inner_right - inner_left).max(1);
     let t = ((x - inner_left).clamp(0, span) as f32) / span as f32;
     Some((1.0 + t * 11.0).round() as i32)
@@ -581,6 +585,20 @@ const FG_DIM: [u8; 3] = Role::TextSecondary.rgb(Theme::Light);
 const ACCENT: [u8; 3] = Role::Accent.rgb(Theme::Light);
 const SELECTED_FILL: [u8; 3] = Role::SelectedFill.rgb(Theme::Light);
 const CARD: [u8; 3] = Role::Surface.rgb(Theme::Light);
+const BORDER: [u8; 3] = Role::Border.rgb(Theme::Light);
+const FG_DISABLED: [u8; 3] = [0xA9, 0xB3, 0xC2];
+
+/// 圆角胶囊盒：柔和投影 + 1px 边 + 白底（主栏、参数行和弹层共用）。
+fn widget_box(d: &mut Draw, r: Rect, radius: i32, shadow_alpha: u8) {
+    d.tint(
+        (r.0 - 2, r.1 + 2, r.2 + 2, r.3 + 5),
+        radius + 2,
+        [0, 0, 0],
+        shadow_alpha,
+    );
+    d.tint(r, radius, BORDER, 255);
+    d.tint(shrink(r, 1), (radius - 1).max(1), CARD, 252);
+}
 
 pub struct Tint {
     pub rect: Rect,
@@ -645,8 +663,8 @@ pub fn build(app: &App) -> Option<Draw> {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let mut line = format!(
-                "origin={:?} bar=({},{},{},{}) handle={:?}",
-                app.origin, bar.outer.0, bar.outer.1, bar.outer.2, bar.outer.3, bar.handle
+                "origin={:?} bar=({},{},{},{})",
+                app.origin, bar.outer.0, bar.outer.1, bar.outer.2, bar.outer.3
             );
             for (btn, r) in &bar.items {
                 line.push_str(&format!(
@@ -676,7 +694,8 @@ pub fn build(app: &App) -> Option<Draw> {
             [0, 0, 0],
             18,
         );
-        d.tint(*prect, radius_surface, CARD, 250);
+        d.tint(*prect, radius_surface, BORDER, 255);
+        d.tint(shrink(*prect, 1), radius_surface - 1, CARD, 252);
         for (btn, r) in citems {
             let hovered = app.hover == Some(*btn);
             if hovered {
@@ -738,25 +757,10 @@ pub fn build(app: &App) -> Option<Draw> {
         let _ = group;
     }
 
-    // 主条：软阴影 + 实色表面
-    d.tint(
-        (o.0 - 3, o.1 + 2, o.2 + 3, o.3 + 5),
-        radius_surface + 2,
-        [0, 0, 0],
-        12,
-    );
-    d.tint(o, radius_surface, CARD, 252);
-    d.glyph(
-        action(ActionId::Move).icon.code(),
-        bar.handle,
-        glyph_small,
-        FG_DIM,
-    );
-    // 握把固定用 Grip 图标
-    if let Some(last) = d.glyphs.last_mut() {
-        last.ch = pickboard_ui_kit::IconId::Grip.code();
-    }
+    // 主条：柔和投影 + 1px 边 + 白底；无拖动握把，整条是 32 DIP 方形按钮
+    widget_box(&mut d, o, radius_surface, 14);
 
+    let copy_radius = m.px(8.0);
     for (btn, r) in &bar.items {
         let hovered = app.hover == Some(*btn);
         let active = match btn {
@@ -764,28 +768,30 @@ pub fn build(app: &App) -> Option<Draw> {
             Btn::Copy => false,
             _ => tool_of(*btn) == Some(app.tool),
         };
-        match btn {
-            Btn::Copy => {
-                // 唯一实心主按钮
-                let fill = if hovered { [0x10, 0x4E, 0xBE] } else { ACCENT };
-                d.tint(shrink(*r, 1), radius_btn, fill, 255);
-                d.glyph(
-                    action(ActionId::Copy).icon.code(),
-                    *r,
-                    glyph_size,
-                    [255, 255, 255],
-                );
-                continue;
-            }
-            _ => {}
+        if matches!(btn, Btn::Copy) {
+            let fill = if hovered { [0x11, 0x4F, 0xC4] } else { ACCENT };
+            d.tint(shrink(*r, 1), copy_radius, fill, 255);
+            d.glyph(
+                action(ActionId::Copy).icon.code(),
+                *r,
+                glyph_size,
+                [255, 255, 255],
+            );
+            continue;
         }
         if active {
-            d.tint(shrink(*r, 1), radius_btn, SELECTED_FILL, 255);
+            d.tint(shrink(*r, 1), copy_radius, SELECTED_FILL, 255);
         } else if hovered {
-            d.tint(shrink(*r, 1), radius_btn, [0, 0, 0], 16);
+            d.tint(shrink(*r, 1), copy_radius, [0, 0, 0], 16);
         }
-        let fg = if active { ACCENT } else { FG };
-        let center = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
+        let redo_disabled = matches!(btn, Btn::Redo) && app.redo.is_empty();
+        let fg = if redo_disabled {
+            FG_DISABLED
+        } else if active {
+            ACCENT
+        } else {
+            FG
+        };
         match btn {
             Btn::Group(g) => {
                 let cur = match g {
@@ -803,17 +809,6 @@ pub fn build(app: &App) -> Option<Draw> {
                     Group::Collect => group_icon(Group::Collect),
                 };
                 d.glyph(cur, *r, glyph_size, fg);
-                d.glyph(
-                    pickboard_ui_kit::IconId::ChevronDown.code(),
-                    (
-                        center.0 + m.px(8.0),
-                        center.1 + m.px(4.0),
-                        center.0 + m.px(15.0),
-                        center.1 + m.px(11.0),
-                    ),
-                    m.px(10.0),
-                    FG_DIM,
-                );
             }
             Btn::Width(dir) => {
                 d.glyph(
@@ -844,6 +839,7 @@ pub fn build(app: &App) -> Option<Draw> {
             Btn::PopColor(i) => {
                 let rgb = PALETTE.get(*i).copied().unwrap_or(app.custom);
                 let d2 = m.px(9.0);
+                let center = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
                 d.tint(
                     (center.0 - d2, center.1 - d2, center.0 + d2, center.1 + d2),
                     d2,
@@ -851,7 +847,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     255,
                 );
             }
-            Btn::Copy => unreachable!(),
+            Btn::Copy => {}
         }
     }
 
@@ -864,121 +860,80 @@ pub fn build(app: &App) -> Option<Draw> {
                 o.3 - m.px(10.0),
             ),
             0,
-            [0, 0, 0],
-            24,
+            BORDER,
+            255,
         );
     }
 
     if let Some(row) = &bar.opts {
         let r_o = row.outer;
-        d.tint(
-            (r_o.0 - 2, r_o.1 + 2, r_o.2 + 2, r_o.3 + 4),
-            radius_surface + 2,
-            [0, 0, 0],
-            12,
-        );
-        d.tint(r_o, radius_surface - 1, CARD, 250);
+        widget_box(&mut d, r_o, radius_surface - 1, 12);
         if let Some((lr, label)) = &row.label {
             d.texts.push(Text {
                 rect: *lr,
                 body: label.clone(),
-                size: m.px(13.0),
+                size: m.px(12.5),
                 rgb: FG_DIM,
             });
+        }
+        // 滑杆与色点之间一条竖线（Border 色）
+        if let Some((_, first_color)) = row
+            .items
+            .iter()
+            .find(|(b, _)| matches!(b, Btn::Opt(Opt::Color(_))))
+        {
+            let sx = first_color.0 - m.px(SEP_DIP) / 2;
+            d.tint(
+                (sx, r_o.1 + m.px(8.0), sx + 1, r_o.3 - m.px(8.0)),
+                0,
+                BORDER,
+                255,
+            );
         }
         for (btn, r) in &row.items {
             let hovered = app.hover == Some(*btn);
             let c = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
             match btn {
                 Btn::Slider => {
-                    // 滑杆：底线 + 已填充段 + 圆形滑块
-                    let margin = (r.2 - r.0) / 10;
+                    // 浅色轨道 + 已填充段 + 主色圆形滑块
+                    let margin = m.px(6.0);
                     let left = r.0 + margin;
                     let right = r.2 - margin;
                     let cy = c.1;
-                    let track_h = (m.px(3.0).max(1) / 2).max(1);
-                    d.tint(
-                        (left, cy - track_h, right, cy + track_h + 1),
-                        track_h + 1,
-                        [0, 0, 0],
-                        26,
-                    );
+                    let half = m.px(2.0).max(1);
+                    d.tint((left, cy - half, right, cy + half), half, [0xDC, 0xE3, 0xEC], 255);
                     let t = ((app.width_px.clamp(1, 12) - 1) as f32) / 11.0;
-                    let kx = left + ((right - left) as f32 * t).round() as i32;
+                    let kx = left + (((right - left) as f32) * t).round() as i32;
                     if kx > left {
-                        d.tint(
-                            (left, cy - track_h, kx, cy + track_h + 1),
-                            track_h + 1,
-                            ACCENT,
-                            255,
-                        );
+                        d.tint((left, cy - half, kx, cy + half), half, ACCENT, 255);
                     }
-                    let knob = m.px(7.0);
-                    d.tint(
-                        (kx - knob, cy - knob, kx + knob, cy + knob),
-                        knob,
-                        CARD,
-                        255,
-                    );
-                    let knob2 = m.px(5.0);
-                    d.tint(
-                        (kx - knob2, cy - knob2, kx + knob2, cy + knob2),
-                        knob2,
-                        ACCENT,
-                        255,
-                    );
+                    let knob = m.px(6.0);
+                    d.tint((kx - knob, cy - knob, kx + knob, cy + knob), knob, ACCENT, 255);
                 }
                 Btn::Opt(Opt::Color(i)) => {
                     let rgb = PALETTE.get(*i).copied().unwrap_or(app.custom);
                     let picked = *i == app.color_index;
+                    let radius = m.px(8.0);
                     let dot = m.px(8.0);
+                    if hovered && !picked {
+                        let halo = radius + m.px(3.0);
+                        d.tint(
+                            (c.0 - halo, c.1 - halo, c.0 + halo, c.1 + halo),
+                            halo,
+                            [0, 0, 0],
+                            18,
+                        );
+                    }
+                    d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, rgb, 255);
                     if picked {
-                        // 选中色点：白底描边环 + 对勾
-                        let ring = m.px(12.0);
-                        d.tint(
-                            (c.0 - ring, c.1 - ring, c.0 + ring, c.1 + ring),
-                            ring,
-                            CARD,
-                            255,
-                        );
-                        d.tint(
-                            (
-                                c.0 - ring + 2,
-                                c.1 - ring + 2,
-                                c.0 + ring - 2,
-                                c.1 + ring - 2,
-                            ),
-                            ring - 2,
-                            rgb,
-                            255,
-                        );
+                        // 选中色点：白色对勾（参考图蓝点里的 ✓）
+                        let ck = m.px(8.0);
                         d.glyph(
                             pickboard_ui_kit::IconId::Check.code(),
-                            (
-                                c.0 - m.px(7.0),
-                                c.1 - m.px(7.0),
-                                c.0 + m.px(7.0),
-                                c.1 + m.px(7.0),
-                            ),
+                            (c.0 - ck, c.1 - ck, c.0 + ck, c.1 + ck),
                             m.px(12.0),
                             [255, 255, 255],
                         );
-                    } else if hovered {
-                        let hover_dot = m.px(11.0);
-                        d.tint(
-                            (
-                                c.0 - hover_dot,
-                                c.1 - hover_dot,
-                                c.0 + hover_dot,
-                                c.1 + hover_dot,
-                            ),
-                            hover_dot,
-                            [0, 0, 0],
-                            16,
-                        );
-                        d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, rgb, 255);
-                    } else {
-                        d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, rgb, 255);
                     }
                 }
                 _ => {}
@@ -1015,6 +970,12 @@ pub fn build(app: &App) -> Option<Draw> {
                     (app.width - w - m.px(SAFE_DIP)).max(m.px(SAFE_DIP)),
                 );
                 let mut y = anchor.3 + m.px(8.0);
+                // 参数行挂在主条下方时，气泡让到参数行下面，别压在滑杆上
+                if let Some(row) = &bar.opts {
+                    if row.outer.1 >= anchor.3 && row.outer.3 + m.px(8.0) > y {
+                        y = row.outer.3 + m.px(8.0);
+                    }
+                }
                 if y + h > app.height - m.px(SAFE_DIP) {
                     y = anchor.1 - h - m.px(8.0);
                 }
@@ -1373,7 +1334,7 @@ mod tests {
         );
         let row = bar.opts.as_ref().unwrap();
         let track = row.items.iter().find(|(b, _)| *b == Btn::Slider).unwrap().1;
-        assert!(track.2 - track.0 >= 96, "滑杆命中区足够宽");
+        assert!(track.2 - track.0 >= 40, "滑杆命中区足够宽");
         assert_eq!(slider_value_at(&bar, track.0), Some(1));
         assert_eq!(slider_value_at(&bar, track.2), Some(12));
         let mid = (track.0 + track.2) / 2;

@@ -61,7 +61,7 @@ pub const SAVE: char = IconId::Save.code();
 pub const DOWNLOAD: char = IconId::Download.code();
 pub const PENCIL: char = IconId::Pen.code();
 pub const SLIDERS: char = IconId::Settings.code();
-pub const COLLECTION: char = IconId::Star.code();
+pub const COLLECTION: char = IconId::StarOutline.code();
 pub const COLLECTION_PLAY: char = IconId::Star.code();
 pub const CLOCK_HISTORY: char = IconId::Clock.code();
 pub const PLUS: char = IconId::Plus.code();
@@ -84,6 +84,15 @@ pub fn current_size(ui: &egui::Ui) -> f32 {
 
 pub fn font(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name(FAMILY.into()))
+}
+
+/// 中文粗体（设置页与面板标题、选中项用，由 `install_fonts` 注册的雅黑粗体）。
+pub fn bold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("bold".into()))
+}
+
+pub fn bold_text(text: &str, size: f32, color: egui::Color32) -> egui::RichText {
+    egui::RichText::new(text).font(bold_font(size)).color(color)
 }
 
 /// 「图标 + 文字」，两段用不同字体，颜色交给控件决定。
@@ -128,27 +137,24 @@ pub fn glyph(ch: char, size: f32) -> egui::RichText {
     egui::RichText::new(ch.to_string()).font(font(size))
 }
 
-/// 只有图标的方形按钮；`tip` 是悬停提示（也照顾看不清图标的人）。
+/// 只有图标的方形按钮（32 DIP 命中区、20 DIP 图标，透明底、悬停浅底）。
 pub fn icon_button(ui: &mut egui::Ui, ch: char, tip: &str) -> egui::Response {
-    let size = current_size(ui);
-    let hit = pickboard_ui_kit::Metrics::HIT_MIN.max(size + 12.0);
-    let (w, h) = (hit, hit.min(size + 12.0).max(30.0));
-    // 平时完全不铺底色（跟左边那排筛选图标一致），指针压上去才浮一层淡白
-    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(w, h));
-    let hot = ui
-        .ctx()
-        .pointer_hover_pos()
-        .is_some_and(|q| rect.contains(q));
-    let fill = if hot {
-        egui::Color32::from_white_alpha(26)
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    let button = egui::Button::new(glyph(ch, size))
-        .fill(fill)
-        .stroke(egui::Stroke::NONE)
-        .min_size(egui::vec2(w, h));
-    ui.add(button).on_hover_text(tip)
+    use pickboard_ui_kit::Metrics;
+    let p = crate::theme::current(ui);
+    let side = Metrics::HIT_MIN;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    let hot = response.hovered();
+    if hot {
+        ui.painter().rect_filled(rect.shrink(2.0), 8.0, p.hover);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        ch.to_string(),
+        font(Metrics::ICON),
+        if hot { p.accent } else { p.text },
+    );
+    response.on_hover_text(tip)
 }
 
 /// 图标 + 文字的按钮。
