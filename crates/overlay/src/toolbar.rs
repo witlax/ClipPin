@@ -175,97 +175,88 @@ struct Slot {
     sep_after: bool,
 }
 
-fn full_slots() -> Vec<Slot> {
-    let mut v = vec![
-        Slot {
-            btn: Btn::Tool(index_of(Tool::Move)),
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Group(Group::Shapes),
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Group(Group::Brushes),
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Tool(index_of(Tool::Text)),
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Group(Group::More),
-            dip: BTN_DIP,
-            sep_after: true,
-        },
-        Slot {
-            btn: Btn::Undo,
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Redo,
-            dip: BTN_DIP,
-            sep_after: true,
-        },
-        Slot {
-            btn: Btn::Ocr,
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Scroll,
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Pin,
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Save,
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Copy,
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-        Slot {
-            btn: Btn::Close,
-            dip: BTN_DIP,
-            sep_after: false,
-        },
-    ];
-    // 固定分隔位置：在 More 与 Undo 之后、Redo 之后。
-    for s in &mut v {
-        s.sep_after = matches!(s.btn, Btn::Group(Group::More) | Btn::Redo);
+/// 配置 key → 按钮。所有功能直接平铺在主栏，不再有「更多标注」二级弹层。
+fn btn_of_key(key: &str) -> Option<Btn> {
+    let tool = |t: Tool| Btn::Tool(index_of(t));
+    match key {
+        "move" => Some(tool(Tool::Move)),
+        "rect" => Some(tool(Tool::Rect)),
+        "ellipse" => Some(tool(Tool::Ellipse)),
+        "arrow" => Some(tool(Tool::Arrow)),
+        "pen" => Some(tool(Tool::Pen)),
+        "highlight" => Some(tool(Tool::Highlight)),
+        "mosaic" => Some(tool(Tool::Mosaic)),
+        "text" => Some(tool(Tool::Text)),
+        "number" => Some(tool(Tool::Number)),
+        "picker" => Some(tool(Tool::Picker)),
+        "undo" => Some(Btn::Undo),
+        "redo" => Some(Btn::Redo),
+        "ocr" => Some(Btn::Ocr),
+        "scroll" => Some(Btn::Scroll),
+        "pin" => Some(Btn::Pin),
+        "save" => Some(Btn::Save),
+        "copy" => Some(Btn::Copy),
+        "close" => Some(Btn::Close),
+        "collect_emoji" => Some(Btn::CollectEmoji),
+        "collect_folder" => Some(Btn::CollectFolder),
+        _ => None,
+    }
+}
+
+/// 按配置顺序生成主栏按钮；开发构建（`debug_assertions`）强制显示全部功能。
+pub fn full_slots(keys: &[String]) -> Vec<Slot> {
+    let list: Vec<String> = if cfg!(debug_assertions) {
+        myco_core::config::TOOLBAR_ITEM_KEYS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
+    } else {
+        let mut v = keys.to_vec();
+        for key in myco_core::config::TOOLBAR_ITEM_KEYS {
+            if !v.iter().any(|k| k == key) {
+                v.push(key.to_string());
+            }
+        }
+        v
+    };
+    let mut v: Vec<Slot> = list
+        .iter()
+        .filter_map(|key| btn_of_key(key).map(|btn| Slot { btn, dip: BTN_DIP, sep_after: false }))
+        .collect();
+    // 分隔线：标注工具组之后（Undo 前）与 Redo 之后。
+    if let Some(p) = v.iter().position(|s| s.btn == Btn::Undo) {
+        if p > 0 {
+            v[p - 1].sep_after = true;
+        }
+    }
+    if let Some(p) = v.iter().position(|s| s.btn == Btn::Redo) {
+        v[p].sep_after = true;
     }
     v
 }
 
-/// 窄屏折叠顺序：次要功能先收进“更多/保留核心”，复制/关闭/更多永不移除。
-const FOLD_ORDER: [Btn; 10] = [
-    Btn::Save,
+/// 窄屏折叠顺序：次要功能先收起；移动/复制/关闭永不移除。
+const FOLD_ORDER: [Btn; 16] = [
+    Btn::CollectFolder,
+    Btn::CollectEmoji,
     Btn::Pin,
+    Btn::Save,
     Btn::Ocr,
     Btn::Scroll,
     Btn::Redo,
     Btn::Undo,
-    Btn::Tool(7),
-    Btn::Group(Group::Shapes),
-    Btn::Group(Group::Brushes),
-    Btn::Tool(0),
+    Btn::Tool(9),  // picker
+    Btn::Tool(8),  // number
+    Btn::Tool(6),  // mosaic
+    Btn::Tool(5),  // highlight
+    Btn::Tool(4),  // pen
+    Btn::Tool(3),  // text
+    Btn::Tool(2),  // arrow
+    Btn::Tool(1),  // ellipse
 ];
 
 fn required(btn: Btn) -> bool {
-    matches!(btn, Btn::Copy | Btn::Close | Btn::Group(Group::More))
+    matches!(btn, Btn::Copy | Btn::Close | Btn::Tool(0))
 }
 
 fn total_width(slots: &[Slot], m: Metrics) -> i32 {
@@ -287,9 +278,9 @@ fn total_width(slots: &[Slot], m: Metrics) -> i32 {
 }
 
 /// 在可用宽度内挑选槽位：先尝试完整主栏，超出时按 `FOLD_ORDER` 逐个折叠。
-fn fit_slots(avail: i32, scale: f32) -> Vec<Slot> {
+fn fit_slots(avail: i32, scale: f32, keys: &[String]) -> Vec<Slot> {
     let m = Metrics::new(scale);
-    let mut slots = full_slots();
+    let mut slots = full_slots(keys);
     let mut fold_idx = 0;
     while total_width(&slots, m) > avail && fold_idx < FOLD_ORDER.len() {
         let target = FOLD_ORDER[fold_idx];
@@ -322,6 +313,7 @@ pub fn compute_layout(
     width_px: i32,
     popup: Option<Group>,
     bar_offset: (i32, i32),
+    keys: &[String],
 ) -> Option<Bar> {
     let m = Metrics::new(scale);
     let (_sx0, sy0, sx1, sy1) = sel;
@@ -334,7 +326,7 @@ pub fn compute_layout(
     let gap = m.px(GAP_DIP);
 
     let avail = (wr - wl - safe * 2).max(0);
-    let slots = fit_slots(avail, scale);
+    let slots = fit_slots(avail, scale, keys);
     let bw = total_width(&slots, m);
     let bw = bw.min(avail.max(bw.min(m.px(BTN_DIP) * 3)));
 
@@ -1090,6 +1082,7 @@ pub fn layout(app: &App) -> Option<Bar> {
     }
     let sel = app.sel?;
     let work = usable_rect(app);
+    let keys = app.config.toolbar_items();
     compute_layout(
         sel,
         work,
@@ -1099,8 +1092,9 @@ pub fn layout(app: &App) -> Option<Bar> {
         app.tool,
         app.color_index,
         app.width_px,
-        app.popup,
+        None,
         app.bar_offset,
+        &keys,
     )
 }
 
@@ -1117,7 +1111,11 @@ mod tests {
         tool: Tool,
         popup: Option<Group>,
     ) -> Bar {
-        compute_layout(sel, work, w, h, scale, tool, 0, 3, popup, (0, 0)).expect("layout")
+        let keys: Vec<String> = myco_core::config::TOOLBAR_ITEM_KEYS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        compute_layout(sel, work, w, h, scale, tool, 0, 3, popup, (0, 0), &keys).expect("layout")
     }
 
     #[test]
@@ -1130,10 +1128,18 @@ mod tests {
         // 全屏时下方/上方都放不下，落到选区内侧
         assert!(bar.items.iter().any(|(b, _)| matches!(b, Btn::Copy)));
         assert!(bar.items.iter().any(|(b, _)| matches!(b, Btn::Close)));
+        // 更多标注已去掉：所有功能平铺在主栏
+        assert!(bar.items.len() >= 13, "平铺按钮数量 {}", bar.items.len());
+        assert!(!bar
+            .items
+            .iter()
+            .any(|(b, _)| matches!(b, Btn::Group(_))));
+        assert!(bar.items.iter().any(|(b, _)| matches!(b, Btn::Tool(8)))); // 序号
+        assert!(bar.items.iter().any(|(b, _)| matches!(b, Btn::Tool(9)))); // 取色
         assert!(bar
             .items
             .iter()
-            .any(|(b, _)| matches!(b, Btn::Group(Group::More))));
+            .any(|(b, _)| matches!(b, Btn::CollectEmoji)));
         // 参考图顺序：保存 → 复制（实心主按钮）→ 关闭（最右）
         let copy = bar
             .items
@@ -1160,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_narrow_folds_secondary_but_never_copy_close_more() {
+    fn toolbar_narrow_folds_secondary_but_never_copy_close_move() {
         let bar = layout_at(
             (100, 200, 350, 500),
             (0, 0, 420, 600),
@@ -1171,7 +1177,7 @@ mod tests {
             None,
         );
         let has = |want: Btn| bar.items.iter().any(|(b, _)| *b == want);
-        assert!(has(Btn::Copy) && has(Btn::Close) && has(Btn::Group(Group::More)));
+        assert!(has(Btn::Copy) && has(Btn::Close) && has(Btn::Tool(0)));
         assert!(!has(Btn::Save), "窄屏先折叠次要的保存");
         assert!(bar.outer.2 - bar.outer.0 <= 420);
     }

@@ -656,6 +656,76 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
         );
     });
 
+    section(ui, icons::TOOLS, "工具栏按钮", |ui| {
+        hint(ui, "勾选要显示的按钮，用 ↑ ↓ 调整顺序；改动停手后自动生效。");
+        // 用固定顺序的全量清单渲染；已启用的按用户顺序，未启用的补在后面。
+        let enabled = state.draft.toolbar_items();
+        let mut order = enabled.clone();
+        for key in myco_core::config::TOOLBAR_ITEM_KEYS {
+            if !order.iter().any(|k| k == key) {
+                order.push(key.to_string());
+            }
+        }
+        let mut changed: Option<Vec<String>> = None;
+        egui::Grid::new("toolbar-items-grid")
+            .num_columns(2)
+            .spacing([8.0, 2.0])
+            .show(ui, |ui| {
+                for (i, key) in order.iter().enumerate() {
+                    let on = enabled.iter().any(|k| k == key);
+                    let mut flag = on;
+                    let label = myco_core::config::toolbar_item_label(key);
+                    let cb = ui.checkbox(&mut flag, label);
+                    let mut row = order.clone();
+                    if cb.clicked() {
+                        if flag {
+                            // 恢复默认顺序里的位置：直接采用全量顺序中的相对位置更直观，
+                            // 这里保持原清单顺序，把新启用的放到它默认该在的位置。
+                            let default_pos = myco_core::config::TOOLBAR_ITEM_KEYS
+                                .iter()
+                                .position(|k| k == key)
+                                .unwrap_or(0);
+                            let insert_at = row
+                                .iter()
+                                .position(|k| {
+                                    myco_core::config::TOOLBAR_ITEM_KEYS
+                                        .iter()
+                                        .position(|d| d == k)
+                                        .unwrap_or(usize::MAX)
+                                        > default_pos
+                                })
+                                .unwrap_or(row.len());
+                            row.insert(insert_at, key.clone());
+                        } else {
+                            row.retain(|k| k != key);
+                        }
+                        changed = Some(row);
+                    }
+                    ui.horizontal(|ui| {
+                        let p = theme::current(ui);
+                        if ui.add_enabled(i > 0, egui::Button::new("↑").frame(false)).clicked() {
+                            let mut r = order.clone();
+                            r.swap(i - 1, i);
+                            changed = Some(r);
+                        }
+                        if ui
+                            .add_enabled(i + 1 < order.len(), egui::Button::new("↓").frame(false))
+                            .clicked()
+                        {
+                            let mut r = order.clone();
+                            r.swap(i, i + 1);
+                            changed = Some(r);
+                        }
+                        let _ = p;
+                    });
+                    ui.end_row();
+                }
+            });
+        if let Some(order) = changed {
+            state.draft.shot_toolbar_items = order.join(",");
+        }
+    });
+
     section(ui, icons::HALF, "选区遮罩", |ui| {
         field(ui, "遮罩浓度", |ui| {
             ui.add(

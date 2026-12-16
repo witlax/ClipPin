@@ -101,6 +101,46 @@ pub struct Config {
     pub key_shot_screen: String,
     /// 切换方案前的绑定备份（`action=key` 行），用于「恢复原方案」；空 = 无备份。
     pub shot_bindings_prev: String,
+    /// 截图工具栏按钮：逗号分隔的 key，顺序即显示顺序，未列出的按钮隐藏。
+    /// 空 = 使用 `TOOLBAR_ITEM_DEFAULT`（全部按钮，按推荐顺序）。
+    pub shot_toolbar_items: String,
+}
+
+/// 截图工具栏可用的按钮 key（稳定标识，设置页与覆盖层共用）。
+pub const TOOLBAR_ITEM_KEYS: [&str; 20] = [
+    "move", "rect", "ellipse", "arrow", "pen", "highlight", "mosaic", "text", "number",
+    "picker", "undo", "redo", "ocr", "scroll", "pin", "save", "copy", "close",
+    "collect_emoji", "collect_folder",
+];
+
+/// 默认按钮顺序：全部显示（开发构建与首次运行都用它）。
+pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,arrow,pen,highlight,mosaic,text,number,picker,undo,redo,ocr,scroll,pin,save,copy,close,collect_emoji,collect_folder";
+
+/// 工具栏按钮的中文名（设置页用；core 不依赖任何 UI crate）。
+pub fn toolbar_item_label(key: &str) -> &'static str {
+    match key {
+        "move" => "移动选区",
+        "rect" => "矩形",
+        "ellipse" => "椭圆",
+        "arrow" => "箭头",
+        "pen" => "画笔",
+        "highlight" => "高亮",
+        "mosaic" => "马赛克",
+        "text" => "文字",
+        "number" => "序号",
+        "picker" => "取色",
+        "undo" => "撤销",
+        "redo" => "重做",
+        "ocr" => "识别文字",
+        "scroll" => "长截图",
+        "pin" => "贴图",
+        "save" => "另存为",
+        "copy" => "复制",
+        "close" => "关闭",
+        "collect_emoji" => "收藏到表情包",
+        "collect_folder" => "存到收藏夹",
+        _ => "未知",
+    }
 }
 
 impl Default for Config {
@@ -155,11 +195,40 @@ impl Default for Config {
             key_shot_ocr: "Shift+C".to_string(),
             key_shot_screen: "Ctrl+A".to_string(),
             shot_bindings_prev: String::new(),
+            shot_toolbar_items: TOOLBAR_ITEM_DEFAULT.to_string(),
         }
     }
 }
 
 impl Config {
+    /// 解析出要显示的工具栏按钮（按用户排序）；未知 key 忽略、重复去掉。
+    /// 空字符串表示用默认顺序（全部按钮）。
+    pub fn toolbar_items(&self) -> Vec<String> {
+        let raw = if self.shot_toolbar_items.trim().is_empty() {
+            TOOLBAR_ITEM_DEFAULT
+        } else {
+            self.shot_toolbar_items.as_str()
+        };
+        let mut out = Vec::new();
+        for key in raw.split(',').map(str::trim) {
+            if TOOLBAR_ITEM_KEYS.contains(&key) && !out.iter().any(|k: &String| k == key) {
+                out.push(key.to_string());
+            }
+        }
+        out
+    }
+
+    /// 解析工具栏按钮；缺失的默认项补到末尾（保证功能不因旧配置丢失）。
+    pub fn toolbar_items_with_defaults(&self) -> Vec<String> {
+        let mut out = self.toolbar_items();
+        for key in TOOLBAR_ITEM_KEYS {
+            if !out.iter().any(|k: &String| k == key) {
+                out.push(key.to_string());
+            }
+        }
+        out
+    }
+
     /// 0.2 原习惯的绑定基线：旧配置缺字段时按这份基线补齐，
     /// 再叠加文件里已存在的字段（因此用户改过的键不会被覆盖）。
     pub fn legacy_default() -> Self {
@@ -231,6 +300,9 @@ impl Config {
         }
         if self.shot_bindings_prev.len() > 2048 {
             bail!("shot_bindings_prev 过长");
+        }
+        if self.shot_toolbar_items.len() > 1024 {
+            bail!("shot_toolbar_items 过长");
         }
 
         // 三个全局热键：格式合法、至少一个修饰键、规范 (mods, vk) 两两不同。
@@ -781,6 +853,21 @@ mod config_io_tests {
             other => panic!("旧字段文件应加载成功: {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_toolbar_items_parse_order_filter_and_defaults() {
+        let mut c = Config::default();
+        // 顺序保留、未知 key 忽略、重复去掉
+        c.shot_toolbar_items = "copy, bogus, pen, copy, undo".to_owned();
+        assert_eq!(c.toolbar_items(), vec!["copy", "pen", "undo"]);
+        // 缺失的默认项补到末尾，保证功能不丢
+        let full = c.toolbar_items_with_defaults();
+        assert_eq!(full.len(), TOOLBAR_ITEM_KEYS.len());
+        assert_eq!(&full[..3], &["copy", "pen", "undo"]);
+        // 空串 = 默认全量
+        c.shot_toolbar_items.clear();
+        assert_eq!(c.toolbar_items().len(), TOOLBAR_ITEM_KEYS.len());
     }
 
     #[test]

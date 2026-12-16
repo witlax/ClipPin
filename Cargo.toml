@@ -25,6 +25,9 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg"] }
 postcard = { version = "1", features = ["use-std"] }
 egui = "0.38"
+# 彩色 Emoji：开启 epaint 的 color_fonts（COLR/CBDT 字形由 skrifa 光栅化）。
+# Cargo 特性在整个 workspace 内合并，加上这一项即可让面板里的 seguiemj 显示彩色。
+epaint = { version = "0.38", features = ["color_fonts"] }
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 windows = { version = "0.101", features = [
     "Foundation",

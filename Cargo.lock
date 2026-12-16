@@ -691,6 +691,7 @@ dependencies = [
  "hashbrown",
  "log",
  "peniko",
+ "png",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -1139,6 +1140,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "epaint",
  "image",
  "myco-core",
  "pickboard-ui-kit",
@@ -2172,6 +2174,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -2187,6 +2190,7 @@ dependencies = [
  "fearless_simd_macros",
  "glifo",
  "hashbrown",
+ "png",
  "vello_common",
 ]
 

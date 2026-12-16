@@ -183,6 +183,49 @@ pub fn paste_item(
     PasteOutcome::Pasted
 }
 
+/// 表情直达输入框：写剪贴板（文本或图片字节）→ 校验原窗口 → 发 Ctrl+V。
+/// 表情不是历史条目，不需要回声登记；其余安全检查与 `paste_item` 相同。
+pub fn paste_emoji(
+    writer: &mut dyn ClipboardWriter,
+    focus: &mut dyn FocusApi,
+    target: isize,
+    content: EmojiContent<'_>,
+) -> PasteOutcome {
+    let written = match content {
+        EmojiContent::Text(s) => writer.write_text(s),
+        EmojiContent::Image(path) => writer.write_image(path),
+    };
+    if let Err(err) = written {
+        return PasteOutcome::Failed(err);
+    }
+    if target == 0 {
+        return PasteOutcome::CopiedOnly;
+    }
+    let me = focus.this_pid();
+    let target_pid = match focus.pid_of_window(target) {
+        Some(pid) if pid != 0 && pid != me => pid,
+        _ => return PasteOutcome::CopiedOnly,
+    };
+    if focus.current_foreground() != target && !focus.restore_foreground(target) {
+        return PasteOutcome::CopiedOnly;
+    }
+    if focus.current_foreground() != target {
+        return PasteOutcome::CopiedOnly;
+    }
+    match focus.pid_of_window(target) {
+        Some(pid) if pid == target_pid && pid != me => {}
+        _ => return PasteOutcome::CopiedOnly,
+    }
+    focus.send_paste();
+    PasteOutcome::Pasted
+}
+
+/// 表情内容：Unicode 文本，或图库里的 PNG 路径。
+pub enum EmojiContent<'a> {
+    Text(&'a str),
+    Image(&'a str),
+}
+
 // ---------------------------------------------------------------- Windows 实现
 
 pub struct SystemClipboard;

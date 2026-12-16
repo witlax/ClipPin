@@ -171,6 +171,42 @@ fn near_cursor(w: f32, h: f32) -> [f32; 2] {
     [x, y]
 }
 
+/// 图片「另存为」的保存对话框；取消返回 None。用 Comdlg32 的 GetSaveFileNameW。
+fn pick_save_path(src: &std::path::Path) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OPENFILENAMEW, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+    };
+    let name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "pickboard.png".to_owned());
+    let mut buf = vec![0u16; 1024];
+    for (i, c) in name.encode_utf16().take(buf.len() - 1).enumerate() {
+        buf[i] = c;
+    }
+    let filter: Vec<u16> = "PNG 图片\0*.png\0JPG 图片\0*.jpg;*.jpeg\0所有文件\0*.*\0"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = myco_core::shell::foreground_window();
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
+    let target = String::from_utf16_lossy(&buf[..end]);
+    if target.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(target))
+    }
+}
+
 fn parse_focus() -> Option<isize> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -311,6 +347,23 @@ enum Action {
     CopyPath(usize),
     /// 图片条目：用 myco-ocr 打开识别窗口。
     Ocr(String),
+    /// 图片条目：另存为文件（弹出保存对话框）。
+    SaveAs(String),
+    /// 图片条目：收藏到表情包。
+    CollectEmoji(String),
+    /// 表情直达输入框：Unicode 文本表情。
+    PasteEmojiText(String),
+    /// 表情直达输入框：图库里的图片路径。
+    PasteEmojiImage(String),
+}
+
+/// 表情页当前选中的一项（用于双击/回车粘贴）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EmojiPick {
+    /// 内置 Unicode 表情。
+    Text(String),
+    /// 收藏到图库的图片路径。
+    Image(std::path::PathBuf),
 }
 
 /// 列表的两种看法：一行一条（信息密度）与卡片（图片直接看见）。
@@ -320,6 +373,7 @@ enum ViewMode {
     Card,
 }
 
+#[allow(dead_code)]
 impl ViewMode {
     fn from_config(value: &str) -> Self {
         if value.eq_ignore_ascii_case("card") {
@@ -488,6 +542,8 @@ struct PanelApp {
     emoji_msg: Option<String>,
     /// 表情页的两个分组：0 = 内置 Emoji，1 = 收藏表情。
     emoji_tab: u8,
+    /// 当前选中的表情（双击 / 回车直接粘贴，和其它剪贴板项一致）。
+    emoji_pick: Option<EmojiPick>,
     settings: Option<settings::SettingsState>,
     focus: Option<isize>,
     query: String,
@@ -538,7 +594,8 @@ struct PanelApp {
 
 impl PanelApp {
     fn new(store: Option<Store>, focus: Option<isize>, config: Config, config_rev: u64) -> Self {
-        let view_mode = ViewMode::from_config(&config.panel_view);
+        // 只保留列表视图；card 仅为兼容旧配置字段而保留枚举，不再使用。
+        let view_mode = ViewMode::List;
         let last_size = remembered_size(&config);
         // 搜索热键唤醒时（--search）直接展开搜索框并聚焦
         let search_mode = std::env::args().any(|a| a == "--search");
@@ -553,6 +610,7 @@ impl PanelApp {
             emoji_tex: HashMap::new(),
             emoji_msg: None,
             emoji_tab: 0,
+            emoji_pick: None,
             settings: None,
             focus,
             query: String::new(),
@@ -918,6 +976,62 @@ impl PanelApp {
         }
     }
 
+    /// 图片条目「另存为」：系统保存对话框，按扩展名写 PNG/JPG。
+    fn save_image_as(&mut self, path: &str) {
+        let src = std::path::Path::new(path);
+        let Some(target) = pick_save_path(src) else {
+            return;
+        };
+        let result: std::result::Result<(), String> = if target
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+            .unwrap_or(false)
+        {
+            image::open(src)
+                .map_err(|e| e.to_string())
+                .and_then(|img| img.to_rgb8().save(&target).map_err(|e| e.to_string()))
+        } else {
+            std::fs::copy(src, &target)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        match result {
+            Ok(()) => self.set_toast("已另存为文件"),
+            Err(err) => self.error = Some(format!("另存为失败: {err}")),
+        }
+    }
+
+    /// 图片条目「收藏到表情包」：走核心的 import_path（自动压缩/统一 PNG）。
+    fn collect_emoji(&mut self, path: &str) {
+        let max = self.config.emoji_max_px;
+        match myco_core::emoji::import_path(std::path::Path::new(path), max) {
+            Ok(_) => {
+                self.emoji_items = myco_core::emoji::list();
+                self.set_toast("已收藏到表情包");
+            }
+            Err(err) => self.error = Some(format!("收藏失败: {err}")),
+        }
+    }
+
+    /// 表情像剪贴板其它项一样：双击/回车写进输入框的目标窗口。
+    fn paste_emoji_content(&mut self, content: paste::EmojiContent<'_>) {
+        let target = self.focus.unwrap_or(0);
+        let mut writer = paste::SystemClipboard;
+        let mut focus = paste::SystemFocus;
+        match paste::paste_emoji(&mut writer, &mut focus, target, content) {
+            paste::PasteOutcome::Pasted => {
+                self.set_toast("已粘贴表情");
+            }
+            paste::PasteOutcome::CopiedOnly => {
+                self.set_toast("已复制表情，请手动粘贴");
+            }
+            paste::PasteOutcome::Failed(err) => {
+                self.error = Some(format!("粘贴表情失败: {err}"));
+            }
+        }
+    }
+
     fn run_action(&mut self, action: Action, ctx: &egui::Context) {
         match action {
             Action::Pin(id) => match ipc_mut(myco_core::ipc::Request::TogglePin(id)) {
@@ -938,6 +1052,12 @@ impl PanelApp {
             Action::Copy(index) => self.copy_only(index),
             Action::CopyPath(index) => self.copy_path(index),
             Action::Ocr(path) => self.open_ocr(&path),
+            Action::SaveAs(path) => self.save_image_as(&path),
+            Action::CollectEmoji(path) => self.collect_emoji(&path),
+            Action::PasteEmojiText(text) => self.paste_emoji_content(paste::EmojiContent::Text(&text)),
+            Action::PasteEmojiImage(path) => {
+                self.paste_emoji_content(paste::EmojiContent::Image(&path))
+            }
             Action::DeleteMany(ids) => {
                 match ipc_mut(myco_core::ipc::Request::DeleteMany { ids: ids.clone() }) {
                     Ok(()) => {
@@ -1047,7 +1167,14 @@ impl eframe::App for PanelApp {
         let typing = ctx.memory(|m| m.focused()).is_some();
 
         // 面板内快捷键全部来自 config，用户可以在设置页录制改掉。
-        if !typing {
+        // 表情页有自己的选择/粘贴语义（双击/回车直达输入框），不走历史行的快捷键。
+        if !typing && self.filter == Filter::Emoji {
+            let b_close = keys::parse(&self.config.key_close).or_else(|| keys::parse("Esc"));
+            if b_close.is_some_and(|b| keys::pressed(&ctx, &b)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        if !typing && self.filter != Filter::Emoji {
             let b_paste = keys::parse(&self.config.key_paste).or_else(|| keys::parse("Enter"));
             let b_copy = keys::parse(&self.config.key_copy).or_else(|| keys::parse("Ctrl+C"));
             let b_pin = keys::parse(&self.config.key_pin).or_else(|| keys::parse("Ctrl+P"));
@@ -1178,36 +1305,7 @@ impl eframe::App for PanelApp {
                             self.menu_at = Some(egui::pos2(x, more.rect.bottom() + 4.0));
                             self.menu_guard = true;
                         }
-                        // 布局：列表 / 卡片
-                        let card = self.view_mode == ViewMode::Card;
-                        let (layout_icon, layout_tip) = if card {
-                            (icons::GRID_3X3, "切回列表视图")
-                        } else {
-                            (icons::GRID_3X3, "卡片视图（图片直接预览）")
-                        };
-                        let layout_btn = icons::icon_button(ui, layout_icon, layout_tip);
-                        if card {
-                            // 卡片模式时给个选中底，区分两种布局
-                            ui.painter().rect_filled(
-                                layout_btn.rect.shrink(2.0),
-                                8.0,
-                                p.sel,
-                            );
-                            ui.painter().text(
-                                layout_btn.rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                layout_icon.to_string(),
-                                icons::font(Metrics::ICON),
-                                p.accent,
-                            );
-                        }
-                        if layout_btn.clicked() {
-                            self.view_mode = if card { ViewMode::List } else { ViewMode::Card };
-                            self.config.panel_view = self.view_mode.as_str().to_owned();
-                            let patch = format!("panel_view = \"{}\"\n", self.config.panel_view);
-                            self.apply_config_patch(&patch);
-                            ctx.request_repaint();
-                        }
+                        // 视图固定为列表：不再提供列表/卡片切换按钮（只保留最新一种）。
                         // 搜索：平时收成小图标，点击展开
                         let search_icon = if self.search_open {
                             icons::X_LG
@@ -1541,6 +1639,9 @@ impl eframe::App for PanelApp {
                             RowClick::CopyPath => action = Some(Action::CopyPath(pos)),
                             RowClick::Pin(id) => action = Some(Action::Pin(id)),
                             RowClick::Delete(id) => action = Some(Action::Delete(id)),
+                            RowClick::Ocr(path) => action = Some(Action::Ocr(path)),
+                            RowClick::SaveAs(path) => action = Some(Action::SaveAs(path)),
+                            RowClick::CollectEmoji(path) => action = Some(Action::CollectEmoji(path)),
                             RowClick::Settings => open_settings = true,
                         }
                     } else if let Some(quick) = out.quick {
@@ -1663,7 +1764,8 @@ impl eframe::App for PanelApp {
                                     ui,
                                     item.pinned,
                                     item.id,
-                                    matches!(item.kind, ItemKind::Files),
+                                    item.kind,
+                                    item.blob_path.as_deref(),
                                 ) {
                                     match pick {
                                         RowClick::Paste => {
@@ -1683,6 +1785,15 @@ impl eframe::App for PanelApp {
                                         }
                                         RowClick::Delete(id) => {
                                             self.run_action(Action::Delete(id), &ctx);
+                                        }
+                                        RowClick::Ocr(path) => {
+                                            self.run_action(Action::Ocr(path), &ctx);
+                                        }
+                                        RowClick::SaveAs(path) => {
+                                            self.run_action(Action::SaveAs(path), &ctx);
+                                        }
+                                        RowClick::CollectEmoji(path) => {
+                                            self.run_action(Action::CollectEmoji(path), &ctx);
                                         }
                                         RowClick::Settings => open_settings = true,
                                     }
@@ -1916,13 +2027,19 @@ fn brand_mark(ui: &egui::Ui, rect: egui::Rect, p: &theme::Palette) {
 }
 
 /// 行内右键点了哪一项。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum RowClick {
     Paste,
     Copy,
     CopyPath,
     Pin(i64),
     Delete(i64),
+    /// 图片：识别文字。
+    Ocr(String),
+    /// 图片：另存为。
+    SaveAs(String),
+    /// 图片：收藏到表情包。
+    CollectEmoji(String),
     Settings,
 }
 
@@ -2095,8 +2212,9 @@ impl PanelApp {
         }
 
         let mut menu = None;
+        let blob = item.blob_path.clone();
         response.context_menu(|ui| {
-            menu = row_menu_items(ui, pinned, id, matches!(item.kind, ItemKind::Files));
+            menu = row_menu_items(ui, pinned, id, item.kind, blob.as_deref());
         });
 
         if response.clicked() && pos == self.selected {
@@ -2331,8 +2449,9 @@ impl PanelApp {
 
         let id = item.id;
         let pinned = item.pinned;
+        let blob = item.blob_path.clone();
         response.context_menu(|ui| {
-            menu = row_menu_items(ui, pinned, id, matches!(item.kind, ItemKind::Files));
+            menu = row_menu_items(ui, pinned, id, item.kind, blob.as_deref());
         });
 
         let mods = ui.input(|i| i.modifiers);
@@ -2644,18 +2763,18 @@ enum RowAction {
     More,
 }
 
-/// 参考图规则：图片行露出「识别 / 复制 / 粘贴」，文本行只露图钉，文件行只露更多。
+/// 每一行右侧常驻「置顶 + 更多」；图片额外露出「识别文字」（参考图：每行都有置顶和更多）。
 fn row_actions_for(kind: ItemKind) -> &'static [(ActionId, RowAction)] {
     match kind {
         ItemKind::Image => &[
             (ActionId::Ocr, RowAction::Ocr),
-            (ActionId::Copy, RowAction::Copy),
-            (ActionId::Paste, RowAction::Paste),
+            (ActionId::PinHistory, RowAction::Pin),
+            (ActionId::More, RowAction::More),
         ],
-        ItemKind::Text | ItemKind::Html | ItemKind::Rtf => {
-            &[(ActionId::PinHistory, RowAction::Pin)]
-        }
-        ItemKind::Files => &[(ActionId::More, RowAction::More)],
+        _ => &[
+            (ActionId::PinHistory, RowAction::Pin),
+            (ActionId::More, RowAction::More),
+        ],
     }
 }
 
@@ -2724,8 +2843,16 @@ fn row_texts(item: &ClipItem) -> (String, String) {
     }
 }
 
-/// 行菜单/右键菜单的共用内容。`is_files` 为真时单列「复制路径」。
-fn row_menu_items(ui: &mut egui::Ui, pinned: bool, id: i64, is_files: bool) -> Option<RowClick> {
+/// 行菜单/右键菜单的共用内容。
+/// 文字：粘贴/复制/置顶/删除；图片：另存为/识别文字/收藏到表情包/置顶/删除；
+/// 文件：粘贴/复制/复制路径/置顶/删除。
+fn row_menu_items(
+    ui: &mut egui::Ui,
+    pinned: bool,
+    id: i64,
+    kind: ItemKind,
+    blob_path: Option<&str>,
+) -> Option<RowClick> {
     ui.set_width(MENU_W);
     let mut picked = None;
     if menu_row(ui, icons::CLIPBOARD, "粘贴") {
@@ -2736,16 +2863,29 @@ fn row_menu_items(ui: &mut egui::Ui, pinned: bool, id: i64, is_files: bool) -> O
         picked = Some(RowClick::Copy);
         ui.close();
     }
-    if is_files && menu_row(ui, icons::FOLDER, "复制路径") {
+    if kind == ItemKind::Files && menu_row(ui, icons::FOLDER, "复制路径") {
         picked = Some(RowClick::CopyPath);
         ui.close();
     }
-    let (pin_icon, pin_text) = if pinned {
-        (icons::PIN, "取消置顶")
-    } else {
-        (icons::PIN, "置顶")
-    };
-    if menu_row(ui, pin_icon, pin_text) {
+    // 图片专属：另存为 / 识别文字 / 收藏到表情包（复用截图工具栏的 OCR 能力）
+    if kind == ItemKind::Image {
+        if let Some(path) = blob_path.filter(|p| !p.is_empty()) {
+            if menu_row(ui, icons::SAVE, "另存为…") {
+                picked = Some(RowClick::SaveAs(path.to_owned()));
+                ui.close();
+            }
+            if menu_row(ui, icons::SCISSORS, "识别文字（OCR）") {
+                picked = Some(RowClick::Ocr(path.to_owned()));
+                ui.close();
+            }
+            if menu_row(ui, icons::COLLECTION, "收藏到表情包") {
+                picked = Some(RowClick::CollectEmoji(path.to_owned()));
+                ui.close();
+            }
+        }
+    }
+    let pin_text = if pinned { "取消置顶" } else { "置顶" };
+    if menu_row(ui, icons::PIN, pin_text) {
         picked = Some(RowClick::Pin(id));
         ui.close();
     }
@@ -2808,25 +2948,27 @@ fn ago(ts: i64) -> String {
 
 // ---------------------------------------------------------------- 表情包页
 
+/// 内置 Unicode 表情（写进剪贴板由系统渲染成彩色，不占磁盘也不模糊）。
+const BUILTIN_EMOJI: &[&str] = &[
+    "😀", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊", "😍", "🥰", "😘", "😗",
+    "😚", "😙", "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🤐", "🤨", "😐",
+    "😑", "😶", "😏", "😒", "🙄", "😬", "😌", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕", "🤢",
+    "🤮", "🥵", "🥶", "😵", "🤯", "🤠", "🥳", "😎", "🤓", "🧐", "😕", "😟", "🙁", "😮", "😯",
+    "😲", "😳", "🥺", "😦", "😧", "😨", "😰", "😥", "😢", "😭", "😱", "😖", "😣", "😞", "😓",
+    "😩", "😫", "🥱", "😤", "😡", "😠", "🤬", "😈", "💀", "💩", "🤡", "👻", "👽", "🤖", "😺",
+    "😸", "😹", "😻", "😼", "😽", "🙀", "😿", "😾", "👍", "👎", "👏", "🙏", "💪", "👌", "✌",
+    "🤝", "❤", "💔", "💯", "🔥", "✨", "🎉", "🎊", "🌹", "🍺", "☕", "🍉", "🌙", "⭐", "✅",
+    "❌", "❓", "❗", "💡",
+];
+
 impl PanelApp {
     /// 表情包 / 收藏图库：圆角卡片网格，左键复制、右键删除，
     /// 顶部支持「从剪贴板添加」「导入文件夹」「打开目录」。
     fn builtin_emoji_ui(&mut self, ui: &mut egui::Ui) {
-        // 内置表情就走 Unicode 文本：点一下把字符写进剪贴板，
-        // 粘到微信/文档里由系统渲染成彩色，不占磁盘也不模糊。
-        const BUILTIN: &[&str] = &[
-            "😀", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊", "😍", "🥰", "😘",
-            "😗", "😚", "😙", "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🤐",
-            "🤨", "😐", "😑", "😶", "😏", "😒", "🙄", "😬", "😌", "😔", "😪", "🤤", "😴", "😷",
-            "🤒", "🤕", "🤢", "🤮", "🥵", "🥶", "😵", "🤯", "🤠", "🥳", "😎", "🤓", "🧐", "😕",
-            "😟", "🙁", "😮", "😯", "😲", "😳", "🥺", "😦", "😧", "😨", "😰", "😥", "😢", "😭",
-            "😱", "😖", "😣", "😞", "😓", "😩", "😫", "🥱", "😤", "😡", "😠", "🤬", "😈", "💀",
-            "💩", "🤡", "👻", "👽", "🤖", "😺", "😸", "😹", "😻", "😼", "😽", "🙀", "😿", "😾",
-            "👍", "👎", "👏", "🙏", "💪", "👌", "✌", "🤝", "❤", "💔", "💯", "🔥", "✨", "🎉", "🎊",
-            "🌹", "🍺", "☕", "🍉", "🌙", "⭐", "✅", "❌", "❓", "❗", "💡",
-        ];
-
+        // 内置表情走 Unicode 文本：写进剪贴板由系统渲染成彩色。
+        // 和其它剪贴板项一致：单击选中、双击/回车直接粘进输入框。
         let p = theme::current(ui);
+        let accent = p.accent;
         let card = p.bg;
         let dim = p.weak;
         let avail = ui.available_width();
@@ -2834,24 +2976,41 @@ impl PanelApp {
         let gap = 6.0;
         let cell = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(34.0);
 
-        let mut copy: Option<&str> = None;
+        let mut paste_now: Option<String> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height((ui.available_height() - 22.0).max(80.0))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-                let rows = (BUILTIN.len() + cols - 1) / cols;
+                let rows = (BUILTIN_EMOJI.len() + cols - 1) / cols;
                 for row in 0..rows {
                     ui.horizontal(|ui| {
                         for col in 0..cols {
-                            let Some(emoji) = BUILTIN.get(row * cols + col) else {
+                            let Some(emoji) = BUILTIN_EMOJI.get(row * cols + col) else {
                                 continue;
                             };
                             let (rect, resp) = ui
                                 .allocate_exact_size(egui::vec2(cell, cell), egui::Sense::click());
-                            let fill = if resp.hovered() { p.sel } else { card };
+                            let selected = matches!(
+                                &self.emoji_pick,
+                                Some(EmojiPick::Text(s)) if s == emoji
+                            );
+                            let fill = if selected {
+                                p.sel
+                            } else if resp.hovered() {
+                                p.hover
+                            } else {
+                                card
+                            };
                             ui.painter().rect_filled(rect, 9.0, fill);
-                            if !resp.hovered() {
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    9.0,
+                                    egui::Stroke::new(1.5, accent),
+                                    egui::StrokeKind::Inside,
+                                );
+                            } else if !resp.hovered() {
                                 ui.painter().rect_stroke(
                                     rect,
                                     9.0,
@@ -2867,18 +3026,26 @@ impl PanelApp {
                                 p.text,
                             );
                             if resp.clicked() {
-                                copy = Some(emoji);
+                                self.emoji_pick = Some(EmojiPick::Text((*emoji).to_owned()));
+                            }
+                            if resp.double_clicked() {
+                                paste_now = Some((*emoji).to_owned());
                             }
                         }
                     });
                 }
             });
 
-        if let Some(emoji) = copy {
-            match myco_core::clipboard::write_text(emoji) {
-                Ok(_) => self.emoji_msg = Some(format!("已复制 {emoji}")),
-                Err(err) => self.emoji_msg = Some(format!("复制失败：{err}")),
+        // 回车粘贴当前选中的内置表情。
+        let b_paste = crate::keys::parse(&self.config.key_paste).or_else(|| crate::keys::parse("Enter"));
+        if b_paste.is_some_and(|b| crate::keys::pressed(ui.ctx(), &b)) {
+            if let Some(EmojiPick::Text(text)) = &self.emoji_pick {
+                paste_now = Some(text.clone());
             }
+        }
+
+        if let Some(emoji) = paste_now {
+            self.paste_emoji_content(paste::EmojiContent::Text(&emoji));
         }
 
         ui.add_space(2.0);
@@ -2887,7 +3054,7 @@ impl PanelApp {
                 egui::RichText::new(
                     self.emoji_msg
                         .clone()
-                        .unwrap_or_else(|| format!("内置 {} 个表情，点一下复制", BUILTIN.len())),
+                        .unwrap_or_else(|| format!("内置 {} 个表情，双击/回车粘贴", BUILTIN_EMOJI.len())),
                 )
                 .size(11.5)
                 .color(dim),
@@ -3002,7 +3169,7 @@ impl PanelApp {
         let gap = 8.0;
         let cell = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(56.0);
 
-        let mut copy_now: Option<std::path::PathBuf> = None;
+        let mut paste_now: Option<std::path::PathBuf> = None;
         let mut delete_now: Option<std::path::PathBuf> = None;
 
         egui::ScrollArea::vertical()
@@ -3107,8 +3274,12 @@ impl PanelApp {
                                 }) {
                                     delete_now = Some(item.path.clone());
                                 } else {
-                                    copy_now = Some(item.path.clone());
+                                    self.emoji_pick =
+                                        Some(EmojiPick::Image(item.path.clone()));
                                 }
+                            }
+                            if resp.double_clicked() {
+                                paste_now = Some(item.path.clone());
                             }
                             if resp.secondary_clicked() {
                                 delete_now = Some(item.path.clone());
@@ -3119,23 +3290,19 @@ impl PanelApp {
                 ui.add_space(4.0);
             });
 
-        if let Some(path) = copy_now {
-            match myco_core::emoji::load_rgba(&path) {
-                Some((rgba, w, h)) => {
-                    let mut bgra = Vec::with_capacity(rgba.len());
-                    for px in rgba.chunks_exact(4) {
-                        bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-                    }
-                    match myco_core::clipboard::write_image_bgra(&bgra, w, h) {
-                        Ok(_) => {
-                            self.emoji_msg = Some("已复制到剪贴板，直接 Ctrl+V 即可".to_owned());
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        Err(err) => self.emoji_msg = Some(format!("复制失败：{err}")),
-                    }
-                }
-                None => self.emoji_msg = Some("读不出这张图".to_owned()),
+        // 回车粘贴当前选中的收藏表情（图片走 SystemClipboard 的 write_image_file）。
+        let b_paste = crate::keys::parse(&self.config.key_paste)
+            .or_else(|| crate::keys::parse("Enter"));
+        if b_paste.is_some_and(|b| crate::keys::pressed(&ctx, &b)) {
+            if let Some(EmojiPick::Image(path)) = &self.emoji_pick {
+                paste_now = Some(path.clone());
             }
+        }
+
+        if let Some(path) = paste_now {
+            self.paste_emoji_content(paste::EmojiContent::Image(
+                &path.to_string_lossy(),
+            ));
         }
         if let Some(path) = delete_now {
             match myco_core::emoji::remove(&path) {
@@ -3265,26 +3432,39 @@ mod view_tests {
 
     #[test]
     fn view_row_secondary_actions_follow_reference_by_kind() {
-        // 图片：识别 / 复制 / 粘贴；文本：只露图钉；文件：只露更多
+        // 每行右侧都有「置顶 + 更多」；图片多一枚「识别文字」
         let image = row_actions_for(ItemKind::Image);
         assert_eq!(
             image,
             &[
                 (ActionId::Ocr, RowAction::Ocr),
-                (ActionId::Copy, RowAction::Copy),
-                (ActionId::Paste, RowAction::Paste)
+                (ActionId::PinHistory, RowAction::Pin),
+                (ActionId::More, RowAction::More),
             ]
         );
         let text = row_actions_for(ItemKind::Text);
-        assert_eq!(text, &[(ActionId::PinHistory, RowAction::Pin)]);
+        assert_eq!(
+            text,
+            &[
+                (ActionId::PinHistory, RowAction::Pin),
+                (ActionId::More, RowAction::More),
+            ]
+        );
         let files = row_actions_for(ItemKind::Files);
-        assert_eq!(files, &[(ActionId::More, RowAction::More)]);
+        assert_eq!(
+            files,
+            &[
+                (ActionId::PinHistory, RowAction::Pin),
+                (ActionId::More, RowAction::More),
+            ]
+        );
         let icons: Vec<_> = image.iter().map(|(id, _)| action(*id).icon).collect();
         assert_ne!(icons[0], icons[1]);
         assert_ne!(icons[1], icons[2]);
         assert_ne!(icons[0], icons[2]);
-        // 删除仍保留在右键/更多菜单，不占行内快捷位
-        assert!(image.iter().all(|(_, a)| !matches!(a, RowAction::More)));
+        // 每行都有「更多」入口，删除在更多菜单里，不占额外行内位
+        assert!(image.iter().any(|(_, a)| matches!(a, RowAction::More)));
+        assert!(text.iter().any(|(_, a)| matches!(a, RowAction::More)));
     }
 
     #[test]
