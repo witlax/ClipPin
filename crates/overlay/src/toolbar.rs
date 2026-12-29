@@ -27,6 +27,7 @@ const BTN_DIP: f32 = 32.0;
 const GAP_DIP: f32 = 2.0;
 const SEP_DIP: f32 = 9.0;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Shapes,
@@ -132,11 +133,13 @@ impl Btn {
     }
 }
 
+pub type PopLayout = (Group, Rect, Vec<(Btn, Rect)>);
+
 pub struct Bar {
     pub outer: Rect,
     pub items: Vec<(Btn, Rect)>,
     pub seps: Vec<i32>,
-    pub pop: Option<(Group, Rect, Vec<(Btn, Rect)>)>,
+    pub pop: Option<PopLayout>,
     pub opts: Option<OptRow>,
     /// 本屏 DPI 缩放（一次换算，绘制用）。
     pub scale: f32,
@@ -384,7 +387,7 @@ pub fn compute_layout(
     }
 
     // 二级弹层
-    let pop = popup.and_then(|group| {
+    let pop = popup.map(|group| {
         let cell = m.px(34.0);
         let cell_gap = m.px(6.0);
         let pop_pad = m.px(6.0);
@@ -466,7 +469,7 @@ pub fn compute_layout(
             }
         }
         let _ = (cols, rows);
-        Some((group, prect, citems))
+        (group, prect, citems)
     });
 
     // 次级设置行：标注工具选中才出现，胶囊条在主条下方居中。
@@ -786,13 +789,7 @@ pub fn build(app: &App) -> Option<Draw> {
                         tool_icon(tool),
                         *r,
                         glyph_size,
-                        if active {
-                            ACCENT
-                        } else if hovered {
-                            ACCENT
-                        } else {
-                            FG
-                        },
+                        if active || hovered { ACCENT } else { FG },
                     );
                 }
                 Btn::StickerPick(slot) => {
@@ -1467,7 +1464,7 @@ mod tests {
             Some(pickboard_ui_kit::IconId::Rect)
         );
         // 主按钮/关闭使用规范动作表图形，不混用字符星号
-        assert_eq!(Btn::Copy.tip().chars().next().is_some(), true);
+        assert!(Btn::Copy.tip().chars().next().is_some());
     }
 
     #[test]

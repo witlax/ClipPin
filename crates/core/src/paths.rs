@@ -1,7 +1,16 @@
 use std::path::PathBuf;
 
-/// `%APPDATA%\myco`，取不到时退回 exe 所在目录。
+/// 是否处于便携模式：exe 同级目录存在 `portable.txt` 标记文件时启用，
+/// 所有配置、数据库、原图与日志都放在 exe 同级 `data\` 目录，不写 `%APPDATA%`。
+pub fn is_portable() -> bool {
+    exe_dir().join("portable.txt").exists()
+}
+
+/// 数据目录：便携模式下用 `<exe>/data`，否则用 `%APPDATA%\PickBoard`（取不到时退回 `<exe>/data`）。
 pub fn data_dir() -> PathBuf {
+    if is_portable() {
+        return exe_dir().join("data");
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         return PathBuf::from(appdata).join("PickBoard");
     }
@@ -47,6 +56,16 @@ pub fn pictures_dir() -> PathBuf {
 /// 覆盖层交给 daemon 入库的临时 PNG 目录（IPC 只传路径，不传大块数据）。
 pub fn incoming_dir() -> PathBuf {
     data_dir().join("incoming")
+}
+
+/// 剪贴板直贴 / 贴图缓存目录。
+pub fn pins_dir() -> PathBuf {
+    data_dir().join("pins")
+}
+
+/// 最近一次关闭的贴图路径（用于「恢复上次贴图」）。
+pub fn last_pin_path() -> PathBuf {
+    data_dir().join("last_pin.txt")
 }
 
 /// 同级目录里的兄弟进程（myco-daemon / myco-panel / ...）。

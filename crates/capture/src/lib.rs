@@ -5,8 +5,8 @@ pub mod fallback;
 pub mod screen;
 
 pub use dib::{premultiply, Dib};
-pub use fallback::{capture_window, looks_blank};
+pub use fallback::{capture_desktop_composited, capture_window, looks_blank};
 pub use screen::{
-    capture_screen, capture_screen_wgc, load_png, save_image, save_png, to_png_bytes, to_rgba,
-    virtual_screen, Frame, ScreenRect,
+    capture_screen, capture_screen_wgc, capture_screen_with_options, load_png, save_image,
+    save_png, to_png_bytes, to_rgba, virtual_screen, Frame, ScreenRect,
 };

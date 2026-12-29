@@ -899,8 +899,8 @@ mod interaction_tests {
         assert!(p.keep_editing_on_cancel);
         assert!(p.requires_save_success);
         assert!(p.allow_save_retry);
-        assert_eq!(p.copy_image, true);
-        assert_eq!(p.copy_path, false);
+        assert!(p.copy_image);
+        assert!(!p.copy_path);
         assert!(p.history);
     }
 
@@ -1038,8 +1038,8 @@ mod interaction_tests {
             "键盘/工具栏/鼠标三种入口必须落到同一个动作"
         );
         let plan = plan_finish(FinishAction::Copy, rules()).unwrap();
-        assert_eq!(plan.copy_image, true);
-        assert_eq!(plan.copy_path, false);
+        assert!(plan.copy_image);
+        assert!(!plan.copy_path);
         assert_eq!(plan.save, SaveMode::None);
         assert!(plan.history);
     }

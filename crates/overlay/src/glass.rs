@@ -65,12 +65,12 @@ pub fn ensure_font() {
         return;
     }
     unsafe {
-        let mut count = 0u32;
+        let count = 0u32;
         AddFontMemResourceEx(
             BYTES.as_ptr() as *const core::ffi::c_void,
             BYTES.len() as u32,
             std::ptr::null_mut(),
-            &mut count,
+            &count,
         );
     }
 }
@@ -136,6 +136,7 @@ pub unsafe fn icon_in(hdc: HDC, ch: char, r: Rect, size: i32, rgb: [u8; 3]) {
 }
 
 /// 在 `center` 处画图标（给定中心点和字号）。
+#[allow(dead_code)]
 pub unsafe fn icon_at(hdc: HDC, ch: char, center: (i32, i32), size: i32, rgb: [u8; 3]) {
     let half = size;
     icon_in(
@@ -212,6 +213,7 @@ fn lerp(dst: u8, src: u8, a: f32) -> u8 {
 /// 在画布上混一块圆角半透明色（真 alpha 混合，圆角带一像素抗锯齿）。
 ///
 /// `canvas` 是自上而下 32bpp DIB 的像素，内存顺序 B,G,R,A。
+#[allow(clippy::too_many_arguments)]
 pub fn blend_round(
     canvas: &mut [u8],
     stride: usize,
@@ -252,6 +254,7 @@ pub fn blend_round(
 }
 
 /// 1px 描边（四边各一条）。
+#[allow(dead_code)]
 pub fn blend_hairline(
     canvas: &mut [u8],
     stride: usize,
@@ -304,6 +307,7 @@ pub fn blend_hairline(
 }
 
 /// 圆点（色块、线宽预览）。
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn blend_dot(
     canvas: &mut [u8],
     stride: usize,

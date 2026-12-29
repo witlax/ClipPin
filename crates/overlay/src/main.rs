@@ -20,7 +20,7 @@ use std::sync::{Mutex, OnceLock};
 use annotate::{Shape, Tool, PALETTE};
 use anyhow::{Context, Result};
 use myco_capture::dib::Dib;
-use myco_capture::screen::{capture_screen, save_image, Frame};
+use myco_capture::screen::{save_image, Frame};
 use myco_core::config::Config;
 use myco_core::paths;
 use myco_core::shot_actions::{BindingProfile, InputEvent, ShotAction};
@@ -176,6 +176,8 @@ struct App {
     selected: Option<usize>,
     /// 取色器取到的颜色，作为第 6 个色块。
     custom: [u8; 3],
+    /// 放大镜色值显示与复制格式：false = HEX (`#RRGGBB`)，true = RGB (`rgb(r, g, b)`)。
+    picker_rgb_mode: bool,
     /// 滚动长截图的累积状态。
     scroll: Option<Scroll>,
     /// 滚动长截图拼好的结果，标注和导出都拿它当底图。
@@ -244,7 +246,7 @@ impl App {
         for item in myco_core::emoji::list() {
             if let Some((rgba, w, h)) = myco_core::emoji::load_rgba(&item.path) {
                 let mut bgra = Vec::with_capacity(rgba.len());
-                for px in rgba.chunks_exact(4) {
+                for px in rgba.as_chunks::<4>().0 {
                     bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
                 }
                 if !bgra.is_empty() {
@@ -565,6 +567,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn main() -> Result<()> {
+    myco_core::logging::install_panic_hook("overlay");
     let config = Config::load();
     unsafe {
         // 必须在建窗口之前：否则拿到的是缩放后的逻辑坐标，截出来会错位。
@@ -572,13 +575,14 @@ fn main() -> Result<()> {
     }
 
     let frame = {
-        let mut frame = capture_screen().context("抓屏失败")?;
-        // HDR / 独占全屏时 BitBlt 会给一张全黑图：退到抓前台窗口，至少能截到东西
+        let mut frame =
+            myco_capture::capture_screen_with_options(config.include_cursor).context("抓屏失败")?;
+        // HDR / 独占全屏时 BitBlt 会给一张全黑图：优先按 Z 序多窗合成整桌面，再退回前台窗口
         if myco_capture::looks_blank(&frame) {
-            match myco_capture::capture_window(0) {
+            match myco_capture::capture_screen_wgc() {
                 Ok(iin) => {
                     log(&format!(
-                        "BitBlt 拿到黑屏，退回 PrintWindow：{}x{}",
+                        "BitBlt 拿到黑屏，已切到合成回退：{}x{}",
                         iin.width, iin.height
                     ));
                     frame = iin;
@@ -617,6 +621,7 @@ fn main() -> Result<()> {
         text_edit: None,
         selected: None,
         custom: PALETTE[0],
+        picker_rgb_mode: false,
         scroll: None,
         scroll_result: None,
         next_number: 1,
@@ -1063,10 +1068,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     let rgb = app.sample(pt.0, pt.1);
                                     app.custom = rgb;
                                     app.color_index = PALETTE.len();
-                                    let hex =
-                                        format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
-                                    let _ = clipboard::write_text(&hex);
-                                    app.hint = Some(format!("已取色 {hex}（已复制到剪贴板）"));
+                                    let text = format_color(rgb, app.picker_rgb_mode);
+                                    let _ = clipboard::write_text(&text);
+                                    app.hint = Some(format!("已取色 {text}（已复制到剪贴板）"));
                                     app.selected = None;
                                 }
                                 _ => {
@@ -1494,7 +1498,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             ShotAction::TextInput => {}
                             _ => {
                                 // 未绑定到动作表的按键保留原有局部快捷：
+                                // 选区/取色阶段支持 Shift 切换 HEX/RGB、C 复制光标色值（对齐 PixPin）；
                                 // 1-9 选工具、Ctrl+1..6 选色、[ ] 调粗细。
+                                if app.text_at.is_none()
+                                    && (app.phase == Phase::Selecting || app.tool == Tool::Picker)
+                                {
+                                    if key == 0x10 && !repeat {
+                                        app.picker_rgb_mode = !app.picker_rgb_mode;
+                                        app.hint = Some(if app.picker_rgb_mode {
+                                            "取色格式已切换为 RGB".to_owned()
+                                        } else {
+                                            "取色格式已切换为 HEX".to_owned()
+                                        });
+                                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                                        return 0;
+                                    }
+                                    if key == 0x43 && !ctrl && !alt && !shift {
+                                        let rgb = app.sample(app.cursor.0, app.cursor.1);
+                                        app.custom = rgb;
+                                        app.color_index = PALETTE.len();
+                                        let text = format_color(rgb, app.picker_rgb_mode);
+                                        let _ = clipboard::write_text(&text);
+                                        app.hint = Some(format!(
+                                            "已复制色值 {text}（按 Esc 退出或继续选区）"
+                                        ));
+                                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                                        return 0;
+                                    }
+                                }
                                 match key {
                                     KEY_DELETE => {
                                         app.delete_selected();
@@ -1652,7 +1683,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             // 会跳过我们，直接落到下面的窗口上，滚动完全是那个窗口的原生行为。
             // 注意 WS_EX_TRANSPARENT 不够用 —— WindowFromPoint / 悬停路由看的是 NCHITTEST。
             if let Some(app) = APP.get() {
-                if let Ok(mut app) = app.lock() {
+                if let Ok(app) = app.lock() {
                     if app.phase == Phase::Scrolling {
                         return HTTRANSPARENT as isize;
                     }
@@ -2144,6 +2175,7 @@ fn start_scroll(app: &mut App, hwnd: HWND) -> bool {
 /// 为什么不用 PostMessage：现代控件（WinUI 记事本、Chromium 的滚动容器）只认真实输入，
 /// posted 的 WM_MOUSEWHEEL 直接忽略；而真实滚轮又只会发给前台窗口，
 /// 所以顺序必须是「先把焦点交过去 → 再 SendInput → 等它画完 → 把焦点收回来」。
+#[allow(dead_code)]
 unsafe fn inject_wheel(delta: i32) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
@@ -2166,6 +2198,7 @@ unsafe fn inject_wheel(delta: i32) {
 
 /// 把前台焦点交给另一个窗口。
 /// 我们自己就是前台进程时（滚动模式一进来就 force_foreground 了），这一步才真正生效。
+#[allow(dead_code)]
 unsafe fn bring_target(hwnd: HWND) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     let fg = GetForegroundWindow();
@@ -2636,6 +2669,7 @@ fn roi_hash(bytes: &[u8], stride: usize, y: usize) -> u64 {
     hash
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod scroll_tests {
     use super::{find_shift, find_shift_x, trailing_equal_cols, trailing_equal_rois};
@@ -2933,7 +2967,7 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
 
     if plan.pin_after {
         if let Some(path) = &saved {
-            if !spawn_pin(path) {
+            if !spawn_pin(path, Some((frame.x, frame.y))) {
                 errors.push("贴图失败：找不到 myco-pin.exe".to_owned());
             }
         }
@@ -2981,14 +3015,7 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
 }
 
 pub(crate) fn log(message: &str) {
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(paths::log_path())
-    {
-        let _ = writeln!(file, "[overlay] {message}");
-    }
+    myco_core::logging::log_line("overlay", message);
 }
 
 /// 「★ → 存到收藏夹」：不走保存窗口，按设置里的收藏夹目录直接落一张 PNG。
@@ -3102,12 +3129,17 @@ fn push_to_daemon(frame: &Frame) -> Result<()> {
     )
 }
 
-fn spawn_pin(path: &str) -> bool {
+fn spawn_pin(path: &str, pos: Option<(i32, i32)>) -> bool {
     let exe = paths::sibling_exe("myco-pin");
     if !exe.exists() {
         return false;
     }
-    std::process::Command::new(exe).arg(path).spawn().is_ok()
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(path);
+    if let Some((x, y)) = pos {
+        cmd.arg("--pos").arg(format!("{x},{y}"));
+    }
+    cmd.spawn().is_ok()
 }
 
 // ---------------------------------------------------------------- 绘制
@@ -3230,19 +3262,26 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                 dim_rect(hdc, 0, y0, x0, y1, dim);
                 dim_rect(hdc, x1, y0, w, y1, dim);
                 draw_selection_frame(hdc, (x0, y0, x1, y1), app);
-                let tip = "单击选中这个窗口 · 拖动可自选区域 · 双击全屏 · Esc 退出";
+                let tip = "单击选中这个窗口 · 拖动可自选区域 · 双击全屏 · C 复制色值 · Esc 退出";
                 let ty = (y1 + 8).min(h - 26);
                 annotate::label(hdc, (x0 + 2).max(12), ty, tip, 15, [235, 235, 235]);
             } else {
-                dim_rect(hdc, 0, 0, w, h, dim);
+                dim_rect(hdc, 0, 0, w, y0_or_0(h), dim);
                 crosshair(hdc, app.cursor);
                 let tip = app
                     .hint
                     .as_deref()
-                    .unwrap_or("拖动选择区域 · 单击选窗口 · 双击全屏 · Esc 退出");
-                let x = (w / 2 - 200).max(12);
+                    .unwrap_or("拖动选择区域 · 单击选窗口 · 双击全屏 · C 复制色值 · Esc 退出");
+                let x = (w / 2 - 230).max(12);
                 annotate::label(hdc, x, app.height / 2 + 48, tip, 18, [235, 235, 235]);
             }
+        }
+    }
+
+    if app.phase == Phase::Selecting {
+        magnifier(hdc, app);
+        if let Some(hint) = app.hint.as_deref() {
+            annotate::label(hdc, 16, (h - 32).max(12), hint, 14, [235, 235, 235]);
         }
     }
 
@@ -3282,47 +3321,90 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
     }
 }
 
-/// 把 BGRA 图片按目标矩形缩放贴出（贴纸缩略图用）。
-unsafe fn draw_image_scaled(hdc: windows_sys::Win32::Graphics::Gdi::HDC, r: (i32, i32, i32, i32), bgra: &[u8], w: u32, h: u32) {
-    let Ok(src) = myco_capture::dib::Dib::new(w.max(1), h.max(1)) else { return };
-    src.copy_from(bgra);
+/// 把 BGRA 图片按目标矩形缩放贴出（贴纸缩略图用，透明 PNG 预乘 alpha）。
+unsafe fn draw_image_scaled(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    r: (i32, i32, i32, i32),
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+) {
+    let Ok(src) = myco_capture::dib::Dib::new(w.max(1), h.max(1)) else {
+        return;
+    };
+    let mut premul = bgra.to_vec();
+    myco_capture::dib::premultiply(&mut premul);
+    src.copy_from(&premul);
     let blend = windows_sys::Win32::Graphics::Gdi::BLENDFUNCTION {
         BlendOp: 0,
         BlendFlags: 0,
         SourceConstantAlpha: 255,
-        AlphaFormat: 0,
+        AlphaFormat: windows_sys::Win32::Graphics::Gdi::AC_SRC_ALPHA as u8,
     };
     windows_sys::Win32::Graphics::Gdi::AlphaBlend(
-        hdc, r.0, r.1, r.2 - r.0, r.3 - r.1, src.dc, 0, 0, w as i32, h as i32, blend,
+        hdc,
+        r.0,
+        r.1,
+        r.2 - r.0,
+        r.3 - r.1,
+        src.dc,
+        0,
+        0,
+        w as i32,
+        h as i32,
+        blend,
     );
 }
 
-/// 放大镜：光标处 11×11 的像素按 8 倍最近邻放大，配 HEX 值。
+fn format_color(rgb: [u8; 3], rgb_mode: bool) -> String {
+    if rgb_mode {
+        format!("rgb({}, {}, {})", rgb[0], rgb[1], rgb[2])
+    } else {
+        format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+    }
+}
+
+fn y0_or_0(h: i32) -> i32 {
+    h
+}
+
+/// 放大镜（对齐 PixPin）：光标处 11×11 像素 8 倍放大 + 中心十字准星 + HEX/RGB 切换 + 坐标。
 unsafe fn magnifier(hdc: HDC, app: &App) {
     const N: i32 = 11;
     const Z: i32 = 8;
     let box_side = N * Z;
+    let card_w = 188;
+    let card_h = box_side + 56;
     let (cx, cy) = app.cursor;
-    let ox = (cx + 26).min(app.width - box_side - 10).max(6);
-    let oy = (cy + 26).min(app.height - box_side - 44).max(6);
+    let ox = if cx + 26 + card_w <= app.width - 8 {
+        cx + 26
+    } else {
+        (cx - 26 - card_w).max(8)
+    };
+    let oy = if cy + 26 + card_h <= app.height - 8 {
+        cy + 26
+    } else {
+        (cy - 26 - card_h).max(8)
+    };
 
     fill_rect(
         hdc,
-        (ox - 3, oy - 3, ox + box_side + 3, oy + box_side + 3),
-        [0x1C, 0x1C, 0x1E],
+        (ox - 4, oy - 4, ox + card_w, oy + card_h),
+        [0x18, 0x1C, 0x22],
     );
     outline(
         hdc,
-        (ox - 3, oy - 3, ox + box_side + 3, oy + box_side + 3),
-        [0x3A, 0x3A, 0x40],
+        (ox - 4, oy - 4, ox + card_w, oy + card_h),
+        [0x38, 0x44, 0x54],
         1,
     );
 
-    fill_rect(hdc, (ox, oy, ox + box_side, oy + box_side), [0, 0, 0]);
+    let gx = ox + (card_w - 4 - box_side) / 2;
+    fill_rect(hdc, (gx, oy, gx + box_side, oy + box_side), [0, 0, 0]);
     SetStretchBltMode(hdc, COLORONCOLOR);
     StretchBlt(
         hdc,
-        ox,
+        gx,
         oy,
         box_side,
         box_side,
@@ -3334,8 +3416,8 @@ unsafe fn magnifier(hdc: HDC, app: &App) {
         SRCCOPY,
     );
 
-    // 光标压着的那一格
-    let cell = (ox + (N / 2) * Z, oy + (N / 2) * Z);
+    // 中心十字准星与中心像素框
+    let cell = (gx + (N / 2) * Z, oy + (N / 2) * Z);
     outline(
         hdc,
         (cell.0, cell.1, cell.0 + Z, cell.1 + Z),
@@ -3344,43 +3426,34 @@ unsafe fn magnifier(hdc: HDC, app: &App) {
     );
 
     let rgb = app.sample(cx, cy);
-    fill_rect(
-        hdc,
-        (ox, oy + box_side + 6, ox + 18, oy + box_side + 24),
-        rgb,
-    );
-    outline(
-        hdc,
-        (ox, oy + box_side + 6, ox + 18, oy + box_side + 24),
-        [255, 255, 255],
-        1,
-    );
-    let hex = format!(
-        "#{:02X}{:02X}{:02X}   RGB({},{},{})",
-        rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2]
-    );
-    annotate::label(hdc, ox + 24, oy + box_side + 8, &hex, 14, [235, 235, 235]);
+    let info_y = oy + box_side + 6;
+    fill_rect(hdc, (ox + 2, info_y, ox + 18, info_y + 16), rgb);
+    outline(hdc, (ox + 2, info_y, ox + 18, info_y + 16), [255, 255, 255], 1);
+    let col_txt = format_color(rgb, app.picker_rgb_mode);
+    annotate::label(hdc, ox + 24, info_y + 1, &col_txt, 13, [241, 245, 250]);
 
-    // 顶部小窗：实时坐标 + 选区尺寸，跟 PixPin 那个取色悬浮窗一个信息量
-    let (sw, sh) = app.sel.map(|s| (s.2 - s.0, s.3 - s.1)).unwrap_or((0, 0));
-    // 坐标用屏幕绝对值（跟 PixPin 一致），覆盖层 origin 是负的，这里补回来
-    let head = format!(
-        "{}, {}   {}×{} px",
+    let (sw, sh) = app
+        .sel
+        .or_else(|| app.anchor.map(|a| normalize(a, app.cursor)))
+        .or(app.win_hover)
+        .map(|s| (s.2 - s.0, s.3 - s.1))
+        .unwrap_or((0, 0));
+    let meta = format!(
+        "({},{})  {}×{}",
         cx + app.origin.0,
         cy + app.origin.1,
         sw,
         sh
     );
-    let hw = head.chars().count() as i32 * 8 + 18;
-    let hy = if oy > 32 { oy - 26 } else { oy + box_side + 30 };
-    fill_rect(hdc, (ox - 3, hy, ox - 3 + hw, hy + 20), [0x1C, 0x1C, 0x1E]);
-    outline(
+    annotate::label(hdc, ox + 2, info_y + 20, &meta, 12, [169, 183, 202]);
+    annotate::label(
         hdc,
-        (ox - 3, hy, ox - 3 + hw, hy + 20),
-        [0x3A, 0x3A, 0x40],
-        1,
+        ox + 2,
+        info_y + 35,
+        "C 复制色值 · Shift 切换",
+        11,
+        [138, 182, 255],
     );
-    annotate::label(hdc, ox + 4, hy + 3, &head, 13, [235, 235, 235]);
 }
 unsafe fn dim_rect(hdc: HDC, x0: i32, y0: i32, x1: i32, y1: i32, alpha: u8) {
     if x1 <= x0 || y1 <= y0 || alpha == 0 {
@@ -3411,10 +3484,22 @@ unsafe fn draw_selection_frame(hdc: HDC, rect: (i32, i32, i32, i32), app: &App) 
     let label_y = if y0 >= 24 { y0 - 22 } else { y0 + 4 };
     annotate::label(hdc, x0 + 2, label_y, &size, 14, [255, 255, 255]);
 
-    if app.phase == Phase::Selecting {
+    if app.phase == Phase::Selecting || (app.phase == Phase::Annotating && app.tool == Tool::Move)
+    {
         let brush = CreateSolidBrush(0x00FF_FFFF);
         let old = SelectObject(hdc, brush);
-        for (cx, cy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let mx = (x0 + x1) / 2;
+        let my = (y0 + y1) / 2;
+        for (cx, cy) in [
+            (x0, y0),
+            (mx, y0),
+            (x1, y0),
+            (x1, my),
+            (x1, y1),
+            (mx, y1),
+            (x0, y1),
+            (x0, my),
+        ] {
             Rectangle(hdc, cx - 3, cy - 3, cx + 3, cy + 3);
         }
         SelectObject(hdc, old);

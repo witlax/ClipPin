@@ -27,6 +27,7 @@ pub struct Palette {
     /// 窗口底
     pub bg: egui::Color32,
     /// 侧栏（比底稍深，压出层次）
+    #[allow(dead_code)]
     pub sidebar: egui::Color32,
     /// 卡片/列表容器
     pub card: egui::Color32,

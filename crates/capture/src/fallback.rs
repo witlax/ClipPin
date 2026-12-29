@@ -70,10 +70,10 @@ pub fn capture_window(hwnd: isize) -> Result<Frame> {
             &mut rect as *mut RECT as *mut core::ffi::c_void,
             std::mem::size_of::<RECT>() as u32,
         );
-        if ok != 0 || rect.right <= rect.left || rect.bottom <= rect.top {
-            if GetWindowRect(hwnd, &mut rect) == 0 {
-                bail!("拿不到窗口尺寸");
-            }
+        if (ok != 0 || rect.right <= rect.left || rect.bottom <= rect.top)
+            && GetWindowRect(hwnd, &mut rect) == 0
+        {
+            bail!("拿不到窗口尺寸");
         }
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
@@ -145,4 +145,142 @@ pub fn capture_window(hwnd: isize) -> Result<Frame> {
 /// 便捷入口：先试窗口，失败再说。
 pub fn capture_window_best() -> Result<Frame> {
     capture_window(0).context("回退抓窗口失败")
+}
+
+/// HDR / 硬件加速窗口导致 BitBlt 黑屏时的整桌面合成回退：
+/// 按 Z 序自底向上枚举可见顶层窗口，用 `PrintWindow(PW_RENDERFULLCONTENT)` 逐个
+/// 抓取并合成到虚拟桌面画布，避免只救回一个前台窗口。
+pub fn capture_desktop_composited() -> Result<Frame> {
+    use windows_sys::Win32::Foundation::LPARAM;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowLongW, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+    };
+
+    let vscreen = crate::screen::virtual_screen();
+    if vscreen.width <= 0 || vscreen.height <= 0 {
+        bail!("拿不到虚拟桌面尺寸");
+    }
+
+    unsafe extern "system" fn collect_hwnds(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let list = &mut *(lparam as *mut Vec<HWND>);
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return 1;
+        }
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_TOOLWINDOW) != 0 {
+            return 1;
+        }
+        list.push(hwnd);
+        1
+    }
+
+    let mut hwnds: Vec<HWND> = Vec::new();
+    unsafe {
+        EnumWindows(Some(collect_hwnds), &mut hwnds as *mut Vec<HWND> as LPARAM);
+    }
+    if hwnds.is_empty() {
+        bail!("未枚举到可见顶层窗口");
+    }
+
+    let mut canvas = Frame {
+        x: vscreen.x,
+        y: vscreen.y,
+        width: vscreen.width as u32,
+        height: vscreen.height as u32,
+        bgra: vec![0u8; (vscreen.width as usize) * (vscreen.height as usize) * 4],
+    };
+    // 填暗灰底（alpha=255），无窗口区域不透明
+    for px in canvas.bgra.as_chunks_mut::<4>().0 {
+        px[0] = 0x1E;
+        px[1] = 0x1C;
+        px[2] = 0x1A;
+        px[3] = 0xFF;
+    }
+
+    // EnumWindows 按顶层到底层顺序给出，反向遍历即可自底向上正确遮挡。
+    let mut painted = 0usize;
+    for hwnd in hwnds.into_iter().rev().take(48) {
+        if let Ok(win) = capture_window(hwnd as isize) {
+            if !looks_blank(&win) {
+                blit_frame(&mut canvas, &win);
+                painted += 1;
+            }
+        }
+    }
+    if painted == 0 {
+        bail!("多窗合成回退未能抓到有效窗口");
+    }
+    Ok(canvas)
+}
+
+/// 把 `src` 按虚拟桌面坐标贴到 `dst` 上（越界部分自动裁切）。
+pub fn blit_frame(dst: &mut Frame, src: &Frame) {
+    let dx0 = (src.x - dst.x).max(0);
+    let dy0 = (src.y - dst.y).max(0);
+    let dx1 = (src.x - dst.x + src.width as i32).min(dst.width as i32);
+    let dy1 = (src.y - dst.y + src.height as i32).min(dst.height as i32);
+    if dx1 <= dx0 || dy1 <= dy0 {
+        return;
+    }
+    let sx0 = (dx0 - (src.x - dst.x)) as usize;
+    let sy0 = (dy0 - (src.y - dst.y)) as usize;
+    let copy_w = (dx1 - dx0) as usize;
+    let copy_bytes = copy_w * 4;
+    let dst_stride = dst.stride();
+    let src_stride = src.stride();
+    for row in 0..(dy1 - dy0) as usize {
+        let doff = (dy0 as usize + row) * dst_stride + dx0 as usize * 4;
+        let soff = (sy0 + row) * src_stride + sx0 * 4;
+        dst.bgra[doff..doff + copy_bytes].copy_from_slice(&src.bgra[soff..soff + copy_bytes]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_looks_blank_distinguishes_black_and_normal_frames() {
+        let black = Frame {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+            bgra: vec![0u8; 32 * 32 * 4],
+        };
+        assert!(looks_blank(&black));
+
+        let mut lit = black;
+        for px in lit.bgra.as_chunks_mut::<4>().0 {
+            px[0] = 60;
+            px[1] = 80;
+            px[2] = 100;
+            px[3] = 255;
+        }
+        assert!(!looks_blank(&lit));
+    }
+
+    #[test]
+    fn fallback_blit_frame_clips_negative_and_overflow_bounds() {
+        let mut dst = Frame {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+            bgra: vec![0u8; 4 * 4 * 4],
+        };
+        let src = Frame {
+            x: -1,
+            y: 2,
+            width: 3,
+            height: 3,
+            bgra: vec![0xAA; 3 * 3 * 4],
+        };
+        blit_frame(&mut dst, &src);
+        // 落在 dst 的区域应为 x in 0..2, y in 2..4
+        assert_eq!(dst.bgra[(2 * 4) * 4], 0xAA);
+        assert_eq!(dst.bgra[(3 * 4 + 1) * 4], 0xAA);
+        assert_eq!(dst.bgra[(2 * 4 + 2) * 4], 0x00);
+        assert_eq!(dst.bgra[0], 0x00);
+    }
 }

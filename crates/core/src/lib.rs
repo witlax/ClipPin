@@ -9,6 +9,7 @@ pub mod hash;
 pub mod hotkey;
 pub mod image_util;
 pub mod ipc;
+pub mod logging;
 pub mod model;
 pub mod paths;
 pub mod pinyin;

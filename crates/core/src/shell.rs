@@ -130,3 +130,140 @@ pub fn system_uses_light_theme() -> bool {
     .map(|v| v == 1)
     .unwrap_or(false)
 }
+
+/// 根据配置里的 `theme`（`light` / `dark` / `system`）决定当前是否使用深色主题。
+pub fn resolve_dark_theme(theme: &str) -> bool {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => !system_uses_light_theme(),
+    }
+}
+
+/// 读取窗口所属进程的 exe 文件名（如 `chrome.exe`、`KeePass.exe`）。
+/// 跨权限进程受限或窗口无效时返回 None。
+fn process_name_for_hwnd(hwnd: HWND) -> Option<String> {
+    if hwnd.is_null() {
+        return None;
+    }
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    unsafe {
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return None;
+        }
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if proc.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(proc);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        Path::new(&full)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+}
+
+/// 推断当前剪贴板内容的来源应用名（优先剪贴板所有者窗口，其次前台窗口）。
+pub fn clipboard_source_app() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::GetClipboardOwner;
+    unsafe {
+        let owner = GetClipboardOwner();
+        if let Some(name) = process_name_for_hwnd(owner) {
+            return Some(name);
+        }
+        let fg = foreground_window();
+        process_name_for_hwnd(fg)
+    }
+}
+
+/// 从当前 exe 嵌入的图标资源（ID 1）解码 RGBA 像素，供窗口任务栏图标与顶栏标识复用。
+pub fn load_exe_icon_rgba(size: i32) -> Option<(Vec<u8>, u32, u32)> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, DIB_RGB_COLORS,
+    };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, GetIconInfo, LoadImageW, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR,
+    };
+
+    let size = size.clamp(16, 256);
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let hicon = LoadImageW(
+            hinst,
+            std::ptr::without_provenance::<u16>(1),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        );
+        if hicon.is_null() {
+            return None;
+        }
+        let mut info: ICONINFO = std::mem::zeroed();
+        let ok = GetIconInfo(hicon, &mut info);
+        DestroyIcon(hicon);
+        if ok == 0 {
+            return None;
+        }
+        let hbm = info.hbmColor;
+        if !info.hbmMask.is_null() {
+            DeleteObject(info.hbmMask);
+        }
+        if hbm.is_null() {
+            return None;
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut bgra = vec![0u8; (size * size * 4) as usize];
+        let hdc = CreateCompatibleDC(std::ptr::null_mut());
+        let got = if !hdc.is_null() {
+            let lines = GetDIBits(
+                hdc,
+                hbm,
+                0,
+                size as u32,
+                bgra.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            DeleteDC(hdc);
+            lines
+        } else {
+            0
+        };
+        DeleteObject(hbm);
+        if got == 0 {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity(bgra.len());
+        for px in bgra.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        Some((rgba, size as u32, size as u32))
+    }
+}

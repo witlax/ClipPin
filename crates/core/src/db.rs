@@ -218,16 +218,37 @@ impl Store {
         width: u32,
         height: u32,
     ) -> Result<()> {
+        self.insert_image_prehashed_with_source(
+            fingerprint,
+            png_len,
+            blob_path,
+            width,
+            height,
+            None,
+        )
+    }
+
+    /// 用调用方已算好的存储像素指纹入库，并记录来源应用名。
+    pub fn insert_image_prehashed_with_source(
+        &self,
+        fingerprint: &str,
+        png_len: i64,
+        blob_path: &str,
+        width: u32,
+        height: u32,
+        source_app: Option<&str>,
+    ) -> Result<()> {
         let preview = format!("图片 {width}×{height}");
         self.conn.execute(
-            "INSERT INTO items(hash, kind, text, preview, py, size, blob_path, created_at)
-             VALUES (?1, 'image', NULL, ?2, '', ?3, ?4, ?5)
+            "INSERT INTO items(hash, kind, text, preview, py, source_app, size, blob_path, created_at)
+             VALUES (?1, 'image', NULL, ?2, '', ?3, ?4, ?5, ?6)
              ON CONFLICT(hash) DO UPDATE SET
                 created_at = excluded.created_at,
                 blob_path = excluded.blob_path,
                 preview = excluded.preview,
-                size = excluded.size",
-            params![fingerprint, preview, png_len, blob_path, now_ts()],
+                size = excluded.size,
+                source_app = coalesce(excluded.source_app, items.source_app)",
+            params![fingerprint, preview, source_app, png_len, blob_path, now_ts()],
         )?;
         Ok(())
     }

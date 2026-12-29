@@ -24,16 +24,38 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use pickboard_ui_kit::{action, ActionId, IconId, Metrics, Role, Theme};
 
-const fn role(r: Role) -> egui::Color32 {
-    let [r, g, b] = r.rgb(Theme::Light);
-    egui::Color32::from_rgb(r, g, b)
+#[derive(Clone, Copy)]
+struct OcrColors {
+    bg: egui::Color32,
+    card: egui::Color32,
+    line: egui::Color32,
+    text: egui::Color32,
+    dim: egui::Color32,
+    accent: egui::Color32,
+    sel: egui::Color32,
+    danger: egui::Color32,
+    dark: bool,
 }
-const BG: egui::Color32 = role(Role::Base);
-const CARD: egui::Color32 = role(Role::Surface);
-const LINE: egui::Color32 = role(Role::Border);
-const TEXT: egui::Color32 = role(Role::TextPrimary);
-const DIM: egui::Color32 = role(Role::TextSecondary);
-const ACCENT: egui::Color32 = role(Role::Accent);
+
+impl OcrColors {
+    fn from_theme(theme: Theme) -> Self {
+        let c = |r: Role| {
+            let [r, g, b] = r.rgb(theme);
+            egui::Color32::from_rgb(r, g, b)
+        };
+        Self {
+            bg: c(Role::Base),
+            card: c(Role::Surface),
+            line: c(Role::Border),
+            text: c(Role::TextPrimary),
+            dim: c(Role::TextSecondary),
+            accent: c(Role::Accent),
+            sel: c(Role::SelectedFill),
+            danger: c(Role::Danger),
+            dark: theme == Theme::Dark,
+        }
+    }
+}
 
 /// 图标 + 文字同排（图标用内嵌 `PickBoard Icons`，文字用系统中文字体）。
 fn icon_text(icon: IconId, text: &str, size: f32, color: egui::Color32) -> egui::text::LayoutJob {
@@ -94,9 +116,17 @@ impl Layout {
 }
 
 fn main() -> Result<()> {
+    myco_core::logging::install_panic_hook("ocr");
     let path = std::env::args()
         .nth(1)
         .context("用法：myco-ocr <图片路径>")?;
+    let cfg = myco_core::config::Config::load();
+    let ui_theme = if myco_core::shell::resolve_dark_theme(&cfg.theme) {
+        Theme::Dark
+    } else {
+        Theme::Light
+    };
+    let colors = OcrColors::from_theme(ui_theme);
     // 临时图归属：只有专属目录内符合自有命名的文件才由本程序负责回收；
     // 命令行传入的外部图片一律只读，绝不删除。
     let temp_dir = myco_core::temp_image::ocr_temp_dir();
@@ -115,25 +145,47 @@ fn main() -> Result<()> {
     let scale = system_scale();
     let _ = SCALE.set(scale);
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([W * scale, H * scale])
+        .with_min_inner_size([520.0 * scale, 360.0 * scale])
+        .with_title("PickBoard 文字识别")
+        .with_decorations(true);
+    if let Some((rgba, w, h)) = myco_core::shell::load_exe_icon_rgba(64) {
+        viewport = viewport.with_icon(std::sync::Arc::new(egui::IconData {
+            rgba,
+            width: w,
+            height: h,
+        }));
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([W * scale, H * scale])
-            .with_min_inner_size([520.0 * scale, 360.0 * scale])
-            .with_title("PickBoard 文字识别")
-            .with_decorations(true),
+        viewport,
         ..Default::default()
     };
-    let app = OcrApp::new(path, owned);
+    let app = OcrApp::new(path, owned, colors);
     eframe::run_native(
         "PickBoard 文字识别",
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_pixels_per_point(1.0);
             install_fonts(&cc.egui_ctx);
+            apply_visuals(&cc.egui_ctx, colors);
             Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn apply_visuals(ctx: &egui::Context, c: OcrColors) {
+    let mut visuals = if c.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.panel_fill = c.bg;
+    visuals.window_fill = c.card;
+    visuals.override_text_color = Some(c.text);
+    visuals.selection.bg_fill = c.sel;
+    ctx.set_visuals(visuals);
 }
 
 fn install_fonts(ctx: &egui::Context) {
@@ -195,50 +247,48 @@ fn recognize(path: &str) -> Result<Vec<String>> {
     // WinRT 的异步调用在 MTA 线程上可以直接 .join() 阻塞等待
     let _ = windows::core::init_mta();
 
-    unsafe {
-        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))
-            .context("打开图片失败")?
-            .join()
-            .context("打开图片失败")?;
-        let stream = file
-            .OpenAsync(FileAccessMode::Read)
-            .context("读取图片失败")?
-            .join()
-            .context("读取图片失败")?;
-        let decoder = BitmapDecoder::CreateAsync(&stream)
-            .context("解码图片失败")?
-            .join()
-            .context("解码图片失败")?;
-        let bitmap = decoder
-            .GetSoftwareBitmapAsync()
-            .context("转位图失败")?
-            .join()
-            .context("转位图失败")?;
+    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))
+        .context("打开图片失败")?
+        .join()
+        .context("打开图片失败")?;
+    let stream = file
+        .OpenAsync(FileAccessMode::Read)
+        .context("读取图片失败")?
+        .join()
+        .context("读取图片失败")?;
+    let decoder = BitmapDecoder::CreateAsync(&stream)
+        .context("解码图片失败")?
+        .join()
+        .context("解码图片失败")?;
+    let bitmap = decoder
+        .GetSoftwareBitmapAsync()
+        .context("转位图失败")?
+        .join()
+        .context("转位图失败")?;
 
-        // 优先用户配置语言，失败再按中文、英文兜底
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-            .or_else(|_| {
-                let lang = Language::CreateLanguage(&HSTRING::from("zh-Hans-CN"))?;
-                OcrEngine::TryCreateFromLanguage(&lang)
-            })
-            .or_else(|_| {
-                let lang = Language::CreateLanguage(&HSTRING::from("en-US"))?;
-                OcrEngine::TryCreateFromLanguage(&lang)
-            })
-            .context("系统没有可用的 OCR 语言包")?;
+    // 优先用户配置语言，失败再按中文、英文兜底
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+        .or_else(|_| {
+            let lang = Language::CreateLanguage(&HSTRING::from("zh-Hans-CN"))?;
+            OcrEngine::TryCreateFromLanguage(&lang)
+        })
+        .or_else(|_| {
+            let lang = Language::CreateLanguage(&HSTRING::from("en-US"))?;
+            OcrEngine::TryCreateFromLanguage(&lang)
+        })
+        .context("系统没有可用的 OCR 语言包")?;
 
-        let result = engine
-            .RecognizeAsync(&bitmap)
-            .context("识别失败")?
-            .join()
-            .context("识别失败")?;
-        let lines = result.Lines().context("读取识别结果失败")?;
-        let mut out = Vec::new();
-        for line in lines {
-            out.push(line.Text().map(|t| t.to_string_lossy()).unwrap_or_default());
-        }
-        Ok(out)
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .context("识别失败")?
+        .join()
+        .context("识别失败")?;
+    let lines = result.Lines().context("读取识别结果失败")?;
+    let mut out = Vec::new();
+    for line in lines {
+        out.push(line.Text().map(|t| t.to_string_lossy()).unwrap_or_default());
     }
+    Ok(out)
 }
 
 /// 按用户选的方式把若干行拼成一段文本。
@@ -282,7 +332,7 @@ fn relayout(lines: &[String], mode: Layout) -> String {
                     out.push(' ');
                 }
                 out.push_str(t);
-                if ends && out.len() > 0 {
+                if ends && !out.is_empty() {
                     // 句子结束，下一行另起段（Para 模式靠 prev_end 判断）
                 }
             }
@@ -292,9 +342,10 @@ fn relayout(lines: &[String], mode: Layout) -> String {
             let joined = lines.join("\n");
             let mut out = String::with_capacity(joined.len());
             let mut prev: Option<char> = None;
-            for ch in joined.chars() {
+            let mut chars = joined.chars().peekable();
+            while let Some(ch) = chars.next() {
                 if ch == ' ' {
-                    let next_is_cjk = false;
+                    let next_is_cjk = chars.peek().copied().map(is_cjk).unwrap_or(false);
                     let prev_cjk = prev.map(is_cjk).unwrap_or(false);
                     if prev_cjk || next_is_cjk {
                         continue;
@@ -340,6 +391,7 @@ struct OcrApp {
     path: PathBuf,
     /// 是否为本程序自有临时图：只有自有文件在正常关闭时回收，外部路径只读。
     owned_temp: bool,
+    colors: OcrColors,
     texture: Option<egui::TextureHandle>,
     image_size: (u32, u32),
     lines: Vec<String>,
@@ -362,11 +414,12 @@ impl Drop for OcrApp {
 }
 
 impl OcrApp {
-    fn new(path: String, owned_temp: bool) -> Self {
+    fn new(path: String, owned_temp: bool, colors: OcrColors) -> Self {
         let path = PathBuf::from(path);
         let mut app = Self {
             path,
             owned_temp,
+            colors,
             texture: None,
             image_size: (0, 0),
             lines: Vec::new(),
@@ -402,7 +455,7 @@ impl OcrApp {
             return;
         };
         let mut rgba = Vec::with_capacity(frame.bgra.len());
-        for px in frame.bgra.chunks_exact(4) {
+        for px in frame.bgra.as_chunks::<4>().0 {
             rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
         }
         self.image_size = (frame.width, frame.height);
@@ -438,11 +491,17 @@ impl OcrApp {
 impl eframe::App for OcrApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let c = self.colors;
         self.poll();
         self.load_preview(&ctx);
 
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
         let painter = ui.painter().clone();
-        painter.rect_filled(ui.max_rect(), 0.0, BG);
+        painter.rect_filled(ui.max_rect(), 0.0, c.bg);
 
         egui::Panel::top("head")
             .frame(
@@ -456,15 +515,15 @@ impl eframe::App for OcrApp {
                         egui::RichText::new("文字识别")
                             .size(sc(16.0))
                             .strong()
-                            .color(TEXT),
+                            .color(c.text),
                     );
-                    ui.label(egui::RichText::new(&self.status).size(sc(12.0)).color(DIM));
+                    ui.label(egui::RichText::new(&self.status).size(sc(12.0)).color(c.dim));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let close = egui::Button::new(icon_text(
                             action(ActionId::Close).icon,
                             action(ActionId::Close).zh,
                             sc(12.5),
-                            TEXT,
+                            c.text,
                         ))
                         .min_size(egui::vec2(Metrics::HIT_MIN, Metrics::HIT_MIN * 0.75));
                         if ui.add(close).on_hover_text("关闭（Esc）").clicked() {
@@ -477,38 +536,44 @@ impl eframe::App for OcrApp {
         egui::Panel::bottom("foot")
             .frame(
                 egui::Frame::new()
-                    .fill(CARD)
+                    .fill(c.card)
+                    .stroke(egui::Stroke::new(1.0, c.line))
                     .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("排版").size(sc(12.0)).color(DIM));
+                    ui.label(egui::RichText::new("排版").size(sc(12.0)).color(c.dim));
                     for mode in [Layout::Raw, Layout::Para, Layout::Tight] {
                         let on = self.mode == mode;
                         let btn = egui::Button::new(
                             egui::RichText::new(mode.label())
                                 .size(sc(12.5))
-                                .color(if on { ACCENT } else { TEXT }),
+                                .color(if on { c.accent } else { c.text }),
                         )
                         .fill(if on {
-                            egui::Color32::from_rgb(232, 240, 254)
+                            c.sel
                         } else {
                             egui::Color32::TRANSPARENT
                         })
-                        .stroke(egui::Stroke::new(1.0, if on { ACCENT } else { LINE }));
+                        .stroke(egui::Stroke::new(1.0, if on { c.accent } else { c.line }));
                         if ui.add(btn).clicked() {
                             self.mode = mode;
                             self.text = relayout(&self.lines, self.mode);
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let on_accent = if c.dark {
+                            egui::Color32::from_rgb(16, 24, 36)
+                        } else {
+                            egui::Color32::WHITE
+                        };
                         let copy = egui::Button::new(icon_text(
                             action(ActionId::Copy).icon,
                             action(ActionId::Copy).zh,
                             sc(12.5),
-                            egui::Color32::WHITE,
+                            on_accent,
                         ))
-                        .fill(ACCENT)
+                        .fill(c.accent)
                         .min_size(egui::vec2(sc(76.0), Metrics::HIT_MIN));
                         if ui.add(copy).on_hover_text("复制识别结果").clicked()
                             && set_clipboard(&self.text)
@@ -521,7 +586,7 @@ impl eframe::App for OcrApp {
                                     action(ActionId::SaveAs).icon,
                                     "保存为 txt",
                                     sc(12.5),
-                                    TEXT,
+                                    c.text,
                                 ))
                                 .min_size(egui::vec2(sc(100.0), Metrics::HIT_MIN)),
                             )
@@ -535,7 +600,7 @@ impl eframe::App for OcrApp {
                                     IconId::Reload,
                                     "重新识别",
                                     sc(12.5),
-                                    TEXT,
+                                    c.text,
                                 ))
                                 .min_size(egui::vec2(sc(94.0), Metrics::HIT_MIN)),
                             )
@@ -562,16 +627,16 @@ impl eframe::App for OcrApp {
                         egui::vec2(left_w, ui.available_height()),
                         egui::Sense::hover(),
                     );
-                    ui.painter().rect_filled(rect, sc(8.0), CARD);
+                    ui.painter().rect_filled(rect, sc(8.0), c.card);
                     ui.painter().rect_stroke(
                         rect,
                         sc(8.0),
-                        egui::Stroke::new(1.0, LINE),
+                        egui::Stroke::new(1.0, c.line),
                         egui::StrokeKind::Inside,
                     );
                     if let Some(tex) = &self.texture {
                         let inner = rect.shrink(sc(10.0));
-                        let native = tex.size_vec2();
+                        let native = tex.resolution_vec2();
                         let k = (inner.width() / native.x)
                             .min(inner.height() / native.y)
                             .min(1.0);
@@ -589,7 +654,7 @@ impl eframe::App for OcrApp {
                             egui::Align2::CENTER_CENTER,
                             "载入预览…",
                             egui::FontId::proportional(sc(13.0)),
-                            DIM,
+                            c.dim,
                         );
                     }
 
@@ -597,8 +662,8 @@ impl eframe::App for OcrApp {
 
                     // 右：识别结果
                     egui::Frame::new()
-                        .fill(CARD)
-                        .stroke(egui::Stroke::new(1.0, LINE))
+                        .fill(c.card)
+                        .stroke(egui::Stroke::new(1.0, c.line))
                         .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
@@ -608,7 +673,7 @@ impl eframe::App for OcrApp {
                                 ui.label(
                                     egui::RichText::new(err)
                                         .size(sc(12.5))
-                                        .color(egui::Color32::from_rgb(190, 50, 50)),
+                                        .color(c.danger),
                                 );
                             }
                             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -617,7 +682,7 @@ impl eframe::App for OcrApp {
                                         .desired_width(f32::INFINITY)
                                         .desired_rows(16)
                                         .font(egui::FontId::proportional(sc(14.0)))
-                                        .text_color(TEXT),
+                                        .text_color(c.text),
                                 );
                             });
                         });
@@ -637,20 +702,46 @@ impl eframe::App for OcrApp {
 
 impl OcrApp {
     fn save_txt(&mut self) {
-        let dir = myco_core::paths::config_path();
-        let base = dir
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."));
         let name = self
             .path
             .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "ocr".to_owned());
-        let out = base.join(format!("{name}.txt"));
+            .map(|s| format!("{}.txt", s.to_string_lossy()))
+            .unwrap_or_else(|| "ocr.txt".to_owned());
+        let Some(out) = pick_txt_save_path(&name) else {
+            return;
+        };
         match std::fs::write(&out, &self.text) {
             Ok(_) => self.status = format!("已保存到 {}", out.display()),
             Err(err) => self.error = Some(format!("保存失败：{err}")),
         }
     }
+}
+
+fn pick_txt_save_path(default_name: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let mut buf = vec![0u16; 1024];
+    for (i, c) in default_name.encode_utf16().take(buf.len() - 1).enumerate() {
+        buf[i] = c;
+    }
+    let filter: Vec<u16> = "纯文本 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let def_ext: Vec<u16> = "txt".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = myco_core::shell::foreground_window();
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrDefExt = def_ext.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
+    let target = String::from_utf16_lossy(&buf[..end]);
+    (!target.is_empty()).then(|| PathBuf::from(target))
 }

@@ -625,7 +625,7 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
 
     section(ui, icons::TRANSLATE, "界面语言", |ui| {
         ui.horizontal(|ui| {
-            ui.selectable_label(true, "简体中文");
+            let _ = ui.selectable_label(true, "简体中文");
             ui.add_enabled(false, egui::Button::new("English"));
         });
         hint(ui, "多语言还在规划里，先把文案集中到一处再上。");
@@ -650,6 +650,7 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
                 "保存后把路径写进剪贴板",
             );
         });
+        ui.checkbox(&mut state.draft.include_cursor, "截图时包含鼠标指针");
         hint(
             ui,
             "提示点了能直接打开文件；关掉自动保存时，工具栏的保存按钮仍然可用。",
@@ -671,52 +672,64 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
             .num_columns(2)
             .spacing([8.0, 2.0])
             .show(ui, |ui| {
-                for (i, key) in order.iter().enumerate() {
+                for key in &order {
                     let on = enabled.iter().any(|k| k == key);
                     let mut flag = on;
                     let label = myco_core::config::toolbar_item_label(key);
                     let cb = ui.checkbox(&mut flag, label);
-                    let mut row = order.clone();
                     if cb.clicked() {
+                        let mut next_enabled = enabled.clone();
                         if flag {
-                            // 恢复默认顺序里的位置：直接采用全量顺序中的相对位置更直观，
-                            // 这里保持原清单顺序，把新启用的放到它默认该在的位置。
-                            let default_pos = myco_core::config::TOOLBAR_ITEM_KEYS
-                                .iter()
-                                .position(|k| k == key)
-                                .unwrap_or(0);
-                            let insert_at = row
-                                .iter()
-                                .position(|k| {
-                                    myco_core::config::TOOLBAR_ITEM_KEYS
-                                        .iter()
-                                        .position(|d| d == k)
-                                        .unwrap_or(usize::MAX)
-                                        > default_pos
-                                })
-                                .unwrap_or(row.len());
-                            row.insert(insert_at, key.clone());
+                            if !next_enabled.iter().any(|k| k == key) {
+                                let default_pos = myco_core::config::TOOLBAR_ITEM_KEYS
+                                    .iter()
+                                    .position(|k| k == key)
+                                    .unwrap_or(0);
+                                let insert_at = next_enabled
+                                    .iter()
+                                    .position(|k| {
+                                        myco_core::config::TOOLBAR_ITEM_KEYS
+                                            .iter()
+                                            .position(|d| d == k)
+                                            .unwrap_or(usize::MAX)
+                                            > default_pos
+                                    })
+                                    .unwrap_or(next_enabled.len());
+                                next_enabled.insert(insert_at, key.clone());
+                            }
                         } else {
-                            row.retain(|k| k != key);
+                            next_enabled.retain(|k| k != key);
                         }
-                        changed = Some(row);
+                        changed = Some(next_enabled);
                     }
                     ui.horizontal(|ui| {
-                        let p = theme::current(ui);
-                        if ui.add_enabled(i > 0, egui::Button::new("↑").frame(false)).clicked() {
-                            let mut r = order.clone();
-                            r.swap(i - 1, i);
-                            changed = Some(r);
-                        }
+                        let enabled_idx = enabled.iter().position(|k| k == key);
                         if ui
-                            .add_enabled(i + 1 < order.len(), egui::Button::new("↓").frame(false))
+                            .add_enabled(
+                                enabled_idx.is_some_and(|idx| idx > 0),
+                                egui::Button::new("↑").frame(false),
+                            )
                             .clicked()
                         {
-                            let mut r = order.clone();
-                            r.swap(i, i + 1);
-                            changed = Some(r);
+                            if let Some(idx) = enabled_idx {
+                                let mut r = enabled.clone();
+                                r.swap(idx - 1, idx);
+                                changed = Some(r);
+                            }
                         }
-                        let _ = p;
+                        if ui
+                            .add_enabled(
+                                enabled_idx.is_some_and(|idx| idx + 1 < enabled.len()),
+                                egui::Button::new("↓").frame(false),
+                            )
+                            .clicked()
+                        {
+                            if let Some(idx) = enabled_idx {
+                                let mut r = enabled.clone();
+                                r.swap(idx, idx + 1);
+                                changed = Some(r);
+                            }
+                        }
                     });
                     ui.end_row();
                 }
@@ -760,7 +773,7 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             ui.add_sized(
                 [ui.available_width() - 176.0, 26.0],
                 egui::TextEdit::singleline(&mut state.draft.save_dir)
-                    .hint_text("留空 = 图片\\myco"),
+                    .hint_text("留空 = 图片\\PickBoard"),
             );
             if icons::text_button(ui, icons::FOLDER_OPEN, "选择…", "调系统对话框选目录").clicked()
             {
@@ -891,9 +904,21 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             &mut state.draft.skip_sensitive,
             "跳过疑似密钥 / Token / JWT",
         );
+        ui.checkbox(
+            &mut state.draft.privacy_strict,
+            "严格隐私模式（无法识别来源应用时不记录）",
+        );
+        ui.add_space(4.0);
+        field(ui, "排除来源应用", |ui| {
+            ui.add_sized(
+                [300.0, 26.0],
+                egui::TextEdit::singleline(&mut state.draft.exclude_apps)
+                    .hint_text("KeePass.exe, 1Password.exe, Bitwarden.exe"),
+            );
+        });
         hint(
             ui,
-            "密码管理器、SSH 密钥这类内容默认不入库；需要时可临时关掉这一项。",
+            "逗号或分号分隔进程名（可省略 .exe，不区分大小写）。来自这些应用的复制内容不会入库，也不生成缩略图。",
         );
     });
 }
@@ -1087,7 +1112,7 @@ fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
     });
 }
 
-fn field_mut<'a>(draft: &'a mut Config, rec: Rec) -> &'a mut String {
+fn field_mut(draft: &mut Config, rec: Rec) -> &mut String {
     match rec {
         Rec::HotkeyPanel => &mut draft.hotkey,
         Rec::HotkeyCapture => &mut draft.capture_hotkey,
@@ -1125,13 +1150,27 @@ fn hotkey_row(
     let spec = field_mut(&mut state.draft, rec).clone();
     let bad_format = hotkey::parse(&spec).is_none();
     let conflict = state.conflicts.get(&spec).cloned();
-    let same = matches!(
-        rec,
-        Rec::HotkeyPanel | Rec::HotkeyCapture | Rec::HotkeySearch
-    ) && state
-        .draft
-        .hotkey
-        .eq_ignore_ascii_case(&state.draft.capture_hotkey);
+    let same = match rec {
+        Rec::HotkeyPanel => {
+            state.draft.hotkey.eq_ignore_ascii_case(&state.draft.capture_hotkey)
+                || state.draft.hotkey.eq_ignore_ascii_case(&state.draft.search_hotkey)
+        }
+        Rec::HotkeyCapture => {
+            state.draft.capture_hotkey.eq_ignore_ascii_case(&state.draft.hotkey)
+                || state
+                    .draft
+                    .capture_hotkey
+                    .eq_ignore_ascii_case(&state.draft.search_hotkey)
+        }
+        Rec::HotkeySearch => {
+            state.draft.search_hotkey.eq_ignore_ascii_case(&state.draft.hotkey)
+                || state
+                    .draft
+                    .search_hotkey
+                    .eq_ignore_ascii_case(&state.draft.capture_hotkey)
+        }
+        _ => false,
+    };
 
     ui.label(label);
     {
@@ -1416,7 +1455,76 @@ fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
             if icons::text_button(ui, icons::FILE_TEXT, "配置文件", "config.toml").clicked() {
                 let _ = shell::open_path(&myco_core::paths::config_path());
             }
+            if icons::text_button(ui, icons::INFO, "运行日志", "查看 myco.log 排查问题").clicked()
+            {
+                let log = myco_core::paths::log_path();
+                if log.exists() {
+                    let _ = shell::open_path(&log);
+                } else {
+                    state.status = Some(("日志文件尚未生成".to_owned(), true));
+                }
+            }
         });
+        let mode_note = if myco_core::paths::is_portable() {
+            format!(
+                "当前为便携模式（检测到 portable.txt），数据存放在：{}",
+                myco_core::paths::data_dir().display()
+            )
+        } else {
+            format!(
+                "当前为标准模式；在程序目录放入空的 portable.txt 即可切换便携模式。当前数据目录：{}",
+                myco_core::paths::data_dir().display()
+            )
+        };
+        hint(ui, &mode_note);
+    });
+
+    section(ui, icons::SAVE, "配置备份与迁移", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if icons::text_button(
+                ui,
+                icons::SAVE,
+                "导出配置…",
+                "把当前全部设置保存为 TOML 备份文件",
+            )
+            .clicked()
+            {
+                if let Some(path) = pick_config_file(true) {
+                    match state.draft.export_to(&path) {
+                        Ok(()) => {
+                            state.status =
+                                Some((format!("配置已导出到 {}", path.display()), true))
+                        }
+                        Err(err) => state.status = Some((format!("导出失败：{err:#}"), false)),
+                    }
+                }
+            }
+            if icons::text_button(
+                ui,
+                icons::FOLDER_OPEN,
+                "导入配置…",
+                "从 TOML 备份恢复设置并即时应用（先校验后生效）",
+            )
+            .clicked()
+            {
+                if let Some(path) = pick_config_file(false) {
+                    match Config::import_from(&path) {
+                        Ok(imported) => {
+                            state.draft = imported;
+                            state.probed.clear();
+                            state.failed_draft = None;
+                            state.dirty_at = Some(Instant::now());
+                            state.status = Some(("配置已导入，正在验证并应用…".to_owned(), true));
+                        }
+                        Err(err) => state.status = Some((format!("导入失败：{err:#}"), false)),
+                    }
+                }
+            }
+        });
+        hint(
+            ui,
+            "导入前会校验所有热键与参数范围；若有冲突将自动拒绝并保留现有配置。",
+        );
     });
 
     section(ui, icons::TOOLS, "维护动作", |ui| {
@@ -1451,6 +1559,54 @@ fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
     });
 }
 
+/// 系统保存/打开配置文件对话框（用于导入导出 config.toml 备份）。
+fn pick_config_file(save: bool) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_OVERWRITEPROMPT,
+        OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let mut buf = vec![0u16; 1024];
+    if save {
+        for (i, c) in "pickboard-config.toml"
+            .encode_utf16()
+            .take(buf.len() - 1)
+            .enumerate()
+        {
+            buf[i] = c;
+        }
+    }
+    let filter: Vec<u16> = "TOML 配置文件 (*.toml)\0*.toml\0所有文件 (*.*)\0*.*\0"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let def_ext: Vec<u16> = "toml".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = shell::foreground_window();
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrDefExt = def_ext.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.Flags = if save {
+        OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST
+    } else {
+        OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
+    };
+    let ok = unsafe {
+        if save {
+            GetSaveFileNameW(&mut ofn)
+        } else {
+            GetOpenFileNameW(&mut ofn)
+        }
+    };
+    if ok == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
+    let path = String::from_utf16_lossy(&buf[..end]);
+    (!path.is_empty()).then(|| std::path::PathBuf::from(path))
+}
+
 fn about(ui: &mut egui::Ui) {
     let p = theme::current(ui);
     let size = icons::current_size(ui);
@@ -1470,7 +1626,11 @@ fn about(ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             hint(ui, "许可证 Apache-2.0");
             hint(ui, "·");
-            hint(ui, "图标 Bootstrap Icons（MIT）");
+            hint(ui, "图标 PickBoard Icons（Apache-2.0）");
+            if myco_core::paths::is_portable() {
+                hint(ui, "·");
+                hint(ui, "便携模式");
+            }
         });
     });
 

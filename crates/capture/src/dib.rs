@@ -131,13 +131,13 @@ impl Drop for Dib {
 
 /// 直通 alpha → 预乘 alpha，`UpdateLayeredWindow` 只吃预乘格式。
 pub fn premultiply(bgra: &mut [u8]) {
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         if a == 255 {
             continue;
         }
-        for c in 0..3 {
-            px[c] = ((px[c] as u32 * a) / 255) as u8;
+        for ch in &mut px[..3] {
+            *ch = ((*ch as u32 * a) / 255) as u8;
         }
     }
 }

@@ -248,7 +248,9 @@ mod tokens_tests {
         assert_eq!(Metrics::RADIUS_SURFACE, 12.0);
         assert_eq!(Metrics::RADIUS_BUTTON, 7.0);
         assert_eq!((Metrics::ICON, Metrics::ICON_SMALL), (20.0, 16.0));
-        assert!(Metrics::HIT_MIN >= 32.0);
+        const {
+            assert!(Metrics::HIT_MIN >= 32.0);
+        }
         assert_eq!(
             (
                 Metrics::FONT_TITLE,

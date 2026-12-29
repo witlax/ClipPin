@@ -15,33 +15,61 @@ use myco_capture::dib::Dib;
 use myco_capture::screen::{load_png, save_image, Frame};
 use myco_core::config::Config;
 
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, SetStretchBltMode, StretchBlt, HALFTONE, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
-use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Shell::{
-    SHBrowseForFolderW, SHGetPathFromIDListW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
-    BIF_RETURNONLYFSDIRS, BROWSEINFOW,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-use pickboard_ui_kit::{action, ActionId, Role, Theme};
+use pickboard_ui_kit::{action, ActionId, IconId, Role, Theme};
 
-const fn role(r: Role) -> egui::Color32 {
-    let [r, g, b] = r.rgb(Theme::Light);
-    egui::Color32::from_rgb(r, g, b)
+#[derive(Clone, Copy)]
+struct SaveColors {
+    bg: egui::Color32,
+    card: egui::Color32,
+    line: egui::Color32,
+    text: egui::Color32,
+    dim: egui::Color32,
+    accent: egui::Color32,
+    danger: egui::Color32,
+    cancel_bg: egui::Color32,
+    on_accent: egui::Color32,
+    dark: bool,
 }
-const BG: egui::Color32 = role(Role::Base);
-const CARD: egui::Color32 = role(Role::Surface);
-const LINE: egui::Color32 = role(Role::Border);
-const TEXT: egui::Color32 = role(Role::TextPrimary);
-const DIM: egui::Color32 = role(Role::TextSecondary);
-const ACCENT: egui::Color32 = role(Role::Accent);
+
+impl SaveColors {
+    fn from_theme(theme: Theme) -> Self {
+        let c = |r: Role| {
+            let [r, g, b] = r.rgb(theme);
+            egui::Color32::from_rgb(r, g, b)
+        };
+        let dark = theme == Theme::Dark;
+        Self {
+            bg: c(Role::Base),
+            card: c(Role::Surface),
+            line: c(Role::Border),
+            text: c(Role::TextPrimary),
+            dim: c(Role::TextSecondary),
+            accent: c(Role::Accent),
+            danger: c(Role::Danger),
+            cancel_bg: if dark {
+                egui::Color32::from_rgb(44, 52, 66)
+            } else {
+                egui::Color32::from_rgb(226, 226, 229)
+            },
+            on_accent: if dark {
+                egui::Color32::from_rgb(16, 24, 36)
+            } else {
+                egui::Color32::WHITE
+            },
+            dark,
+        }
+    }
+}
 
 const W: f32 = 960.0;
 const H: f32 = 600.0;
@@ -99,6 +127,7 @@ enum Mode {
 
 struct SaveApp {
     frame: Frame,
+    colors: SaveColors,
     thumb: Option<egui::TextureHandle>,
     dir: String,
     name: String,
@@ -122,9 +151,10 @@ impl SaveApp {
         frame: Frame,
         config: &Config,
         out: Option<PathBuf>,
+        colors: SaveColors,
     ) -> Self {
         install_fonts(&cc.egui_ctx);
-        style(&cc.egui_ctx);
+        style(&cc.egui_ctx, colors);
 
         // 默认文件名 / 目录沿用设置里的命名模板
         let sample = config.next_save_path(frame.width, frame.height);
@@ -143,6 +173,7 @@ impl SaveApp {
             px_w: frame.width,
             px_h: frame.height,
             frame,
+            colors,
             thumb,
             dir,
             name,
@@ -228,11 +259,13 @@ impl SaveApp {
 
 impl eframe::App for SaveApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [238.0 / 255.0, 238.0 / 255.0, 239.0 / 255.0, 1.0]
+        let [r, g, b, _] = self.colors.bg.to_array();
+        [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let c = self.colors;
         if !self.sized {
             // egui 的 ppp 被锁成 1 之后，逻辑尺寸 = 物理尺寸，
             // 所以这里按显示器缩放一次性把窗口和字号都放大。
@@ -243,7 +276,7 @@ impl eframe::App for SaveApp {
                 .clamp(1.0, 3.0);
             if native > 1.05 {
                 let _ = SCALE.set(native);
-                style(&ctx);
+                style(&ctx, c);
                 let (w, h) = (W * native, H * native);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
                 let pos = near_cursor(w, h);
@@ -263,7 +296,7 @@ impl eframe::App for SaveApp {
                 full.height()
             )));
         }
-        ui.painter().rect_filled(full, egui::CornerRadius::ZERO, BG);
+        ui.painter().rect_filled(full, egui::CornerRadius::ZERO, c.bg);
 
         let head = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), sc(44.0)));
         self.header(ui, &ctx, head);
@@ -285,9 +318,21 @@ impl eframe::App for SaveApp {
         );
 
         ui.painter()
-            .rect_filled(left, egui::CornerRadius::same(sc(8.0) as u8), CARD);
+            .rect_filled(left, egui::CornerRadius::same(sc(8.0) as u8), c.card);
+        ui.painter().rect_stroke(
+            left,
+            egui::CornerRadius::same(sc(8.0) as u8),
+            egui::Stroke::new(1.0, c.line),
+            egui::StrokeKind::Inside,
+        );
         ui.painter()
-            .rect_filled(right, egui::CornerRadius::same(sc(8.0) as u8), CARD);
+            .rect_filled(right, egui::CornerRadius::same(sc(8.0) as u8), c.card);
+        ui.painter().rect_stroke(
+            right,
+            egui::CornerRadius::same(sc(8.0) as u8),
+            egui::Stroke::new(1.0, c.line),
+            egui::StrokeKind::Inside,
+        );
 
         self.preview(ui, left);
         self.panel(ui, &ctx, right);
@@ -306,16 +351,16 @@ impl eframe::App for SaveApp {
         p.rect_filled(
             cancel,
             egui::CornerRadius::same(sc(6.0) as u8),
-            egui::Color32::from_rgb(226, 226, 229),
+            c.cancel_bg,
         );
         p.text(
             cancel.center(),
             egui::Align2::CENTER_CENTER,
             "取消",
             egui::FontId::proportional(sc(13.0)),
-            TEXT,
+            c.text,
         );
-        p.rect_filled(save, egui::CornerRadius::same(sc(6.0) as u8), ACCENT);
+        p.rect_filled(save, egui::CornerRadius::same(sc(6.0) as u8), c.accent);
         // 共享 Save 字形 + 文字（不再手画磁盘）
         p.text(
             egui::pos2(save.center().x - sc(15.0), save.center().y),
@@ -325,14 +370,14 @@ impl eframe::App for SaveApp {
                 sc(15.0),
                 egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
             ),
-            egui::Color32::WHITE,
+            c.on_accent,
         );
         p.text(
             save.center() + egui::vec2(sc(9.0), 0.0),
             egui::Align2::CENTER_CENTER,
             action(ActionId::SaveAs).zh,
             egui::FontId::proportional(sc(13.0)),
-            egui::Color32::WHITE,
+            c.on_accent,
         );
         if ui.rect_contains_pointer(save) && ui.input(|i| i.pointer.primary_clicked()) {
             self.commit(&ctx);
@@ -354,7 +399,12 @@ impl eframe::App for SaveApp {
 
 impl SaveApp {
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, rect: egui::Rect) {
-        let resp = ui.interact(rect, ui.id().with("hdr"), egui::Sense::click_and_drag());
+        let c = self.colors;
+        let resp = ui.interact(
+            rect,
+            ui.scope_id().with("hdr"),
+            egui::Sense::click_and_drag(),
+        );
         if resp.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
@@ -364,7 +414,7 @@ impl SaveApp {
             egui::Align2::LEFT_TOP,
             "保存图像",
             egui::FontId::proportional(sc(15.0)),
-            TEXT,
+            c.text,
         );
         let close = egui::Rect::from_min_size(
             rect.right_top() + egui::vec2(sc(-38.0), sc(6.0)),
@@ -375,11 +425,11 @@ impl SaveApp {
             p.rect_filled(
                 close,
                 egui::CornerRadius::same(sc(6.0) as u8),
-                egui::Color32::from_rgb(232, 90, 82),
+                c.danger,
             );
         }
         // 关闭：统一使用共享动作表的 Close 字形
-        let col = if hover { egui::Color32::WHITE } else { DIM };
+        let col = if hover { egui::Color32::WHITE } else { c.dim };
         p.text(
             close.center(),
             egui::Align2::CENTER_CENTER,
@@ -396,11 +446,12 @@ impl SaveApp {
         p.rect_filled(
             egui::Rect::from_min_size(rect.left_bottom(), egui::vec2(rect.width(), 1.0)),
             egui::CornerRadius::ZERO,
-            LINE,
+            c.line,
         );
     }
 
     fn preview(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let c = self.colors;
         let inner = rect.shrink(sc(12.0));
         let thumb = self.thumb.clone();
         let native = egui::vec2(self.frame.width as f32, self.frame.height as f32);
@@ -418,17 +469,17 @@ impl SaveApp {
             );
         }
         let (w0, h0) = (self.frame.width, self.frame.height);
-        let _ = (w0, h0);
         ui.painter().text(
             rect.left_bottom() + egui::vec2(sc(12.0), sc(-8.0)),
             egui::Align2::LEFT_BOTTOM,
             format!("原图 {w0} × {h0}"),
             egui::FontId::proportional(sc(11.5)),
-            DIM,
+            c.dim,
         );
     }
 
     fn panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, rect: egui::Rect) {
+        let c = self.colors;
         let inner = rect.shrink2(egui::vec2(sc(16.0), sc(12.0)));
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -436,36 +487,48 @@ impl SaveApp {
                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
             |ui| {
                 ui.set_min_width(inner.width());
-                label(ui, "保存位置");
+                label(ui, "保存位置", c.dim);
                 ui.horizontal(|ui| {
                     ui.add_sized(
-                        [ui.available_width() - sc(80.0), sc(26.0)],
+                        [ui.available_width() - sc(82.0), sc(26.0)],
                         egui::TextEdit::singleline(&mut self.dir).hint_text("选择文件夹"),
                     );
-                    let bw = sc(74.0);
-                    let btn = egui::Button::new(egui::RichText::new("浏览").size(sc(12.0)));
-                    let resp = ui.add_sized([bw, sc(26.0)], btn);
-                    // 文件夹图标手绘，省得依赖字体里的符号
-                    let ir = egui::Rect::from_min_size(
-                        egui::pos2(resp.rect.left() + sc(9.0), resp.rect.center().y - sc(5.0)),
-                        egui::vec2(sc(13.0), sc(10.0)),
+                    let bw = sc(76.0);
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(
+                        &IconId::FolderOpen.code().to_string(),
+                        0.0,
+                        egui::text::TextFormat {
+                            font_id: egui::FontId::new(
+                                sc(13.0),
+                                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+                            ),
+                            color: c.text,
+                            ..Default::default()
+                        },
                     );
-                    let ic = ui.painter();
-                    ic.rect_filled(
-                        egui::Rect::from_min_size(ir.left_top(), egui::vec2(sc(6.0), sc(3.0))),
-                        egui::CornerRadius::same(sc(1.0) as u8),
-                        DIM,
+                    job.append(
+                        " 浏览",
+                        0.0,
+                        egui::text::TextFormat {
+                            font_id: egui::FontId::proportional(sc(12.0)),
+                            color: c.text,
+                            ..Default::default()
+                        },
                     );
-                    ic.rect_filled(ir, egui::CornerRadius::same(sc(2.0) as u8), DIM);
+                    let resp = ui.add_sized([bw, sc(26.0)], egui::Button::new(job));
                     if resp.clicked() {
-                        if let Some(dir) = pick_folder() {
-                            self.dir = dir;
+                        if let Some(dir) = myco_core::shell::pick_folder(
+                            myco_core::shell::foreground_window(),
+                            "选择保存文件夹",
+                        ) {
+                            self.dir = dir.to_string_lossy().into_owned();
                         }
                     }
                 });
 
                 ui.add_space(8.0);
-                label(ui, "文件名");
+                label(ui, "文件名", c.dim);
                 ui.add_sized(
                     [ui.available_width(), sc(26.0)],
                     egui::TextEdit::singleline(&mut self.name),
@@ -473,7 +536,7 @@ impl SaveApp {
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    label(ui, "格式");
+                    label(ui, "格式", c.dim);
                     ui.add_space(6.0);
                     egui::ComboBox::from_id_salt("fmt")
                         .selected_text(self.fmt.label())
@@ -486,7 +549,7 @@ impl SaveApp {
                 });
 
                 ui.add_space(10.0);
-                label(ui, "调整大小");
+                label(ui, "调整大小", c.dim);
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.mode, Mode::Pixels, "像素");
                     ui.selectable_value(&mut self.mode, Mode::Percent, "百分比");
@@ -542,13 +605,13 @@ impl SaveApp {
                 };
                 ui.label(
                     egui::RichText::new(format!("输出 {tw} × {th}  ·  预估 {est}"))
-                        .color(DIM)
+                        .color(c.dim)
                         .size(sc(12.0)),
                 );
                 if let Some(err) = &self.err {
                     ui.label(
                         egui::RichText::new(err)
-                            .color(egui::Color32::from_rgb(196, 60, 52))
+                            .color(c.danger)
                             .size(sc(12.0)),
                     );
                 }
@@ -558,8 +621,8 @@ impl SaveApp {
     }
 }
 
-fn label(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).color(DIM).size(sc(11.5)));
+fn label(ui: &mut egui::Ui, text: &str, dim: egui::Color32) {
+    ui.label(egui::RichText::new(text).color(dim).size(sc(11.5)));
 }
 
 fn human_size(n: usize) -> String {
@@ -604,14 +667,18 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn style(ctx: &egui::Context) {
+fn style(ctx: &egui::Context, c: SaveColors) {
     // 窗口按物理像素开，渲染也按 1:1，避免二次放大
     ctx.set_pixels_per_point(1.0);
-    let mut visuals = egui::Visuals::light();
-    visuals.panel_fill = BG;
-    visuals.window_fill = CARD;
-    visuals.override_text_color = Some(TEXT);
-    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.35);
+    let mut visuals = if c.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.panel_fill = c.bg;
+    visuals.window_fill = c.card;
+    visuals.override_text_color = Some(c.text);
+    visuals.selection.bg_fill = c.accent.gamma_multiply(0.35);
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
     visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
     visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
@@ -634,7 +701,7 @@ fn make_thumb(ctx: &egui::Context, frame: &Frame, max: u32) -> Option<egui::Text
     );
     let small = resize(frame, w, h).ok()?;
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for px in small.bgra.chunks_exact(4) {
+    for px in small.bgra.as_chunks::<4>().0 {
         rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
     }
     let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
@@ -734,40 +801,6 @@ fn unique_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// 选目录：`SHBrowseForFolderW`，比拿「保存文件」对话框凑合着用正经得多。
-fn pick_folder() -> Option<String> {
-    unsafe {
-        let mut title_text = wide("选择保存文件夹");
-        let mut shown = vec![0u16; 260];
-        let mut bi: BROWSEINFOW = std::mem::zeroed();
-        bi.hwndOwner = std::ptr::null_mut();
-        bi.pszDisplayName = shown.as_mut_ptr();
-        bi.lpszTitle = title_text.as_mut_ptr();
-        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
-        let pidl = SHBrowseForFolderW(&bi);
-        if pidl.is_null() {
-            return None;
-        }
-        let mut path = vec![0u16; 260];
-        let ok = SHGetPathFromIDListW(pidl, path.as_mut_ptr());
-        CoTaskMemFree(pidl as *mut std::ffi::c_void);
-        if ok == 0 {
-            return None;
-        }
-        let end = path.iter().position(|c| *c == 0).unwrap_or(0);
-        let dir = String::from_utf16_lossy(&path[..end]);
-        if dir.is_empty() {
-            None
-        } else {
-            Some(dir)
-        }
-    }
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn near_cursor(w: f32, h: f32) -> [f32; 2] {
     unsafe {
         let mut pt = POINT { x: 0, y: 0 };
@@ -792,6 +825,7 @@ fn near_cursor(w: f32, h: f32) -> [f32; 2] {
 }
 
 fn main() -> Result<()> {
+    myco_core::logging::install_panic_hook("save");
     let mut src: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -805,6 +839,12 @@ fn main() -> Result<()> {
     let src = src.context("用法: myco-save <图片> [--out 结果文件]")?;
     let frame = load_png(&src.to_string_lossy()).context("读不到图片")?;
     let config = Config::load();
+    let ui_theme = if myco_core::shell::resolve_dark_theme(&config.theme) {
+        Theme::Dark
+    } else {
+        Theme::Light
+    };
+    let colors = SaveColors::from_theme(ui_theme);
 
     // 不声明 DPI 感知的话，125% 缩放下窗口会被系统虚拟化，
     // egui 按逻辑像素排出来的内容就会超出真实窗口。
@@ -812,7 +852,7 @@ fn main() -> Result<()> {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([W * k(), H * k()])
         .with_min_inner_size([sc(760.0), sc(460.0)])
         .with_decorations(false)
@@ -820,6 +860,13 @@ fn main() -> Result<()> {
         .with_resizable(true)
         .with_position(near_cursor(W * k(), H * k()))
         .with_title("保存图像");
+    if let Some((rgba, w, h)) = myco_core::shell::load_exe_icon_rgba(64) {
+        viewport = viewport.with_icon(Arc::new(egui::IconData {
+            rgba,
+            width: w,
+            height: h,
+        }));
+    }
 
     let options = eframe::NativeOptions {
         viewport,
@@ -829,7 +876,7 @@ fn main() -> Result<()> {
     eframe::run_native(
         "PickBoard 保存",
         options,
-        Box::new(move |cc| Ok(Box::new(SaveApp::new(cc, frame, &config, out)))),
+        Box::new(move |cc| Ok(Box::new(SaveApp::new(cc, frame, &config, out, colors)))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(())

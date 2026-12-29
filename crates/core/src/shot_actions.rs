@@ -213,14 +213,15 @@ fn key_name_of(raw: &str) -> Option<String> {
                 } else {
                     return None;
                 }
-            } else if let Some(n) = other.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
+            } else {
+                let n = other
+                    .strip_prefix('f')
+                    .and_then(|n| n.parse::<u32>().ok())?;
                 if (1..=12).contains(&n) {
                     format!("F{n}")
                 } else {
                     return None;
                 }
-            } else {
-                return None;
             }
         }
     };
@@ -389,7 +390,7 @@ impl BindingProfile {
                 continue;
             }
             if let Some(canon) = canonical_chord(spec) {
-                if global_canon.iter().any(|g| *g == canon) {
+                if global_canon.contains(&canon) {
                     out.push(format!("{} 的 {canon} 与全局热键冲突", action.zh()));
                 }
                 // 不静默注册新的全局键：Ctrl+1..9 等保留给面板/其他功能。
@@ -805,7 +806,7 @@ pub fn resolve(ctx: &InputContext, event: &InputEvent, profile: &BindingProfile)
         return match event {
             InputEvent::Wheel { delta } => Resolved::with_delta(
                 ShotAction::ScrollStep,
-                (0, (*delta).signum().max(-1).min(1)),
+                (0, (*delta).signum().clamp(-1, 1)),
             ),
             InputEvent::RightClick => Resolved::act(ShotAction::ExitScroll),
             InputEvent::Key { spec, .. } => {

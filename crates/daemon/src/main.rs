@@ -13,7 +13,7 @@ mod history;
 mod image_worker;
 mod incoming;
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 
@@ -155,18 +155,27 @@ const MENU_EXIT: usize = 3;
 const MENU_CAPTURE: usize = 4;
 const MENU_SETTINGS: usize = 5;
 const MENU_SHOT_DIR: usize = 6;
+const MENU_DELAY_3: usize = 7;
+const MENU_DELAY_5: usize = 8;
+const MENU_PIN_CLIP: usize = 9;
+const MENU_RESTORE_PIN: usize = 10;
 
 static TX: OnceLock<Sender<history::HistoryCmd>> = OnceLock::new();
 static CONFIG: OnceLock<Mutex<Config>> = OnceLock::new();
 static PAUSED: AtomicBool = AtomicBool::new(false);
 /// 主窗口句柄，给 IPC 线程 post 消息用。
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+type PendingNotify = (String, String, Option<String>);
 /// 待显示的托盘气泡（标题、正文、点击后要打开的路径）。
-static PENDING_NOTIFY: OnceLock<Mutex<Option<(String, String, Option<String>)>>> = OnceLock::new();
+static PENDING_NOTIFY: OnceLock<Mutex<Option<PendingNotify>>> = OnceLock::new();
 /// 上一次气泡要打开的路径，`NIN_BALLOONUSERCLICK` 时用。
 static LAST_NOTIFY_PATH: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 /// 配置唯一写入者的状态（当前值 + 修订号）。
 static CONFIG_SERVICE: OnceLock<Mutex<config_service::ConfigService>> = OnceLock::new();
+/// Explorer 重启时会广播 `TaskbarCreated`，收到后需重新添加托盘图标。
+static WM_TASKBARCREATED: AtomicU32 = AtomicU32::new(0);
+/// 首次启动标记：用于在托盘就绪后弹一次快捷键提示。
+static FIRST_RUN: AtomicBool = AtomicBool::new(false);
 /// 启动时配置不可信的原因（用于托盘提示）。
 static CONFIG_ERROR: OnceLock<String> = OnceLock::new();
 /// 剪贴板图片异步处理队列（消息线程只做快速 DIB 快照）。
@@ -190,6 +199,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn main() -> Result<()> {
+    myco_core::logging::install_panic_hook("daemon");
     let _ = paths::ensure_dirs();
 
     // 单实例：先抢互斥体，再把已有窗口叫起来。
@@ -211,6 +221,7 @@ fn main() -> Result<()> {
     let (config, config_bad) = match myco_core::config::load_strict() {
         myco_core::config::ConfigLoad::Loaded(cfg) => (cfg, None),
         myco_core::config::ConfigLoad::FirstRun => {
+            FIRST_RUN.store(true, Ordering::Relaxed);
             let cfg = Config::default();
             if let Err(err) = cfg.save() {
                 log_line(&format!("首次初始化配置失败: {err:#}"));
@@ -431,6 +442,18 @@ fn handle_inner(request: Request) -> Result<()> {
             echo_revoke(&hash, &text);
             Ok(())
         }
+        Request::StartDelayedCapture { delay_secs } => {
+            start_delayed_capture(delay_secs);
+            Ok(())
+        }
+        Request::PinClipboard => {
+            spawn_pin_clipboard();
+            Ok(())
+        }
+        Request::RestoreLastPin => {
+            restore_last_pin();
+            Ok(())
+        }
         Request::ReloadConfig => {
             post(WM_IPC_RELOAD);
             Ok(())
@@ -533,6 +556,7 @@ fn process_clipboard_image(job: image_worker::QueuedImage) {
         width: processed.width,
         height: processed.height,
         fingerprint: processed.stored_fingerprint,
+        source_app: job.source_app,
     });
 }
 
@@ -561,6 +585,58 @@ fn spawn_overlay() {
     }
     // 复制面板之前先把焦点还回去时用不到它，覆盖层自己会抢前台。
     let _ = std::process::Command::new(overlay).spawn();
+}
+
+/// 延时截图：在独立线程等待后启动覆盖层，不阻塞消息循环和热键响应。
+fn start_delayed_capture(delay_secs: u8) {
+    let secs = delay_secs.clamp(1, 30);
+    queue_notify(
+        "PickBoard 延时截图".to_owned(),
+        format!("{secs} 秒后自动冻结屏幕并开始截图…"),
+        None,
+    );
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(secs as u64));
+        spawn_overlay();
+    });
+}
+
+/// 把当前剪贴板内容（图片 / HEX 色值 / 文本）直接贴到桌面。
+fn spawn_pin_clipboard() {
+    let pin = paths::sibling_exe("myco-pin");
+    if !pin.exists() {
+        log_line("找不到 myco-pin.exe");
+        return;
+    }
+    let _ = std::process::Command::new(pin).arg("--clipboard").spawn();
+}
+
+/// 恢复最近一次关闭的贴图窗口。
+fn restore_last_pin() {
+    let state = paths::last_pin_path();
+    let Ok(raw) = std::fs::read_to_string(&state) else {
+        queue_notify(
+            "PickBoard 贴图".to_owned(),
+            "暂无可恢复的历史贴图".to_owned(),
+            None,
+        );
+        return;
+    };
+    let path = raw.trim();
+    if path.is_empty() || !std::path::Path::new(path).exists() {
+        queue_notify(
+            "PickBoard 贴图".to_owned(),
+            "上次关闭的贴图文件已不存在".to_owned(),
+            None,
+        );
+        return;
+    }
+    let pin = paths::sibling_exe("myco-pin");
+    if !pin.exists() {
+        log_line("找不到 myco-pin.exe");
+        return;
+    }
+    let _ = std::process::Command::new(pin).arg(path).spawn();
 }
 
 /// 上次异常退出可能留下没消费完的临时图：只清理自有命名且超过保护期的文件，
@@ -642,11 +718,26 @@ unsafe fn run_message_loop(config: &Config) -> Result<()> {
     }
     MAIN_HWND.store(hwnd as isize, Ordering::Relaxed);
 
+    let taskbar_msg_name = wide("TaskbarCreated");
+    WM_TASKBARCREATED.store(
+        RegisterWindowMessageW(taskbar_msg_name.as_ptr()),
+        Ordering::Relaxed,
+    );
+
     AddClipboardFormatListener(hwnd);
     register_hotkeys(hwnd, config);
     add_tray(hwnd);
     if CONFIG_ERROR.get().is_some() {
         balloon(hwnd, "PickBoard 配置不可信", "已暂停记录，原配置文件未改动");
+    } else if FIRST_RUN.load(Ordering::Relaxed) {
+        balloon(
+            hwnd,
+            "PickBoard 已就绪",
+            &format!(
+                "{} 剪贴板 · {} 截图 · {} 搜索",
+                config.hotkey, config.capture_hotkey, config.search_hotkey
+            ),
+        );
     }
     log_line("daemon 就绪");
 
@@ -821,9 +912,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_COMMAND => {
-            match (wparam & 0xFFFF) as usize {
+            match wparam & 0xFFFF {
                 MENU_OPEN => spawn_panel(&[]),
                 MENU_CAPTURE => spawn_overlay(),
+                MENU_DELAY_3 => start_delayed_capture(3),
+                MENU_DELAY_5 => start_delayed_capture(5),
+                MENU_PIN_CLIP => spawn_pin_clipboard(),
+                MENU_RESTORE_PIN => restore_last_pin(),
                 MENU_SETTINGS => spawn_panel(&["--settings"]),
                 MENU_SHOT_DIR => {
                     let dir = current_config().save_dir();
@@ -835,6 +930,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 MENU_PAUSE => {
                     let now = !PAUSED.load(Ordering::Relaxed);
                     PAUSED.store(now, Ordering::Relaxed);
+                    update_tray_tip(hwnd);
                 }
                 MENU_EXIT => {
                     DestroyWindow(hwnd);
@@ -863,11 +959,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             RemoveClipboardFormatListener(hwnd);
             UnregisterHotKey(hwnd, HOTKEY_PANEL);
             UnregisterHotKey(hwnd, HOTKEY_CAPTURE);
+            UnregisterHotKey(hwnd, HOTKEY_SEARCH);
             remove_tray(hwnd);
             PostQuitMessage(0);
             0
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        other => {
+            let created = WM_TASKBARCREATED.load(Ordering::Relaxed);
+            if created != 0 && other == created {
+                add_tray(hwnd);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }
 }
 
@@ -880,9 +984,12 @@ unsafe fn on_clipboard_update() {
     // 在读取任何内容之前先判断系统排除标记（ExcludeClipboardContentFromMonitorProcessing /
     // CanIncludeInClipboardHistory=0）和隐私规则；被排除的内容不解码、不落盘。
     let system_excluded = clipboard::is_history_excluded();
+    let source_app = shell::clipboard_source_app();
 
     if clipboard::has_files() {
-        if let Decision::Skip(reason) = rules.evaluate(ClipKind::Files, None, system_excluded) {
+        if let Decision::Skip(reason) =
+            rules.evaluate(ClipKind::Files, source_app.as_deref(), system_excluded)
+        {
             log_line(&format!(
                 "跳过{}内容入库: {reason}",
                 ClipKind::Files.label()
@@ -895,12 +1002,14 @@ unsafe fn on_clipboard_update() {
             if eat_echo(&hash, &joined) {
                 return;
             }
-            history_send(history::HistoryCmd::Files { files });
+            history_send(history::HistoryCmd::Files { files, source_app });
             return;
         }
     }
     if clipboard::has_image() {
-        if let Decision::Skip(reason) = rules.evaluate(ClipKind::Image, None, system_excluded) {
+        if let Decision::Skip(reason) =
+            rules.evaluate(ClipKind::Image, source_app.as_deref(), system_excluded)
+        {
             log_line(&format!(
                 "跳过{}内容入库: {reason}",
                 ClipKind::Image.label()
@@ -913,7 +1022,7 @@ unsafe fn on_clipboard_update() {
                 log_line("图片队列未就绪，已拒绝入队");
                 return;
             };
-            match queue.submit(snap.sequence, snap.dib) {
+            match queue.submit_with_source(snap.sequence, snap.dib, source_app) {
                 image_worker::EnqueueResult::Enqueued => {}
                 image_worker::EnqueueResult::TooLarge { bytes, limit } => {
                     let reason = format!(
@@ -939,7 +1048,9 @@ unsafe fn on_clipboard_update() {
             return;
         }
     }
-    if let Decision::Skip(reason) = rules.evaluate(ClipKind::Text, None, system_excluded) {
+    if let Decision::Skip(reason) =
+        rules.evaluate(ClipKind::Text, source_app.as_deref(), system_excluded)
+    {
         log_line(&format!("跳过{}内容入库: {reason}", ClipKind::Text.label()));
         return;
     }
@@ -961,6 +1072,7 @@ unsafe fn on_clipboard_update() {
             history_send(history::HistoryCmd::Text {
                 text,
                 max_bytes: config.max_text_kb * 1024,
+                source_app,
             });
         }
     }
@@ -993,11 +1105,19 @@ fn eat_echo(hash: &str, text: &str) -> bool {
 /// exe 里嵌的资源图标（见 build.rs），拿不到就退回系统默认。
 unsafe fn app_icon() -> HICON {
     let instance = GetModuleHandleW(std::ptr::null());
-    let icon = LoadIconW(instance, 1 as *const u16);
+    let icon = LoadIconW(instance, std::ptr::without_provenance::<u16>(1));
     if icon.is_null() {
         LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
     } else {
         icon
+    }
+}
+
+unsafe fn tray_tip_text() -> &'static str {
+    if PAUSED.load(Ordering::Relaxed) {
+        "PickBoard · 已暂停记录"
+    } else {
+        "PickBoard · 剪贴板 + 截图"
     }
 }
 
@@ -1009,12 +1129,18 @@ unsafe fn add_tray(hwnd: HWND) {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
     nid.hIcon = app_icon();
-
-    let tip = wide("PickBoard · 剪贴板 + 截图");
-    let n = tip.len().saturating_sub(1).min(nid.szTip.len() - 1);
-    nid.szTip[..n].copy_from_slice(&tip[..n]);
-
+    copy_utf16(&mut nid.szTip, tray_tip_text());
     Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+unsafe fn update_tray_tip(hwnd: HWND) {
+    let mut nid: NOTIFYICONDATAW = zero();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_TIP;
+    copy_utf16(&mut nid.szTip, tray_tip_text());
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
 unsafe fn remove_tray(hwnd: HWND) {
@@ -1083,6 +1209,12 @@ unsafe fn show_menu(hwnd: HWND) {
     }
     append_menu(menu, MENU_OPEN, "打开历史面板");
     append_menu(menu, MENU_CAPTURE, "截图");
+    append_menu(menu, MENU_DELAY_3, "延时截图（3 秒）");
+    append_menu(menu, MENU_DELAY_5, "延时截图（5 秒）");
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+    append_menu(menu, MENU_PIN_CLIP, "贴图（当前剪贴板）");
+    append_menu(menu, MENU_RESTORE_PIN, "恢复上次贴图");
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     append_menu(menu, MENU_SETTINGS, "设置...");
     append_menu(menu, MENU_SHOT_DIR, "打开截图目录");
     let pause_text = if PAUSED.load(Ordering::Relaxed) {
@@ -1116,15 +1248,7 @@ unsafe fn append_menu(menu: HMENU, id: usize, text: &str) {
 }
 
 pub fn log_line(message: &str) {
-    use std::io::Write;
-    let path = paths::log_path();
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "[{}] {}", myco_core::db::now_ts(), message);
-    }
+    myco_core::logging::log_line("daemon", message);
 }
 
 #[cfg(test)]

@@ -43,10 +43,11 @@ const ROW_ACTION_INSET: f32 = 4.0;
 /// 历史列表每页条数（滚动/选到底部时按需追加下一页）。
 const PAGE_LIMIT: usize = 300;
 
-/// 菜单宽度：168 太宽，扫一眼要走神。
-const MENU_W: f32 = 140.0;
+/// 菜单宽度：留足空间放下「贴图（当前剪贴板）」等快捷项。
+const MENU_W: f32 = 168.0;
 
 fn main() -> eframe::Result {
+    myco_core::logging::install_panic_hook("panel");
     let focus = parse_focus();
     let settings_mode = std::env::args().any(|a| a == "--settings");
     // 配置以 daemon 生效值为准（附带修订号）；daemon 不在时退回本地文件。
@@ -307,6 +308,7 @@ impl Filter {
         }
     }
 
+    #[allow(dead_code)]
     fn icon(self) -> char {
         action(self.action_id()).icon.code()
     }
@@ -349,11 +351,15 @@ enum Action {
     Ocr(String),
     /// 图片条目：另存为文件（弹出保存对话框）。
     SaveAs(String),
+    /// 图片条目：直接贴到桌面最上层（myco-pin）。
+    PinWindow(String),
     /// 图片条目：收藏到表情包。
     CollectEmoji(String),
     /// 表情直达输入框：Unicode 文本表情。
+    #[allow(dead_code)]
     PasteEmojiText(String),
     /// 表情直达输入框：图库里的图片路径。
+    #[allow(dead_code)]
     PasteEmojiImage(String),
 }
 
@@ -464,7 +470,7 @@ fn load_app_icon(size: i32) -> Option<egui::ColorImage> {
         let hinst = GetModuleHandleW(std::ptr::null());
         let hicon = LoadImageW(
             hinst,
-            1 as *const u16,
+            std::ptr::without_provenance::<u16>(1),
             IMAGE_ICON,
             size,
             size,
@@ -518,7 +524,7 @@ fn load_app_icon(size: i32) -> Option<egui::ColorImage> {
             return None;
         }
         // GDI 给的是 BGRA，egui 要 RGBA
-        for px in buf.chunks_exact_mut(4) {
+        for px in buf.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
         Some(egui::ColorImage::from_rgba_unmultiplied(
@@ -1053,6 +1059,7 @@ impl PanelApp {
             Action::CopyPath(index) => self.copy_path(index),
             Action::Ocr(path) => self.open_ocr(&path),
             Action::SaveAs(path) => self.save_image_as(&path),
+            Action::PinWindow(path) => self.open_pin_window(&path, ctx),
             Action::CollectEmoji(path) => self.collect_emoji(&path),
             Action::PasteEmojiText(text) => self.paste_emoji_content(paste::EmojiContent::Text(&text)),
             Action::PasteEmojiImage(path) => {
@@ -1068,6 +1075,22 @@ impl PanelApp {
                     Err(err) => self.error = Some(format!("批量删除失败: {err}")),
                 }
             }
+        }
+    }
+
+    /// 图片条目直接贴到桌面最上层（myco-pin）。
+    fn open_pin_window(&mut self, path: &str, ctx: &egui::Context) {
+        let exe = myco_core::paths::sibling_exe("myco-pin");
+        if !exe.exists() {
+            self.error = Some("找不到 myco-pin.exe".to_owned());
+            return;
+        }
+        match std::process::Command::new(exe).arg(path).spawn() {
+            Ok(_) => {
+                self.set_toast("已贴到屏幕");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => self.error = Some(format!("贴图启动失败: {err}")),
         }
     }
 
@@ -1646,6 +1669,7 @@ impl eframe::App for PanelApp {
                             RowClick::Delete(id) => action = Some(Action::Delete(id)),
                             RowClick::Ocr(path) => action = Some(Action::Ocr(path)),
                             RowClick::SaveAs(path) => action = Some(Action::SaveAs(path)),
+                            RowClick::PinWindow(path) => action = Some(Action::PinWindow(path)),
                             RowClick::CollectEmoji(path) => action = Some(Action::CollectEmoji(path)),
                             RowClick::Settings => open_settings = true,
                         }
@@ -1688,7 +1712,7 @@ impl eframe::App for PanelApp {
         // ---------------------------------------------------------------- 顶栏菜单
         if let Some(at) = self.menu_at {
             let mut close = false;
-            let area = egui::Area::new(egui::Id::new("top-menu"))
+            let area = egui::Area::new(egui::Id::NULL.with("top-menu"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(at)
                 .show(&ctx, |ui| {
@@ -1699,10 +1723,27 @@ impl eframe::App for PanelApp {
                         .inner_margin(egui::Margin::symmetric(6, 6))
                         .show(ui, |ui| {
                             ui.set_width(MENU_W);
-                            if menu_row(ui, icons::X_LG, "关闭面板（Esc）") {
+                            if menu_row(ui, icons::CROP, "开始截图") {
+                                let _ = myco_core::ipc::call(&myco_core::ipc::Request::StartCapture);
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 close = true;
                             }
+                            if menu_row(
+                                ui,
+                                pickboard_ui_kit::IconId::PinWindow.code(),
+                                "贴图（当前剪贴板）",
+                            ) {
+                                let _ =
+                                    myco_core::ipc::call(&myco_core::ipc::Request::PinClipboard);
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                close = true;
+                            }
+                            if menu_row(ui, icons::UNDO, "恢复上次贴图") {
+                                let _ =
+                                    myco_core::ipc::call(&myco_core::ipc::Request::RestoreLastPin);
+                                close = true;
+                            }
+                            ui.separator();
                             if menu_row(ui, icons::GEAR, "设置…") {
                                 open_settings = true;
                                 close = true;
@@ -1753,7 +1794,7 @@ impl eframe::App for PanelApp {
         if let Some((at, id)) = self.row_menu {
             let item = self.items.iter().find(|i| i.id == id).cloned();
             let mut close = false;
-            let area = egui::Area::new(egui::Id::new("row-menu"))
+            let area = egui::Area::new(egui::Id::NULL.with("row-menu"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(at)
                 .show(&ctx, |ui| {
@@ -1797,6 +1838,9 @@ impl eframe::App for PanelApp {
                                         RowClick::SaveAs(path) => {
                                             self.run_action(Action::SaveAs(path), &ctx);
                                         }
+                                        RowClick::PinWindow(path) => {
+                                            self.run_action(Action::PinWindow(path), &ctx);
+                                        }
                                         RowClick::CollectEmoji(path) => {
                                             self.run_action(Action::CollectEmoji(path), &ctx);
                                         }
@@ -1824,7 +1868,7 @@ impl eframe::App for PanelApp {
             let gizmo = egui::vec2(24.0, 24.0);
             let origin = egui::pos2(r.right() - gizmo.x - 6.0, r.bottom() - gizmo.y - 6.0);
             let mut want: Option<egui::Vec2> = None;
-            egui::Area::new(egui::Id::new("resize-grip"))
+            egui::Area::new(egui::Id::NULL.with("resize-grip"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(origin)
                 .show(&ctx, |ui| {
@@ -2043,6 +2087,8 @@ enum RowClick {
     Ocr(String),
     /// 图片：另存为。
     SaveAs(String),
+    /// 图片：贴到屏幕。
+    PinWindow(String),
     /// 图片：收藏到表情包。
     CollectEmoji(String),
     Settings,
@@ -2109,7 +2155,7 @@ impl PanelApp {
         let mut drew_thumb = false;
         if matches!(item.kind, ItemKind::Image) {
             if let Some(texture) = self.texture_for(ui.ctx(), &item) {
-                let native = texture.size_vec2();
+                let native = texture.resolution_vec2();
                 let scale = (thumb.width() / native.x.max(1.0))
                     .min(thumb.height() / native.y.max(1.0))
                     .max(0.01);
@@ -2531,7 +2577,7 @@ impl PanelApp {
 
         // 遮罩：把底下的列表挡住，避免误点
         let mut dismiss = false;
-        egui::Area::new(egui::Id::new("clear-mask"))
+        egui::Area::new(egui::Id::NULL.with("clear-mask"))
             .order(egui::Order::Foreground)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
@@ -2564,7 +2610,7 @@ impl PanelApp {
         let mut do_clear = false;
 
         let at = egui::pos2(screen.center().x - W / 2.0, screen.center().y - 180.0);
-        egui::Area::new(egui::Id::new("clear-dialog"))
+        egui::Area::new(egui::Id::NULL.with("clear-dialog"))
             .order(egui::Order::Foreground)
             .fixed_pos(at)
             .show(ctx, |ui| {
@@ -2759,6 +2805,7 @@ enum RowQuick {
     More,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowAction {
     Ocr,
@@ -2798,7 +2845,7 @@ fn format_thousands(n: u32) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -2825,7 +2872,7 @@ fn image_meta(preview: &str) -> Option<String> {
     ))
 }
 
-/// 列表行的标题与副标题：图片显示「区域截图 + 尺寸·PNG」，其余显示预览 +「类型 · 时间」。
+/// 列表行的标题与副标题：图片显示「区域截图 + 尺寸·PNG」，其余显示预览 +「类型 · 来源 · 时间」。
 fn row_texts(item: &ClipItem) -> (String, String) {
     let when = ago(item.created_at);
     match item.kind {
@@ -2836,13 +2883,22 @@ fn row_texts(item: &ClipItem) -> (String, String) {
         }
         _ => {
             let title = item.preview.replace(['\n', '\r'], " ");
-            (title, format!("{} · {when}", item.kind.label()))
+            let src = item
+                .source_app
+                .as_deref()
+                .map(|s| s.trim().trim_end_matches(".exe").trim_end_matches(".EXE"))
+                .filter(|s| !s.is_empty());
+            let meta = match src {
+                Some(app) => format!("{} · {app} · {when}", item.kind.label()),
+                None => format!("{} · {when}", item.kind.label()),
+            };
+            (title, meta)
         }
     }
 }
 
 /// 行菜单/右键菜单的共用内容。
-/// 文字：粘贴/复制/置顶/删除；图片：另存为/识别文字/收藏到表情包/置顶/删除；
+/// 文字：粘贴/复制/置顶/删除；图片：贴图/另存为/识别文字/收藏到表情包/置顶/删除；
 /// 文件：粘贴/复制/复制路径/置顶/删除。
 fn row_menu_items(
     ui: &mut egui::Ui,
@@ -2865,14 +2921,22 @@ fn row_menu_items(
         picked = Some(RowClick::CopyPath);
         ui.close();
     }
-    // 图片专属：另存为 / 识别文字 / 收藏到表情包（复用截图工具栏的 OCR 能力）
+    // 图片专属：贴到屏幕 / 另存为 / 识别文字 / 收藏到表情包
     if kind == ItemKind::Image {
         if let Some(path) = blob_path.filter(|p| !p.is_empty()) {
+            if menu_row(
+                ui,
+                pickboard_ui_kit::IconId::PinWindow.code(),
+                "贴到屏幕（贴图）",
+            ) {
+                picked = Some(RowClick::PinWindow(path.to_owned()));
+                ui.close();
+            }
             if menu_row(ui, icons::SAVE, "另存为…") {
                 picked = Some(RowClick::SaveAs(path.to_owned()));
                 ui.close();
             }
-            if menu_row(ui, icons::SCISSORS, "识别文字（OCR）") {
+            if menu_row(ui, pickboard_ui_kit::IconId::Ocr.code(), "识别文字（OCR）") {
                 picked = Some(RowClick::Ocr(path.to_owned()));
                 ui.close();
             }
@@ -2980,7 +3044,7 @@ impl PanelApp {
             .max_height((ui.available_height() - 22.0).max(80.0))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-                let rows = (BUILTIN_EMOJI.len() + cols - 1) / cols;
+                let rows = BUILTIN_EMOJI.len().div_ceil(cols);
                 for row in 0..rows {
                     ui.horizontal(|ui| {
                         for col in 0..cols {
@@ -3175,7 +3239,7 @@ impl PanelApp {
             .max_height((ui.available_height() - 24.0).max(60.0))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-                let rows = (self.emoji_items.len() + cols - 1) / cols;
+                let rows = self.emoji_items.len().div_ceil(cols);
                 for row in 0..rows {
                     ui.horizontal(|ui| {
                         for col in 0..cols {
@@ -3213,7 +3277,7 @@ impl PanelApp {
                                     )
                                 });
                             let inner = rect.shrink(8.0);
-                            let native = tex.size_vec2();
+                            let native = tex.resolution_vec2();
                             let k = (inner.width() / native.x)
                                 .min(inner.height() / native.y)
                                 .min(1.0);
@@ -3267,7 +3331,7 @@ impl PanelApp {
                             );
                             let resp = resp.on_hover_text(tip);
                             if resp.clicked() {
-                                if resp.hover_pos().map_or(false, |pos| {
+                                if resp.hover_pos().is_some_and(|pos| {
                                     pos.x > rect.right() - 22.0 && pos.y < rect.top() + 22.0
                                 }) {
                                     delete_now = Some(item.path.clone());

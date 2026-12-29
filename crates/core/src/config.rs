@@ -55,6 +55,8 @@ pub struct Config {
     pub image_format: String,
     /// jpg 质量（1-100）。
     pub jpg_quality: u8,
+    /// 截图时是否包含系统鼠标指针。
+    pub include_cursor: bool,
     /// 覆盖层未选中区域的遮罩浓度（0-0.9）。
     pub overlay_dim: f32,
     /// 历史库图片的最长边上限（像素），超了降到该值再入库；0 = 不限制。
@@ -165,6 +167,7 @@ impl Default for Config {
             copy_path_after_save: false,
             image_format: "png".to_string(),
             jpg_quality: 92,
+            include_cursor: false,
             overlay_dim: 0.45,
             image_max_px: 4096,
             emoji_max_px: 256,
@@ -233,15 +236,16 @@ impl Config {
     /// 0.2 原习惯的绑定基线：旧配置缺字段时按这份基线补齐，
     /// 再叠加文件里已存在的字段（因此用户改过的键不会被覆盖）。
     pub fn legacy_default() -> Self {
-        let mut cfg = Config::default();
-        cfg.shot_profile = "legacy".to_string();
-        cfg.key_shot_pin = "Ctrl+P".to_string();
-        cfg.key_shot_scroll = "Ctrl+Shift+S".to_string();
-        cfg.key_shot_quick_save = String::new();
-        cfg.key_shot_ocr = String::new();
-        cfg.key_shot_screen = String::new();
-        cfg.shot_bindings_prev = String::new();
-        cfg
+        Config {
+            shot_profile: "legacy".to_string(),
+            key_shot_pin: "Ctrl+P".to_string(),
+            key_shot_scroll: "Ctrl+Shift+S".to_string(),
+            key_shot_quick_save: String::new(),
+            key_shot_ocr: String::new(),
+            key_shot_screen: String::new(),
+            shot_bindings_prev: String::new(),
+            ..Config::default()
+        }
     }
 
     /// 读取有效配置；读不到或不合法时退回默认值（只读消费者使用，不写盘）。
@@ -255,6 +259,21 @@ impl Config {
     pub fn save(&self) -> Result<()> {
         paths::ensure_dirs()?;
         save_atomic_block(&paths::config_path(), self)
+    }
+
+    /// 把当前配置导出为可读 TOML 文件（供备份或跨设备迁移）。
+    pub fn export_to(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).context("创建导出目录失败")?;
+        }
+        save_atomic_block(path, self)
+    }
+
+    /// 从 TOML 文件导入并校验配置，缺失字段按基线补齐。
+    pub fn import_from(path: &Path) -> Result<Config> {
+        let raw = std::fs::read_to_string(path).context("读取导入文件失败")?;
+        from_toml(&raw)
     }
 
     /// 取值范围与快捷键合法性检查（补丁合并与配置读取共用）。

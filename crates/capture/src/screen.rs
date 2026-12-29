@@ -76,8 +76,13 @@ impl Frame {
     }
 }
 
-/// 抓整个虚拟桌面。失败（HDR / 独占全屏黑屏）时由调用方决定是否走 WGC。
+/// 抓整个虚拟桌面（默认不含光标）。失败（HDR / 独占全屏黑屏）时由调用方决定是否走回退。
 pub fn capture_screen() -> Result<Frame> {
+    capture_screen_with_options(false)
+}
+
+/// 抓整个虚拟桌面，可选是否把当前系统鼠标指针一并画入冻结帧。
+pub fn capture_screen_with_options(include_cursor: bool) -> Result<Frame> {
     let rect = virtual_screen();
     if rect.width <= 0 || rect.height <= 0 {
         bail!("拿不到屏幕尺寸");
@@ -136,6 +141,10 @@ pub fn capture_screen() -> Result<Frame> {
             SRCCOPY | CAPTUREBLT,
         );
 
+        if ok != 0 && include_cursor {
+            draw_system_cursor(mem_dc, rect.x, rect.y);
+        }
+
         // 注意：像素必须在 DeleteObject 之前拷出来——DIB 一旦删除，
         // CreateDIBSection 给的那块内存就跟着释放了，再读就是野指针（实测会 AV 崩在 memcpy）。
         let len = width as usize * height as usize * 4;
@@ -160,9 +169,49 @@ pub fn capture_screen() -> Result<Frame> {
     }
 }
 
-/// 抓屏回退：HDR / 独占全屏时 BitBlt 只给黑屏，这里退到抓前台窗口。
+/// 把当前可见的系统鼠标指针按 hotspot 偏移绘制到抓取 DC 上。
+unsafe fn draw_system_cursor(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    origin_x: i32,
+    origin_y: i32,
+) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+    };
+
+    let mut ci: CURSORINFO = std::mem::zeroed();
+    ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+    if GetCursorInfo(&mut ci) == 0 || (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor.is_null() {
+        return;
+    }
+    let mut ii: ICONINFO = std::mem::zeroed();
+    let (hx, hy) = if GetIconInfo(ci.hCursor, &mut ii) != 0 {
+        if !ii.hbmMask.is_null() {
+            DeleteObject(ii.hbmMask);
+        }
+        if !ii.hbmColor.is_null() {
+            DeleteObject(ii.hbmColor);
+        }
+        (ii.xHotspot as i32, ii.yHotspot as i32)
+    } else {
+        (0, 0)
+    };
+    DrawIconEx(
+        hdc,
+        ci.ptScreenPos.x - origin_x - hx,
+        ci.ptScreenPos.y - origin_y - hy,
+        ci.hCursor,
+        0,
+        0,
+        0,
+        std::ptr::null_mut(),
+        DI_NORMAL,
+    );
+}
+
+/// 抓屏回退：HDR / 独占全屏时 BitBlt 只给黑屏，优先按 Z 序多窗合成整桌面，失败再退回前台窗口。
 pub fn capture_screen_wgc() -> Result<Frame> {
-    crate::fallback::capture_window_best()
+    crate::fallback::capture_desktop_composited().or_else(|_| crate::fallback::capture_window_best())
 }
 
 /// 存成 PNG。
@@ -170,7 +219,7 @@ pub fn save_png(frame: &Frame, path: &str) -> Result<()> {
     save_image(frame, path, "png", 92)
 }
 
-/// 按扩展名存 png / jpg。
+/// 按扩展名存 png / jpg / bmp。
 pub fn save_image(frame: &Frame, path: &str, format: &str, quality: u8) -> Result<()> {
     let buffer = to_rgba(frame);
     if let Some(dir) = std::path::Path::new(path).parent() {
@@ -183,15 +232,21 @@ pub fn save_image(frame: &Frame, path: &str, format: &str, quality: u8) -> Resul
         let mut encoder =
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, quality.clamp(1, 100));
         encoder.encode_image(&rgb).context("写 JPEG 失败")?;
+    } else if format.eq_ignore_ascii_case("bmp") {
+        let rgb = image::DynamicImage::ImageRgba8(buffer).to_rgb8();
+        rgb.save_with_format(path, image::ImageFormat::Bmp)
+            .context("写 BMP 失败")?;
     } else {
-        buffer.save(path).context("写 PNG 失败")?;
+        buffer
+            .save_with_format(path, image::ImageFormat::Png)
+            .context("写 PNG 失败")?;
     }
     Ok(())
 }
 
 pub fn to_rgba(frame: &Frame) -> image::RgbaImage {
     let mut rgba = Vec::with_capacity(frame.width as usize * frame.height as usize * 4);
-    for px in frame.bgra.chunks_exact(4) {
+    for px in frame.bgra.as_chunks::<4>().0 {
         rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
     }
     image::RgbaImage::from_raw(frame.width, frame.height, rgba)

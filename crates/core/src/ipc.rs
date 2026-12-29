@@ -81,6 +81,14 @@ pub enum Request {
         hash: String,
         text: String,
     },
+    /// 延时截图（秒）：daemon 异步倒计时后拉起覆盖层。
+    StartDelayedCapture {
+        delay_secs: u8,
+    },
+    /// 直接把当前剪贴板（图片 / 色值 / 文本）贴到屏幕。
+    PinClipboard,
+    /// 恢复最近一次关闭的贴图窗口。
+    RestoreLastPin,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

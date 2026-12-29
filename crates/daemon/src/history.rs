@@ -18,9 +18,11 @@ pub enum HistoryCmd {
     Text {
         text: String,
         max_bytes: usize,
+        source_app: Option<String>,
     },
     Files {
         files: Vec<String>,
+        source_app: Option<String>,
     },
     Image {
         png: Vec<u8>,
@@ -36,6 +38,7 @@ pub enum HistoryCmd {
         width: u32,
         height: u32,
         fingerprint: String,
+        source_app: Option<String>,
     },
     TogglePin {
         id: i64,
@@ -146,14 +149,18 @@ pub fn store_image(
 
 fn apply(store: &Store, blobs_dir: &Path, cmd: HistoryCmd) {
     match cmd {
-        HistoryCmd::Text { text, max_bytes } => {
+        HistoryCmd::Text {
+            text,
+            max_bytes,
+            source_app,
+        } => {
             let capped = truncate_utf8(&text, max_bytes);
             if !capped.is_empty() {
-                let _ = store.insert_text(ItemKind::Text, capped, None);
+                let _ = store.insert_text(ItemKind::Text, capped, source_app.as_deref());
             }
         }
-        HistoryCmd::Files { files } => {
-            let _ = store.insert_files(&files, None);
+        HistoryCmd::Files { files, source_app } => {
+            let _ = store.insert_files(&files, source_app.as_deref());
         }
         HistoryCmd::Image {
             png,
@@ -172,14 +179,16 @@ fn apply(store: &Store, blobs_dir: &Path, cmd: HistoryCmd) {
             width,
             height,
             fingerprint,
+            source_app,
         } => {
             if let Some(stored) = save_blob_hashed(blobs_dir, &fingerprint, &png) {
-                let _ = store.insert_image_prehashed(
+                let _ = store.insert_image_prehashed_with_source(
                     &fingerprint,
                     png.len() as i64,
                     &stored,
                     width,
                     height,
+                    source_app.as_deref(),
                 );
             }
         }
@@ -318,11 +327,13 @@ mod tests {
         h.tx.send(HistoryCmd::Text {
             text: "alpha".into(),
             max_bytes: 1024,
+            source_app: None,
         })
         .unwrap();
         h.tx.send(HistoryCmd::Text {
             text: "beta".into(),
             max_bytes: 1024,
+            source_app: None,
         })
         .unwrap();
         h.sync();
@@ -405,11 +416,13 @@ mod tests {
         h.tx.send(HistoryCmd::Text {
             text: "one".into(),
             max_bytes: 1024,
+            source_app: None,
         })
         .unwrap();
         h.tx.send(HistoryCmd::Text {
             text: "two".into(),
             max_bytes: 1024,
+            source_app: None,
         })
         .unwrap();
         h.sync();
@@ -452,6 +465,7 @@ mod tests {
             h.tx.send(HistoryCmd::Text {
                 text: t.into(),
                 max_bytes: 1024,
+                source_app: None,
             })
             .unwrap();
         }
@@ -503,6 +517,7 @@ mod tests {
             h.tx.send(HistoryCmd::Text {
                 text: t.into(),
                 max_bytes: 1024,
+                source_app: None,
             })
             .unwrap();
         }
@@ -543,6 +558,7 @@ mod tests {
         h.tx.send(HistoryCmd::Text {
             text: "new".into(),
             max_bytes: 1024,
+            source_app: None,
         })
         .unwrap();
         h.sync();

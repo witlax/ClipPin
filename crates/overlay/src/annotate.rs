@@ -7,10 +7,10 @@ use myco_capture::dib::Dib;
 use windows_sys::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     AlphaBlend, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
-    GetStockObject, HDC, LineTo, MoveToEx, Polygon, Polyline, Rectangle, SelectObject, SetBkMode,
-    SetTextColor, TextOutW, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_TOP, DT_WORDBREAK, FW_BOLD, HOLLOW_BRUSH,
-    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+    GetStockObject, LineTo, MoveToEx, Polygon, Polyline, Rectangle, SelectObject, SetBkMode,
+    SetTextColor, TextOutW, AC_SRC_ALPHA, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_TOP, DT_WORDBREAK, FW_BOLD, HDC,
+    HOLLOW_BRUSH, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +172,8 @@ impl Shape {
         }
     }
 
-    /// 贴纸：把 RGBA 按目标尺寸缩放后 AlphaBlend 到画布（ centers on `a` ）。
+    /// 贴纸：把 RGBA 按目标尺寸缩放后 AlphaBlend 到画布（centers on `a`）。
+    /// 透明 PNG 必须预乘 alpha 并使用 `AC_SRC_ALPHA`，否则透明区域会变黑块。
     unsafe fn draw_sticker(&self, hdc: HDC, offset: (i32, i32)) {
         let Some(s) = &self.sticker else { return };
         let (sw, sh) = self.sticker_side();
@@ -180,12 +181,14 @@ impl Shape {
         let x = cx - sw / 2;
         let y = cy - sh / 2;
         if let Ok(src) = myco_capture::dib::Dib::new(s.w.max(1), s.h.max(1)) {
-            src.copy_from(&s.bgra);
+            let mut premul = (*s.bgra).clone();
+            myco_capture::dib::premultiply(&mut premul);
+            src.copy_from(&premul);
             let blend = BLENDFUNCTION {
                 BlendOp: 0,
                 BlendFlags: 0,
                 SourceConstantAlpha: 255,
-                AlphaFormat: 0,
+                AlphaFormat: AC_SRC_ALPHA as u8,
             };
             AlphaBlend(hdc, x, y, sw, sh, src.dc, 0, 0, s.w as i32, s.h as i32, blend);
         }
@@ -442,6 +445,7 @@ pub fn label(hdc: HDC, x: i32, y: i32, text: &str, size: i32, color: [u8; 3]) {
 }
 
 /// 在矩形里居中画一行文字（工具栏按钮标签用）。
+#[allow(dead_code)]
 pub fn text_in_rect(hdc: HDC, rect: RECT, text: &str, size: i32, color: [u8; 3]) {
     unsafe {
         let font = make_font(size);

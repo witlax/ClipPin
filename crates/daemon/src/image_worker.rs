@@ -21,6 +21,8 @@ pub struct QueuedImage {
     pub sequence: u32,
     /// 消息线程拷下来的原始 CF_DIB 字节。
     pub dib: Vec<u8>,
+    /// 来源应用进程名（如 `chrome.exe`），供历史记录展示。
+    pub source_app: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,10 +144,21 @@ impl SharedQueue {
 
     /// 提交一张快照（分配单调 id），立即返回限流结果。
     pub fn submit(&self, sequence: u32, dib: Vec<u8>) -> EnqueueResult {
+        self.submit_with_source(sequence, dib, None)
+    }
+
+    /// 提交带来源应用名的快照（分配单调 id），立即返回限流结果。
+    pub fn submit_with_source(
+        &self,
+        sequence: u32,
+        dib: Vec<u8>,
+        source_app: Option<String>,
+    ) -> EnqueueResult {
         let job = QueuedImage {
             id: self.next_job_id(),
             sequence,
             dib,
+            source_app,
         };
         self.submit_job(job)
     }
@@ -231,6 +244,7 @@ mod tests {
             id,
             sequence: seq,
             dib: vec![0u8; bytes],
+            source_app: None,
         }
     }
 
@@ -393,6 +407,7 @@ mod tests {
             .send(HistoryCmd::Text {
                 text: "text while image worker is busy".into(),
                 max_bytes: 4096,
+                source_app: None,
             })
             .unwrap();
         let (sync_tx, sync_rx) = mpsc::channel();

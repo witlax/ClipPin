@@ -1,6 +1,9 @@
 target/
+dist/
 **/*.rs.bk
+**/*.rs.broken
 *.pdb
+*.log
 *.db
 *.db-wal
 *.db-shm

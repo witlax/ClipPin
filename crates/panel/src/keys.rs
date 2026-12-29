@@ -56,15 +56,13 @@ pub fn pressed(ctx: &egui::Context, b: &Binding) -> bool {
                         return true;
                     }
                 }
-                egui::Event::Cut => {
-                    if b.key == egui::Key::X && same_mods(bare_ctrl(), b.mods) {
-                        return true;
-                    }
+                egui::Event::Cut if b.key == egui::Key::X && same_mods(bare_ctrl(), b.mods) => {
+                    return true;
                 }
-                egui::Event::Paste(_) => {
-                    if b.key == egui::Key::V && same_mods(bare_ctrl(), b.mods) {
-                        return true;
-                    }
+                egui::Event::Paste(_)
+                    if b.key == egui::Key::V && same_mods(bare_ctrl(), b.mods) =>
+                {
+                    return true;
                 }
                 _ => {}
             }
