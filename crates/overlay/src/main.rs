@@ -3525,10 +3525,26 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                 );
             }
             for glyph in &d.glyphs {
-                glass::icon_in(hdc, glyph.ch, glyph.rect, glyph.size, glyph.rgb);
+                glass::blend_icon(
+                    bits,
+                    stride,
+                    w,
+                    h,
+                    glyph.ch,
+                    glyph.rect,
+                    glyph.size,
+                    glyph.rgb,
+                );
             }
             for text in &d.texts {
-                glass::caption(hdc, text.rect, &text.body, text.size, text.rgb);
+                glass::caption_aligned(
+                    hdc,
+                    text.rect,
+                    &text.body,
+                    text.size,
+                    text.rgb,
+                    text.left_align,
+                );
             }
             for img in &d.images {
                 draw_image_scaled(hdc, img.rect, &img.bgra, img.w, img.h);

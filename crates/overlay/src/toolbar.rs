@@ -418,7 +418,7 @@ pub fn compute_layout(
         let row_h = m.px(32.0);
         let row_gap = m.px(2.0);
         let pop_pad = m.px(6.0);
-        let menu_w = m.px(158.0);
+        let menu_w = m.px(144.0);
         let anchor_x = items
             .iter()
             .find(|(b, _)| match group {
@@ -755,6 +755,7 @@ pub struct Text {
     pub body: String,
     pub size: i32,
     pub rgb: [u8; 3],
+    pub left_align: bool,
 }
 
 /// 一张要贴到画布上的图片（贴纸缩略图 / 已放置的贴纸）。
@@ -803,8 +804,8 @@ pub fn build(app: &App) -> Option<Draw> {
     let m = Metrics::new(bar.scale);
     let radius_btn = m.px(7.0);
     let radius_surface = m.px(12.0);
-    let glyph_size = m.px(Metrics::ICON + 1.5);
-    let glyph_small = m.px(Metrics::ICON_SMALL + 1.0);
+    let glyph_size = m.px(19.5);
+    let glyph_small = m.px(16.5);
     if std::env::var("CLIPPIN_BAR_DEBUG").is_ok() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -890,15 +891,16 @@ pub fn build(app: &App) -> Option<Draw> {
                     let fg = if active || hovered { ACCENT } else { FG };
                     d.glyph(
                         icon,
-                        (r.0 + m.px(8.0), r.1, r.0 + m.px(8.0) + glyph_small, r.3),
+                        (r.0 + m.px(10.0), r.1, r.0 + m.px(10.0) + glyph_small, r.3),
                         glyph_small,
                         fg,
                     );
                     d.texts.push(Text {
-                        rect: (r.0 + m.px(32.0), r.1, r.2 - m.px(6.0), r.3),
+                        rect: (r.0 + m.px(36.0), r.1, r.2 - m.px(8.0), r.3),
                         body: label_txt.to_owned(),
                         size: m.px(Metrics::FONT_SECONDARY),
                         rgb: fg,
+                        left_align: true,
                     });
                 }
             }
@@ -947,7 +949,7 @@ pub fn build(app: &App) -> Option<Draw> {
             d.glyph(
                 action(ActionId::Copy).icon.code(),
                 *r,
-                glyph_size,
+                m.px(17.5),
                 [255, 255, 255],
             );
             continue;
@@ -1127,6 +1129,7 @@ pub fn build(app: &App) -> Option<Draw> {
                         body,
                         size: m.px(12.0),
                         rgb: if editing || hovered { ACCENT } else { FG },
+                        left_align: false,
                     });
                 }
                 Btn::Opt(
@@ -1157,6 +1160,7 @@ pub fn build(app: &App) -> Option<Draw> {
                         body: text.to_owned(),
                         size: m.px(12.0),
                         rgb: if active || hovered { ACCENT } else { FG },
+                        left_align: false,
                     });
                 }
                 Btn::Slider => {
@@ -1254,6 +1258,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     body: tip,
                     size: text_size,
                     rgb: FG,
+                    left_align: false,
                 });
             }
         }

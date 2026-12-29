@@ -114,19 +114,19 @@ pub const TOOLBAR_ITEM_KEYS: [&str; 23] = [
     "rect",
     "ellipse",
     "spotlight",
-    "arrow",
     "pen",
     "highlight",
-    "mosaic",
-    "eraser",
+    "arrow",
     "text",
     "number",
+    "mosaic",
+    "eraser",
     "picker",
     "sticker",
     "undo",
     "redo",
-    "ocr",
     "scroll",
+    "ocr",
     "pin",
     "save",
     "close",
@@ -135,8 +135,8 @@ pub const TOOLBAR_ITEM_KEYS: [&str; 23] = [
     "collect_folder",
 ];
 
-/// 默认按钮顺序：全部显示（开发构建与首次运行都用它）。
-pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,spotlight,arrow,pen,highlight,mosaic,eraser,text,number,picker,sticker,undo,redo,ocr,scroll,pin,save,close,copy,collect_emoji,collect_folder";
+/// 默认按钮顺序：全部显示（对齐 PixPin 布局顺序）。
+pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,spotlight,pen,highlight,arrow,text,number,mosaic,eraser,picker,sticker,undo,redo,scroll,ocr,pin,save,close,copy,collect_emoji,collect_folder";
 
 /// 工具栏按钮的中文名（设置页用；core 不依赖任何 UI crate）。
 pub fn toolbar_item_label(key: &str) -> &'static str {

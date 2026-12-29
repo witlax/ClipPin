@@ -5,13 +5,15 @@
 //! 覆盖层的画布本来就是一块可直接写的 DIB，直接在像素上混合更快、更可控：
 //! 一次内存遍历就得到圆角 + 抗锯齿 + 任意透明度，不依赖 GDI 的色彩语义。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use clippin_capture::dib::Dib;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
     AddFontMemResourceEx, CreateFontW, DeleteObject, DrawTextW, SelectObject, SetBkMode,
-    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    FW_NORMAL, HDC, HFONT, OUT_TT_PRECIS, TRANSPARENT,
+    SetTextColor, ANTIALIASED_QUALITY, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, FW_NORMAL, HDC, HFONT, OUT_TT_PRECIS, TRANSPARENT,
 };
 
 pub type Rect = (i32, i32, i32, i32);
@@ -115,7 +117,162 @@ fn font(len: i32) -> HFONT {
     font
 }
 
-/// 在矩形中心画一个图标字形。
+/// 4×4 超采样灰度抗锯齿字形遮罩（按 `(char, size)` 缓存一次，后续每帧直接真 alpha 混合）。
+struct GlyphMask {
+    w: i32,
+    h: i32,
+    alpha: Vec<u8>,
+}
+
+fn rasterize_glyph_4x(ch: char, size: i32) -> Option<GlyphMask> {
+    const SS: i32 = 4;
+    let out_w = (size + 8).clamp(12, 96);
+    let out_h = (size + 8).clamp(12, 96);
+    let hi_w = (out_w * SS) as u32;
+    let hi_h = (out_h * SS) as u32;
+    let mut dib = Dib::new(hi_w, hi_h).ok()?;
+    dib.bits_mut().fill(0);
+
+    let face: Vec<u16> = FAMILY.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let f = CreateFontW(
+            -(size.max(8) * SS),
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_TT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            ANTIALIASED_QUALITY as u32,
+            DEFAULT_PITCH as u32,
+            face.as_ptr(),
+        );
+        if f.is_null() {
+            return None;
+        }
+        let old = SelectObject(dib.dc, f);
+        SetBkMode(dib.dc, TRANSPARENT as i32);
+        SetTextColor(dib.dc, 0x00FF_FFFF);
+        let mut buf = [0u16; 4];
+        let len = ch.encode_utf16(&mut buf).len();
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: hi_w as i32,
+            bottom: hi_h as i32,
+        };
+        // DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
+        DrawTextW(
+            dib.dc,
+            buf.as_ptr(),
+            len as i32,
+            &mut rect,
+            0x1 | 0x4 | 0x20 | 0x800,
+        );
+        SelectObject(dib.dc, old);
+        DeleteObject(f);
+    }
+
+    let stride = dib.stride;
+    let bits = dib.bits();
+    let mut alpha = vec![0u8; (out_w * out_h) as usize];
+    for oy in 0..out_h {
+        for ox in 0..out_w {
+            let mut sum = 0u32;
+            let sy0 = (oy * SS) as usize;
+            let sx0 = (ox * SS) as usize;
+            for dy in 0..(SS as usize) {
+                let row = (sy0 + dy) * stride;
+                for dx in 0..(SS as usize) {
+                    let i = row + (sx0 + dx) * 4;
+                    // 白色前景在黑底上的亮度（G 通道）
+                    sum += bits[i + 1] as u32;
+                }
+            }
+            let avg = (sum as f32) / ((SS * SS) as f32 * 255.0);
+            // 轻微 gamma 提亮让 1.5px 细线在浅底上边缘更饱满平滑
+            let boosted = if avg > 0.004 {
+                (avg.powf(0.86) * 255.0).clamp(0.0, 255.0).round() as u8
+            } else {
+                0
+            };
+            alpha[(oy * out_w + ox) as usize] = boosted;
+        }
+    }
+    Some(GlyphMask {
+        w: out_w,
+        h: out_h,
+        alpha,
+    })
+}
+
+/// 在 32bpp DIB 画布上用 4×4 超采样真 alpha 混合绘制一个丝滑抗锯齿图标（零 ClearType 彩边/锯齿）。
+#[allow(clippy::too_many_arguments)]
+pub fn blend_icon(
+    canvas: &mut [u8],
+    stride: usize,
+    cw: i32,
+    ch_h: i32,
+    ch: char,
+    r: Rect,
+    size: i32,
+    rgb: [u8; 3],
+) {
+    ensure_font();
+    static MASK_CACHE: OnceLock<Mutex<HashMap<(char, i32), GlyphMask>>> = OnceLock::new();
+    let cache = MASK_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut map) = cache.lock() else {
+        return;
+    };
+    let mask = map.entry((ch, size)).or_insert_with(|| {
+        rasterize_glyph_4x(ch, size).unwrap_or(GlyphMask {
+            w: 0,
+            h: 0,
+            alpha: Vec::new(),
+        })
+    });
+    if mask.w <= 0 || mask.h <= 0 {
+        return;
+    }
+    let cx = (r.0 + r.2) / 2;
+    let cy = (r.1 + r.3) / 2;
+    let dst_x0 = cx - mask.w / 2;
+    let dst_y0 = cy - mask.h / 2;
+    for my in 0..mask.h {
+        let dy = dst_y0 + my;
+        if dy < 0 || dy >= ch_h {
+            continue;
+        }
+        let mrow = (my * mask.w) as usize;
+        let drow = dy as usize * stride;
+        for mx in 0..mask.w {
+            let a_u8 = mask.alpha[mrow + mx as usize];
+            if a_u8 == 0 {
+                continue;
+            }
+            let dx = dst_x0 + mx;
+            if dx < 0 || dx >= cw {
+                continue;
+            }
+            let i = drow + dx as usize * 4;
+            if i + 3 >= canvas.len() {
+                continue;
+            }
+            let a = a_u8 as f32 / 255.0;
+            canvas[i] = lerp(canvas[i], rgb[2], a);
+            canvas[i + 1] = lerp(canvas[i + 1], rgb[1], a);
+            canvas[i + 2] = lerp(canvas[i + 2], rgb[0], a);
+            canvas[i + 3] = 255;
+        }
+    }
+}
+
+/// 在矩形中心画一个图标字形（保留供兼容调用）。
+#[allow(dead_code)]
 pub unsafe fn icon_in(hdc: HDC, ch: char, r: Rect, size: i32, rgb: [u8; 3]) {
     let f = font(size);
     let old = SelectObject(hdc, f);
@@ -158,8 +315,20 @@ pub unsafe fn icon_at(hdc: HDC, ch: char, center: (i32, i32), size: i32, rgb: [u
     );
 }
 
-/// 画一行普通文字（系统字体，tooltip 与状态提示用）。
+/// 画一行普通文字（系统字体，tooltip、二级菜单与状态提示用）。
 pub unsafe fn caption(hdc: HDC, r: Rect, text: &str, size: i32, rgb: [u8; 3]) {
+    caption_aligned(hdc, r, text, size, rgb, false);
+}
+
+/// 支持左对齐（菜单项）或居中（气泡/标签）的文字绘制。
+pub unsafe fn caption_aligned(
+    hdc: HDC,
+    r: Rect,
+    text: &str,
+    size: i32,
+    rgb: [u8; 3],
+    left_align: bool,
+) {
     let face = "Microsoft YaHei UI";
     let face: Vec<u16> = face.encode_utf16().chain(std::iter::once(0)).collect();
     let f = CreateFontW(
@@ -188,12 +357,13 @@ pub unsafe fn caption(hdc: HDC, r: Rect, text: &str, size: i32, rgb: [u8; 3]) {
         right: r.2,
         bottom: r.3,
     };
+    let align = if left_align { 0x0 } else { 0x1 };
     DrawTextW(
         hdc,
         wide.as_ptr(),
         wide.len() as i32,
         &mut rect,
-        0x1 | 0x4 | 0x20 | 0x800,
+        align | 0x4 | 0x20 | 0x800,
     );
     SelectObject(hdc, old);
     DeleteObject(f);

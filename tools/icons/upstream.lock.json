@@ -3,9 +3,9 @@
   "version": "1.1.348",
   "license": "MIT",
   "family": "ClipPin Icons",
-  "fontBytes": 16368,
-  "fontSha256": "2eb4c4b07676a965b1e9b942757b10a016d0bdd9398e1c7e73e1233f57387837",
-  "fontFnv1a64": "0x584826df490d799d",
+  "fontBytes": 16112,
+  "fontSha256": "1cec8aecbdd2d4e6510750d13e9f87af3660c68c49581207ba925e384afbf86e",
+  "fontFnv1a64": "0xe2972023e37257f4",
   "glyphCount": 74,
   "icons": [
     {
@@ -25,9 +25,9 @@
     {
       "variant": "Pen",
       "codepoint": "U+F0002",
-      "svg": "pen_16_regular.svg",
+      "svg": "edit_16_regular.svg",
       "description": "画笔",
-      "contours": 2
+      "contours": 3
     },
     {
       "variant": "Highlight",
@@ -39,9 +39,9 @@
     {
       "variant": "Mosaic",
       "codepoint": "U+F0004",
-      "svg": "grid_16_regular.svg",
+      "svg": "__MOSAIC_CHECKER__",
       "description": "马赛克",
-      "contours": 8
+      "contours": 7
     },
     {
       "variant": "Text",
@@ -130,7 +130,7 @@
     {
       "variant": "PinWindow",
       "codepoint": "U+F0011",
-      "svg": "picture_in_picture_16_regular.svg",
+      "svg": "pin_16_regular.svg",
       "description": "贴图到屏幕",
       "contours": 2
     },

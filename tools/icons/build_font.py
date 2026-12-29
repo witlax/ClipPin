@@ -47,9 +47,9 @@ BASE_CODE = 0xF0000
 ICON_SPECS: list[tuple[str, str, str]] = [
     ("Move", "cursor_16_regular.svg", "鼠标指针（移动选区）"),
     ("Shapes", "shapes_16_regular.svg", "形状（矩形/椭圆/聚光灯）"),
-    ("Pen", "pen_16_regular.svg", "画笔"),
+    ("Pen", "edit_16_regular.svg", "画笔"),
     ("Highlight", "highlight_16_regular.svg", "高亮"),
-    ("Mosaic", "grid_16_regular.svg", "马赛克"),
+    ("Mosaic", "__MOSAIC_CHECKER__", "马赛克"),
     ("Text", "text_t_16_regular.svg", "文字标注"),
     ("Number", "number_circle_1_16_regular.svg", "序号标注"),
     ("Picker", "eyedropper_16_regular.svg", "取色器"),
@@ -62,7 +62,7 @@ ICON_SPECS: list[tuple[str, str, str]] = [
     ("Smile", "emoji_16_regular.svg", "表情"),
     ("Pin", "pin_16_regular.svg", "置顶（未选中）"),
     ("PinFilled", "pin_16_filled.svg", "置顶（已选中）"),
-    ("PinWindow", "picture_in_picture_16_regular.svg", "贴图到屏幕"),
+    ("PinWindow", "pin_16_regular.svg", "贴图到屏幕"),
     ("Star", "star_16_filled.svg", "收藏到图库"),
     ("StarOutline", "star_16_regular.svg", "收藏（未选中）"),
     ("Scroll", "arrow_autofit_height_20_filled.svg", "长截图"),
@@ -231,6 +231,39 @@ def svg_to_ttglyph(svg_path: pathlib.Path):
     return glyph
 
 
+def build_mosaic_checker_glyph():
+    """Build a crisp PixPin-style 3x3 checkerboard mosaic inside a 1px frame (CW outer, CCW hole)."""
+    tt_pen = TTGlyphPen(None)
+
+    def add_cw_rect(x0: int, y0: int, x1: int, y1: int):
+        tt_pen.moveTo((x0, y0))
+        tt_pen.lineTo((x0, y1))
+        tt_pen.lineTo((x1, y1))
+        tt_pen.lineTo((x1, y0))
+        tt_pen.closePath()
+
+    def add_ccw_rect(x0: int, y0: int, x1: int, y1: int):
+        tt_pen.moveTo((x0, y0))
+        tt_pen.lineTo((x1, y0))
+        tt_pen.lineTo((x1, y1))
+        tt_pen.lineTo((x0, y1))
+        tt_pen.closePath()
+
+    # Outer square frame: [110..890] x [10..790] with 72-unit stroke
+    add_cw_rect(110, 10, 890, 790)
+    add_ccw_rect(182, 82, 818, 718)
+    # 3x3 alternating checkerboard cells inside [182..818] x [82..718]
+    step = 212  # 3 * 212 = 636
+    ox, oy = 182, 82
+    for row in range(3):
+        for col in range(3):
+            if (row + col) % 2 == 0:
+                x0 = ox + col * step
+                y0 = oy + row * step
+                add_cw_rect(x0, y0, x0 + step, y0 + step)
+    return tt_pen.glyph()
+
+
 def build_font(svg_dir: pathlib.Path) -> None:
     glyph_order = [".notdef"]
     glyf: dict[str, object] = {}
@@ -248,12 +281,15 @@ def build_font(svg_dir: pathlib.Path) -> None:
     metrics[".notdef"] = (UPM, 100)
 
     for idx, (variant, svg_name, desc) in enumerate(ICON_SPECS):
-        svg_file = svg_dir / svg_name
-        if not svg_file.exists():
-            raise FileNotFoundError(f"Missing Fluent SVG: {svg_file}")
         code = BASE_CODE + idx
         gname = f"icon_{variant}"
-        glyph = svg_to_ttglyph(svg_file)
+        if svg_name == "__MOSAIC_CHECKER__":
+            glyph = build_mosaic_checker_glyph()
+        else:
+            svg_file = svg_dir / svg_name
+            if not svg_file.exists():
+                raise FileNotFoundError(f"Missing Fluent SVG: {svg_file}")
+            glyph = svg_to_ttglyph(svg_file)
         glyph_order.append(gname)
         glyf[gname] = glyph
         glyph.recalcBounds(glyf)
