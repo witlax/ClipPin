@@ -337,21 +337,33 @@ impl eframe::App for SaveApp {
         self.preview(ui, left);
         self.panel(ui, &ctx, right);
 
-        // 底部按钮：靠右
-        let by = body.bottom() - foot + 4.0;
+        // 底部按钮：靠右（含悬停反馈）
+        let by = body.bottom() - foot + sc(6.0);
         let save = egui::Rect::from_min_size(
-            egui::pos2(body.right() - pad - sc(96.0), by),
-            egui::vec2(sc(96.0), sc(32.0)),
+            egui::pos2(body.right() - pad - sc(102.0), by),
+            egui::vec2(sc(102.0), sc(34.0)),
         );
         let cancel = egui::Rect::from_min_size(
             egui::pos2(save.left() - sc(8.0) - sc(84.0), by),
-            egui::vec2(sc(84.0), sc(32.0)),
+            egui::vec2(sc(84.0), sc(34.0)),
         );
+        let save_hot = ui.rect_contains_pointer(save);
+        let cancel_hot = ui.rect_contains_pointer(cancel);
         let p = ui.painter();
         p.rect_filled(
             cancel,
-            egui::CornerRadius::same(sc(6.0) as u8),
-            c.cancel_bg,
+            egui::CornerRadius::same(sc(7.0) as u8),
+            if cancel_hot {
+                c.cancel_bg.gamma_multiply(0.92)
+            } else {
+                c.cancel_bg
+            },
+        );
+        p.rect_stroke(
+            cancel,
+            egui::CornerRadius::same(sc(7.0) as u8),
+            egui::Stroke::new(1.0, c.line),
+            egui::StrokeKind::Inside,
         );
         p.text(
             cancel.center(),
@@ -360,10 +372,18 @@ impl eframe::App for SaveApp {
             egui::FontId::proportional(sc(13.0)),
             c.text,
         );
-        p.rect_filled(save, egui::CornerRadius::same(sc(6.0) as u8), c.accent);
-        // 共享 Save 字形 + 文字（不再手画磁盘）
+        p.rect_filled(
+            save,
+            egui::CornerRadius::same(sc(7.0) as u8),
+            if save_hot {
+                c.accent.gamma_multiply(0.90)
+            } else {
+                c.accent
+            },
+        );
+        // 共享 Fluent Save 字形 + 文字
         p.text(
-            egui::pos2(save.center().x - sc(15.0), save.center().y),
+            egui::pos2(save.center().x - sc(16.0), save.center().y),
             egui::Align2::CENTER_CENTER,
             action(ActionId::SaveAs).icon.code().to_string(),
             egui::FontId::new(
@@ -379,10 +399,10 @@ impl eframe::App for SaveApp {
             egui::FontId::proportional(sc(13.0)),
             c.on_accent,
         );
-        if ui.rect_contains_pointer(save) && ui.input(|i| i.pointer.primary_clicked()) {
+        if save_hot && ui.input(|i| i.pointer.primary_clicked()) {
             self.commit(&ctx);
         }
-        if ui.rect_contains_pointer(cancel) && ui.input(|i| i.pointer.primary_clicked()) {
+        if cancel_hot && ui.input(|i| i.pointer.primary_clicked()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
@@ -409,9 +429,20 @@ impl SaveApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         let p = ui.painter();
+        p.rect_filled(rect, egui::CornerRadius::ZERO, c.card);
         p.text(
-            rect.left_top() + egui::vec2(sc(18.0), sc(14.0)),
-            egui::Align2::LEFT_TOP,
+            egui::pos2(rect.left() + sc(18.0), rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            IconId::Save.code().to_string(),
+            egui::FontId::new(
+                sc(17.0),
+                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+            ),
+            c.accent,
+        );
+        p.text(
+            egui::pos2(rect.left() + sc(40.0), rect.center().y),
+            egui::Align2::LEFT_CENTER,
             "保存图像",
             egui::FontId::proportional(sc(15.0)),
             c.text,
@@ -534,26 +565,82 @@ impl SaveApp {
                     egui::TextEdit::singleline(&mut self.name),
                 );
 
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    label(ui, "格式", c.dim);
-                    ui.add_space(6.0);
-                    egui::ComboBox::from_id_salt("fmt")
-                        .selected_text(self.fmt.label())
-                        .width(sc(180.0))
-                        .show_ui(ui, |ui| {
-                            for f in [Fmt::Png, Fmt::Jpg, Fmt::Bmp] {
-                                ui.selectable_value(&mut self.fmt, f, f.label());
+                ui.add_space(10.0);
+                label(ui, "图像格式", c.dim);
+                ui.add_space(2.0);
+                egui::Frame::new()
+                    .fill(c.bg)
+                    .stroke(egui::Stroke::new(1.0, c.line))
+                    .corner_radius(egui::CornerRadius::same(sc(7.0) as u8))
+                    .inner_margin(egui::Margin::same(3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            for (f, short) in [
+                                (Fmt::Png, "PNG 无损"),
+                                (Fmt::Jpg, "JPG 轻量"),
+                                (Fmt::Bmp, "BMP 原图"),
+                            ] {
+                                let on = self.fmt == f;
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(short)
+                                        .size(sc(12.0))
+                                        .color(if on { c.accent } else { c.dim }),
+                                )
+                                .fill(if on {
+                                    c.accent.gamma_multiply(0.14)
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .stroke(if on {
+                                    egui::Stroke::new(1.0, c.accent.gamma_multiply(0.45))
+                                } else {
+                                    egui::Stroke::NONE
+                                })
+                                .corner_radius(egui::CornerRadius::same(sc(5.0) as u8));
+                                if ui.add(btn).on_hover_text(f.label()).clicked() {
+                                    self.fmt = f;
+                                }
                             }
                         });
-                });
+                    });
 
                 ui.add_space(10.0);
                 label(ui, "调整大小", c.dim);
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.mode, Mode::Pixels, "像素");
-                    ui.selectable_value(&mut self.mode, Mode::Percent, "百分比");
-                });
+                ui.add_space(2.0);
+                egui::Frame::new()
+                    .fill(c.bg)
+                    .stroke(egui::Stroke::new(1.0, c.line))
+                    .corner_radius(egui::CornerRadius::same(sc(7.0) as u8))
+                    .inner_margin(egui::Margin::same(3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            for (m, lbl) in [(Mode::Pixels, "按像素"), (Mode::Percent, "按百分比")]
+                            {
+                                let on = self.mode == m;
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(lbl)
+                                        .size(sc(12.0))
+                                        .color(if on { c.accent } else { c.dim }),
+                                )
+                                .fill(if on {
+                                    c.accent.gamma_multiply(0.14)
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .stroke(if on {
+                                    egui::Stroke::new(1.0, c.accent.gamma_multiply(0.45))
+                                } else {
+                                    egui::Stroke::NONE
+                                })
+                                .corner_radius(egui::CornerRadius::same(sc(5.0) as u8));
+                                if ui.add(btn).clicked() {
+                                    self.mode = m;
+                                }
+                            }
+                        });
+                    });
                 ui.add_space(2.0);
                 if self.mode == Mode::Pixels {
                     let old_w = self.px_w;
@@ -597,17 +684,25 @@ impl SaveApp {
                     );
                 }
 
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 let (tw, th) = self.target_size();
                 let est = match self.est {
                     Some(n) => human_size(n),
                     None => "计算中…".to_owned(),
                 };
-                ui.label(
-                    egui::RichText::new(format!("输出 {tw} × {th}  ·  预估 {est}"))
-                        .color(c.dim)
-                        .size(sc(12.0)),
-                );
+                egui::Frame::new()
+                    .fill(c.bg)
+                    .stroke(egui::Stroke::new(1.0, c.line))
+                    .corner_radius(egui::CornerRadius::same(sc(8.0) as u8))
+                    .inner_margin(egui::Margin::symmetric(sc(10.0) as i8, sc(7.0) as i8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(
+                            egui::RichText::new(format!("输出 {tw} × {th}  ·  预估 {est}"))
+                                .color(c.text)
+                                .size(sc(12.0)),
+                        );
+                    });
                 if let Some(err) = &self.err {
                     ui.label(
                         egui::RichText::new(err)

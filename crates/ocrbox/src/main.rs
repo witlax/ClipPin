@@ -506,18 +506,51 @@ impl eframe::App for OcrApp {
         egui::Panel::top("head")
             .frame(
                 egui::Frame::new()
-                    .fill(egui::Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
+                    .fill(c.card)
+                    .inner_margin(egui::Margin::symmetric(16, 10)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
+                        egui::RichText::new(IconId::Ocr.code().to_string())
+                            .font(egui::FontId::new(
+                                sc(18.0),
+                                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+                            ))
+                            .color(c.accent),
+                    );
+                    ui.label(
                         egui::RichText::new("文字识别")
-                            .size(sc(16.0))
+                            .size(sc(15.5))
                             .strong()
                             .color(c.text),
                     );
-                    ui.label(egui::RichText::new(&self.status).size(sc(12.0)).color(c.dim));
+                    ui.add_space(sc(6.0));
+                    let badge_bg = if self.error.is_some() {
+                        c.danger.gamma_multiply(0.14)
+                    } else if !self.busy {
+                        c.sel
+                    } else {
+                        c.bg
+                    };
+                    let badge_fg = if self.error.is_some() {
+                        c.danger
+                    } else if !self.busy {
+                        c.accent
+                    } else {
+                        c.dim
+                    };
+                    egui::Frame::new()
+                        .fill(badge_bg)
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(&self.status)
+                                    .size(sc(12.0))
+                                    .color(badge_fg),
+                            );
+                        });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let close = egui::Button::new(icon_text(
                             action(ActionId::Close).icon,
@@ -525,7 +558,10 @@ impl eframe::App for OcrApp {
                             sc(12.5),
                             c.text,
                         ))
-                        .min_size(egui::vec2(Metrics::HIT_MIN, Metrics::HIT_MIN * 0.75));
+                        .fill(c.bg)
+                        .stroke(egui::Stroke::new(1.0, c.line))
+                        .corner_radius(egui::CornerRadius::same(7))
+                        .min_size(egui::vec2(Metrics::HIT_MIN, Metrics::HIT_MIN * 0.85));
                         if ui.add(close).on_hover_text("关闭（Esc）").clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
@@ -538,29 +574,44 @@ impl eframe::App for OcrApp {
                 egui::Frame::new()
                     .fill(c.card)
                     .stroke(egui::Stroke::new(1.0, c.line))
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
+                    .inner_margin(egui::Margin::symmetric(16, 10)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("排版").size(sc(12.0)).color(c.dim));
-                    for mode in [Layout::Raw, Layout::Para, Layout::Tight] {
-                        let on = self.mode == mode;
-                        let btn = egui::Button::new(
-                            egui::RichText::new(mode.label())
-                                .size(sc(12.5))
-                                .color(if on { c.accent } else { c.text }),
-                        )
-                        .fill(if on {
-                            c.sel
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .stroke(egui::Stroke::new(1.0, if on { c.accent } else { c.line }));
-                        if ui.add(btn).clicked() {
-                            self.mode = mode;
-                            self.text = relayout(&self.lines, self.mode);
-                        }
-                    }
+                    ui.label(egui::RichText::new("排版方式").size(sc(12.0)).color(c.dim));
+                    egui::Frame::new()
+                        .fill(c.bg)
+                        .stroke(egui::Stroke::new(1.0, c.line))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::same(3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                for mode in [Layout::Raw, Layout::Para, Layout::Tight] {
+                                    let on = self.mode == mode;
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new(mode.label())
+                                            .size(sc(12.0))
+                                            .color(if on { c.accent } else { c.dim }),
+                                    )
+                                    .fill(if on {
+                                        c.sel
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    })
+                                    .stroke(if on {
+                                        egui::Stroke::new(1.0, c.accent.gamma_multiply(0.45))
+                                    } else {
+                                        egui::Stroke::NONE
+                                    })
+                                    .corner_radius(egui::CornerRadius::same(6));
+                                    if ui.add(btn).clicked() {
+                                        self.mode = mode;
+                                        self.text = relayout(&self.lines, self.mode);
+                                    }
+                                }
+                            });
+                        });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let on_accent = if c.dark {
                             egui::Color32::from_rgb(16, 24, 36)
@@ -574,7 +625,9 @@ impl eframe::App for OcrApp {
                             on_accent,
                         ))
                         .fill(c.accent)
-                        .min_size(egui::vec2(sc(76.0), Metrics::HIT_MIN));
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(egui::CornerRadius::same(7))
+                        .min_size(egui::vec2(sc(80.0), Metrics::HIT_MIN));
                         if ui.add(copy).on_hover_text("复制识别结果").clicked()
                             && set_clipboard(&self.text)
                         {
@@ -588,7 +641,10 @@ impl eframe::App for OcrApp {
                                     sc(12.5),
                                     c.text,
                                 ))
-                                .min_size(egui::vec2(sc(100.0), Metrics::HIT_MIN)),
+                                .fill(c.bg)
+                                .stroke(egui::Stroke::new(1.0, c.line))
+                                .corner_radius(egui::CornerRadius::same(7))
+                                .min_size(egui::vec2(sc(102.0), Metrics::HIT_MIN)),
                             )
                             .clicked()
                         {
@@ -602,7 +658,10 @@ impl eframe::App for OcrApp {
                                     sc(12.5),
                                     c.text,
                                 ))
-                                .min_size(egui::vec2(sc(94.0), Metrics::HIT_MIN)),
+                                .fill(c.bg)
+                                .stroke(egui::Stroke::new(1.0, c.line))
+                                .corner_radius(egui::CornerRadius::same(7))
+                                .min_size(egui::vec2(sc(96.0), Metrics::HIT_MIN)),
                             )
                             .clicked()
                         {
@@ -622,27 +681,52 @@ impl eframe::App for OcrApp {
                 let total = ui.available_width();
                 let left_w = (total * 0.44).max(sc(220.0));
                 ui.horizontal_top(|ui| {
-                    // 左：原图
+                    // 左：原图卡片
                     let (rect, _) = ui.allocate_exact_size(
                         egui::vec2(left_w, ui.available_height()),
                         egui::Sense::hover(),
                     );
-                    ui.painter().rect_filled(rect, sc(8.0), c.card);
+                    ui.painter().rect_filled(rect, sc(10.0), c.card);
                     ui.painter().rect_stroke(
                         rect,
-                        sc(8.0),
+                        sc(10.0),
                         egui::Stroke::new(1.0, c.line),
                         egui::StrokeKind::Inside,
                     );
+                    let hdr_h = sc(30.0);
+                    let img_info = if self.image_size.0 > 0 {
+                        format!("原图预览  ·  {} × {}", self.image_size.0, self.image_size.1)
+                    } else {
+                        "原图预览".to_owned()
+                    };
+                    ui.painter().text(
+                        egui::pos2(rect.left() + sc(12.0), rect.top() + hdr_h * 0.5),
+                        egui::Align2::LEFT_CENTER,
+                        img_info,
+                        egui::FontId::proportional(sc(12.0)),
+                        c.dim,
+                    );
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 1.0, rect.top() + hdr_h),
+                            egui::vec2((rect.width() - 2.0).max(0.0), 1.0),
+                        ),
+                        0.0,
+                        c.line,
+                    );
+                    let preview_box = egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), rect.top() + hdr_h + 1.0),
+                        rect.right_bottom(),
+                    )
+                    .shrink(sc(10.0));
                     if let Some(tex) = &self.texture {
-                        let inner = rect.shrink(sc(10.0));
                         let native = tex.resolution_vec2();
-                        let k = (inner.width() / native.x)
-                            .min(inner.height() / native.y)
+                        let k = (preview_box.width() / native.x.max(1.0))
+                            .min(preview_box.height() / native.y.max(1.0))
                             .min(1.0);
                         let size = native * k;
-                        let dst = egui::Rect::from_center_size(inner.center(), size);
-                        ui.painter().with_clip_rect(inner).image(
+                        let dst = egui::Rect::from_center_size(preview_box.center(), size);
+                        ui.painter().with_clip_rect(preview_box).image(
                             tex.id(),
                             dst,
                             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
@@ -650,7 +734,7 @@ impl eframe::App for OcrApp {
                         );
                     } else {
                         ui.painter().text(
-                            rect.center(),
+                            preview_box.center(),
                             egui::Align2::CENTER_CENTER,
                             "载入预览…",
                             egui::FontId::proportional(sc(13.0)),
@@ -660,15 +744,41 @@ impl eframe::App for OcrApp {
 
                     ui.add_space(sc(12.0));
 
-                    // 右：识别结果
+                    // 右：识别结果卡片
                     egui::Frame::new()
                         .fill(c.card)
                         .stroke(egui::Stroke::new(1.0, c.line))
-                        .corner_radius(egui::CornerRadius::same(8))
-                        .inner_margin(egui::Margin::same(10))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.set_min_height(ui.available_height() - sc(4.0));
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("识别结果（可直接编辑）")
+                                        .size(sc(12.0))
+                                        .color(c.dim),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{} 字符",
+                                                self.text.chars().count()
+                                            ))
+                                            .size(sc(11.5))
+                                            .color(c.dim),
+                                        );
+                                    },
+                                );
+                            });
+                            let (div, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 1.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(div, 0.0, c.line);
+                            ui.add_space(sc(4.0));
                             if let Some(err) = &self.error {
                                 ui.label(
                                     egui::RichText::new(err)
@@ -679,6 +789,7 @@ impl eframe::App for OcrApp {
                             egui::ScrollArea::vertical().show(ui, |ui| {
                                 ui.add(
                                     egui::TextEdit::multiline(&mut self.text)
+                                        .frame(egui::Frame::NONE)
                                         .desired_width(f32::INFINITY)
                                         .desired_rows(16)
                                         .font(egui::FontId::proportional(sc(14.0)))

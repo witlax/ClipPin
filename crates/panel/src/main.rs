@@ -725,11 +725,26 @@ impl PanelApp {
             theme::dress_window();
         }
 
+        let p = theme::current(ui);
+        let root = ui.max_rect();
+        ui.painter().rect_filled(root, 0.0, p.bg);
+        ui.painter().rect_stroke(
+            root,
+            egui::CornerRadius::same(12),
+            egui::Stroke::new(1.0, p.line),
+            egui::StrokeKind::Inside,
+        );
+
         egui::Panel::top("settings-titlebar")
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 12,
+                        top: 10,
+                        bottom: 8,
+                    }),
             )
             .show(ui, |ui| {
                 let drag = ui.interact(
@@ -752,21 +767,16 @@ impl PanelApp {
                     }
                     match &self.app_icon {
                         Some(tex) => {
-                            ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(16.0, 16.0)));
+                            ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(20.0, 20.0)));
                         }
                         None => {
-                            ui.label(
-                                icons::glyph(icons::GEAR, icons::current_size(ui) + 2.0)
-                                    .color(ui.visuals().hyperlink_color),
-                            );
+                            let (mark, _) = ui
+                                .allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                            brand_mark(ui, mark, &p);
                         }
                     }
-                    ui.label(egui::RichText::new("设置").strong());
-                    ui.label(
-                        egui::RichText::new("PickBoard")
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
-                    );
+                    ui.add_space(4.0);
+                    ui.label(icons::bold_text("PickBoard 设置", 15.0, p.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icons::icon_button(ui, icons::X_LG, "关闭设置（Esc）").clicked() {
                             if let Some(state) = self.settings.as_mut() {
@@ -781,6 +791,12 @@ impl PanelApp {
                         }
                     });
                 });
+                ui.add_space(6.0);
+                let (line, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(line, 0.0, p.line);
             });
 
         // 把状态取出来用，避免闭包里同时借 self 和 self.settings。
@@ -820,7 +836,12 @@ impl PanelApp {
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
+                    .inner_margin(egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 8,
+                        bottom: 10,
+                    }),
             )
             .show(ui, |ui| {
                 settings::show(ui, &mut state);
@@ -1350,6 +1371,10 @@ impl eframe::App for PanelApp {
                                 self.refresh();
                             }
                         }
+                        if icons::icon_button(ui, icons::CROP, "开始区域截图").clicked() {
+                            let _ = myco_core::ipc::call(&myco_core::ipc::Request::StartCapture);
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     });
                 });
             });
@@ -1368,17 +1393,20 @@ impl eframe::App for PanelApp {
             )
             .show(ui, |ui| {
                 ui.add_space(10.0);
+                let compact = ui.available_width() < 350.0;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.spacing_mut().button_padding = egui::vec2(10.0, 0.0);
+                    ui.spacing_mut().item_spacing.x = if compact { 2.0 } else { 6.0 };
+                    ui.spacing_mut().button_padding =
+                        egui::vec2(if compact { 7.0 } else { 10.0 }, 0.0);
+                    let tab_font = if compact { 12.0 } else { 13.0 };
                     for filter in LIST_FILTERS {
                         let picked = self.filter == filter;
                         let fg = if picked { p.accent } else { p.weak };
                         let text = if picked {
-                            icons::bold_text(filter.label(), 13.0, fg)
+                            icons::bold_text(filter.label(), tab_font, fg)
                         } else {
                             egui::RichText::new(filter.label())
-                                .size(13.0)
+                                .size(tab_font)
                                 .color(fg)
                         };
                         let button = egui::Button::new(text)
@@ -1507,7 +1535,8 @@ impl eframe::App for PanelApp {
                     .toast
                     .as_ref()
                     .is_some_and(|(_, until)| std::time::Instant::now() < *until);
-                let hint_font = egui::FontId::proportional(12.0);
+                let compact_footer = rect.width() < 340.0;
+                let hint_font = egui::FontId::proportional(if compact_footer { 11.0 } else { 12.0 });
                 let cy = rect.center().y + 0.5;
                 if let Some(err) = &self.error {
                     painter.text(
@@ -1533,7 +1562,7 @@ impl eframe::App for PanelApp {
                     painter.text(
                         egui::pos2(rect.left(), cy),
                         egui::Align2::LEFT_CENTER,
-                        "↑↓ 选择",
+                        if compact_footer { "↑↓" } else { "↑↓ 选择" },
                         hint_font.clone(),
                         p.weak,
                     );
@@ -2227,11 +2256,21 @@ impl PanelApp {
                     RowAction::Pin => pickboard_ui_kit::IconId::Pin,
                     _ => action(*aid).icon,
                 };
-                let resp = ui.interact(
-                    ar,
-                    ui.scope_id().with(("row-quick", pos, i)),
-                    egui::Sense::click(),
-                );
+                let tip = match act {
+                    RowAction::Pin if pinned => "取消置顶",
+                    RowAction::Pin => "置顶条目",
+                    RowAction::More => "更多操作",
+                    RowAction::Ocr => "识别文字",
+                    RowAction::Copy => "复制",
+                    RowAction::Paste => "粘贴",
+                };
+                let resp = ui
+                    .interact(
+                        ar,
+                        ui.scope_id().with(("row-quick", pos, i)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_text(tip);
                 let hot = resp.hovered();
                 if hot {
                     ui.painter().rect_filled(ar.shrink(2.0), 8.0, p.hover);

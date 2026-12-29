@@ -27,16 +27,20 @@ const BTN_DIP: f32 = 32.0;
 const GAP_DIP: f32 = 2.0;
 const SEP_DIP: f32 = 9.0;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
+    /// 形状组：矩形 / 椭圆 / 聚光灯
     Shapes,
+    /// 画笔组：画笔 / 荧光高亮
     Brushes,
-    /// 更多标注：序号、取色器、收藏/图库。
+    /// 马赛克组：像素马赛克 / 平滑模糊
+    Mosaic,
+    /// 更多功能：移动选区 / 取色器 / 表情贴纸 / 收藏到表情包 / 存到收藏夹
     More,
-    /// 收藏菜单：收藏到表情包 / 快速存到收藏夹
+    /// 收藏菜单（兼容）
+    #[allow(dead_code)]
     Collect,
-    /// 表情贴纸选择：最近的表情缩略图网格。
+    /// 表情贴纸选择：5×2 缩略图网格
     Sticker,
 }
 
@@ -100,9 +104,10 @@ impl Btn {
     pub fn tip(self) -> String {
         match self {
             Btn::Tool(i) | Btn::PopTool(i) => Tool::ALL[i.min(Tool::ALL.len() - 1)].label().into(),
-            Btn::Group(Group::Shapes) => "形状（矩形 / 椭圆 / 箭头）".into(),
-            Btn::Group(Group::Brushes) => "画笔 / 高亮 / 马赛克".into(),
-            Btn::Group(Group::More) => "更多标注（序号 / 取色 / 收藏）".into(),
+            Btn::Group(Group::Shapes) => "形状（矩形 / 椭圆 / 聚光灯）".into(),
+            Btn::Group(Group::Brushes) => "画笔 / 荧光高亮".into(),
+            Btn::Group(Group::Mosaic) => "马赛克 / 平滑模糊".into(),
+            Btn::Group(Group::More) => "更多（取色 / 贴纸 / 收藏）".into(),
             Btn::Group(Group::Sticker) => "表情贴纸".into(),
             Btn::Group(Group::Collect) => "收藏".into(),
             Btn::PopColor(i) => match PALETTE.get(i) {
@@ -206,67 +211,35 @@ struct Slot {
     sep_after: bool,
 }
 
-/// 配置 key → 按钮。所有功能直接平铺在主栏，不再有「更多标注」二级弹层。
-fn btn_of_key(key: &str) -> Option<Btn> {
+const GROUP_DIP: f32 = 38.0;
+const GRIP_DIP: f32 = 16.0;
+
+/// PixPin 风格紧凑分组主栏：
+/// 握把 | 形状▾ | 画笔▾ | 箭头 | 文字 | 序号 | 马赛克▾ | 橡皮擦 | 撤销 重做 | 长截图 OCR 贴图 保存 关闭 复制(主) 更多▾
+fn full_slots(_keys: &[String]) -> Vec<Slot> {
     let tool = |t: Tool| Btn::Tool(index_of(t));
-    match key {
-        "move" => Some(tool(Tool::Move)),
-        "rect" => Some(tool(Tool::Rect)),
-        "ellipse" => Some(tool(Tool::Ellipse)),
-        "spotlight" => Some(tool(Tool::Spotlight)),
-        "arrow" => Some(tool(Tool::Arrow)),
-        "pen" => Some(tool(Tool::Pen)),
-        "highlight" => Some(tool(Tool::Highlight)),
-        "mosaic" => Some(tool(Tool::Mosaic)),
-        "eraser" => Some(tool(Tool::Eraser)),
-        "text" => Some(tool(Tool::Text)),
-        "number" => Some(tool(Tool::Number)),
-        "picker" => Some(tool(Tool::Picker)),
-        "sticker" => Some(tool(Tool::Sticker)),
-        "undo" => Some(Btn::Undo),
-        "redo" => Some(Btn::Redo),
-        "ocr" => Some(Btn::Ocr),
-        "scroll" => Some(Btn::Scroll),
-        "pin" => Some(Btn::Pin),
-        "save" => Some(Btn::Save),
-        "copy" => Some(Btn::Copy),
-        "close" => Some(Btn::Close),
-        "collect_emoji" => Some(Btn::CollectEmoji),
-        "collect_folder" => Some(Btn::CollectFolder),
-        _ => None,
-    }
+    vec![
+        Slot { btn: Btn::Group(Group::Shapes), dip: GROUP_DIP, sep_after: false },
+        Slot { btn: Btn::Group(Group::Brushes), dip: GROUP_DIP, sep_after: false },
+        Slot { btn: tool(Tool::Arrow), dip: BTN_DIP, sep_after: false },
+        Slot { btn: tool(Tool::Text), dip: BTN_DIP, sep_after: false },
+        Slot { btn: tool(Tool::Number), dip: BTN_DIP, sep_after: false },
+        Slot { btn: Btn::Group(Group::Mosaic), dip: GROUP_DIP, sep_after: false },
+        Slot { btn: tool(Tool::Eraser), dip: BTN_DIP, sep_after: true },
+        Slot { btn: Btn::Undo, dip: BTN_DIP, sep_after: false },
+        Slot { btn: Btn::Redo, dip: BTN_DIP, sep_after: true },
+        Slot { btn: Btn::Scroll, dip: BTN_DIP, sep_after: false },
+        Slot { btn: Btn::Ocr, dip: BTN_DIP, sep_after: false },
+        Slot { btn: Btn::Pin, dip: BTN_DIP, sep_after: false },
+        Slot { btn: Btn::Save, dip: BTN_DIP, sep_after: false },
+        Slot { btn: Btn::Close, dip: BTN_DIP, sep_after: false },
+        Slot { btn: Btn::Copy, dip: BTN_DIP, sep_after: false },
+        Slot { btn: Btn::Group(Group::More), dip: BTN_DIP, sep_after: false },
+    ]
 }
 
-/// 按配置顺序生成主栏按钮；配置为空时回退到全部默认按钮。
-fn full_slots(keys: &[String]) -> Vec<Slot> {
-    let list: Vec<String> = if keys.is_empty() {
-        myco_core::config::TOOLBAR_ITEM_KEYS
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect()
-    } else {
-        keys.to_vec()
-    };
-    let mut v: Vec<Slot> = list
-        .iter()
-        .filter_map(|key| btn_of_key(key).map(|btn| Slot { btn, dip: BTN_DIP, sep_after: false }))
-        .collect();
-    // 分隔线：标注工具组之后（Undo 前）与 Redo 之后。
-    if let Some(p) = v.iter().position(|s| s.btn == Btn::Undo) {
-        if p > 0 {
-            v[p - 1].sep_after = true;
-        }
-    }
-    if let Some(p) = v.iter().position(|s| s.btn == Btn::Redo) {
-        v[p].sep_after = true;
-    }
-    v
-}
-
-/// 窄屏折叠顺序：次要功能先收起；移动/复制/关闭永不移除。
-const FOLD_ORDER: [Btn; 18] = [
-    Btn::CollectFolder,
-    Btn::CollectEmoji,
+/// 窄屏折叠顺序：次要功能先收起；复制 / 关闭 / 更多 / 形状组永不移除。
+const FOLD_ORDER: [Btn; 12] = [
     Btn::Pin,
     Btn::Save,
     Btn::Ocr,
@@ -274,19 +247,18 @@ const FOLD_ORDER: [Btn; 18] = [
     Btn::Redo,
     Btn::Undo,
     Btn::Tool(12), // eraser
-    Btn::Tool(11), // spotlight
-    Btn::Tool(9),  // picker
     Btn::Tool(8),  // number
-    Btn::Tool(6),  // mosaic
-    Btn::Tool(5),  // highlight
-    Btn::Tool(4),  // pen
-    Btn::Tool(3),  // arrow
+    Btn::Group(Group::Mosaic),
     Btn::Tool(7),  // text
-    Btn::Tool(2),  // ellipse
+    Btn::Tool(3),  // arrow
+    Btn::Group(Group::Brushes),
 ];
 
 fn required(btn: Btn) -> bool {
-    matches!(btn, Btn::Copy | Btn::Close | Btn::Tool(0))
+    matches!(
+        btn,
+        Btn::Copy | Btn::Close | Btn::Group(Group::More) | Btn::Group(Group::Shapes)
+    )
 }
 
 fn total_width(slots: &[Slot], m: Metrics) -> i32 {
@@ -303,8 +275,8 @@ fn total_width(slots: &[Slot], m: Metrics) -> i32 {
         }
         let _ = slot;
     }
-    // 最后一槽之后没有分隔线（Redo 的 sep 由下一槽前的间距消费）
-    m.px(PAD_DIP) * 2 + content + extra
+    // 左侧留出握把宽度（GRIP_DIP）+ 内边距
+    m.px(PAD_DIP) + m.px(GRIP_DIP) + content + extra + m.px(PAD_DIP)
 }
 
 /// 在可用宽度内挑选槽位：先尝试完整主栏，超出时按 `FOLD_ORDER` 逐个折叠。
@@ -389,7 +361,7 @@ pub fn compute_layout(
 
     let mut items = Vec::with_capacity(slots.len());
     let mut seps = Vec::with_capacity(2);
-    let mut x = bx + pad;
+    let mut x = bx + pad + m.px(GRIP_DIP);
     for (i, slot) in slots.iter().enumerate() {
         if i > 0 {
             x += if slots[i - 1].sep_after { sep_w } else { gap };
@@ -402,94 +374,114 @@ pub fn compute_layout(
         }
     }
 
-    // 二级弹层
+    // 二级弹出菜单：贴在触发按钮正上方（靠顶时自动翻到下方），PixPin 风格图标 + 中文标签列表
     let pop = popup.map(|group| {
-        let cell = m.px(34.0);
-        let cell_gap = m.px(6.0);
+        let row_h = m.px(32.0);
+        let row_gap = m.px(2.0);
         let pop_pad = m.px(6.0);
-        let (pw, ph, cols, cell_w, rows) = match group {
-            Group::Shapes | Group::Brushes | Group::More => {
-                (3 * cell + 4 * cell_gap, cell + 2 * pop_pad, 3, cell, 1)
+        let menu_w = m.px(158.0);
+        let anchor_x = items
+            .iter()
+            .find(|(b, _)| match group {
+                Group::Sticker => *b == Btn::Group(Group::More),
+                g => *b == Btn::Group(g),
+            })
+            .map(|(_, r)| r.0)
+            .unwrap_or(bx);
+
+        let (pw, ph, list_btns): (i32, i32, Vec<Btn>) = match group {
+            Group::Shapes => {
+                let btns = vec![
+                    Btn::PopTool(index_of(Tool::Rect)),
+                    Btn::PopTool(index_of(Tool::Ellipse)),
+                    Btn::PopTool(index_of(Tool::Spotlight)),
+                ];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
             }
-            Group::Collect => (m.px(156.0), 2 * cell + 3 * cell_gap, 1, cell, 2),
-            // 贴纸选择：5 列 × 2 行缩略图 + 顶部分页。
+            Group::Brushes => {
+                let btns = vec![
+                    Btn::PopTool(index_of(Tool::Pen)),
+                    Btn::PopTool(index_of(Tool::Highlight)),
+                ];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
+            }
+            Group::Mosaic => {
+                let btns = vec![Btn::Opt(Opt::MosaicPixel), Btn::Opt(Opt::MosaicBlur)];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
+            }
+            Group::More => {
+                let btns = vec![
+                    Btn::PopTool(index_of(Tool::Move)),
+                    Btn::PopTool(index_of(Tool::Picker)),
+                    Btn::PopTool(index_of(Tool::Sticker)),
+                    Btn::CollectEmoji,
+                    Btn::CollectFolder,
+                ];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
+            }
+            Group::Collect => {
+                let btns = vec![Btn::CollectEmoji, Btn::CollectFolder];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
+            }
             Group::Sticker => {
                 let c = m.px(40.0);
-                (5 * c + 6 * cell_gap, 2 * c + 3 * cell_gap + cell, 5, c, 2)
+                let g = m.px(6.0);
+                (5 * c + 6 * g, 2 * c + 3 * g + row_h, Vec::new())
             }
         };
-        let mut py = by - ph - m.px(6.0);
+
+        let mut py = by - ph - m.px(8.0);
         if py < wt + safe {
-            py = by + bar_h + m.px(6.0);
+            py = by + bar_h + m.px(8.0);
         }
         py = py.clamp(wt + safe, (wb - ph - safe).max(wt + safe));
-        let px = bx.clamp(wl + safe, (wr - pw - safe).max(wl + safe));
+        let px = anchor_x.clamp(wl + safe, (wr - pw - safe).max(wl + safe));
         let prect = (px, py, px + pw, py + ph);
 
-        let mut citems = Vec::with_capacity(8);
-        let tools: &[Tool] = match group {
-            Group::Shapes => &[Tool::Rect, Tool::Ellipse, Tool::Arrow],
-            Group::Brushes => &[Tool::Pen, Tool::Highlight, Tool::Mosaic],
-            Group::More => &[Tool::Number, Tool::Picker],
-            Group::Collect | Group::Sticker => &[],
-        };
-        if group == Group::More {
-            for (i, tool) in tools.iter().enumerate() {
-                let cx = prect.0 + pop_pad + i as i32 * (cell + cell_gap);
-                let cy = py + pop_pad;
-                citems.push((
-                    Btn::PopTool(index_of(*tool)),
-                    (cx, cy, cx + cell_w, cy + cell),
-                ));
-            }
-            let cx = prect.0 + pop_pad + tools.len() as i32 * (cell + cell_gap);
-            let cy = py + pop_pad;
-            citems.push((Btn::Emoji, (cx, cy, cx + cell_w, cy + cell)));
-        } else if !tools.is_empty() {
-            for (i, tool) in tools.iter().enumerate() {
-                let cx = prect.0 + pop_pad + i as i32 * (cell + cell_gap);
-                let cy = py + pop_pad;
-                citems.push((
-                    Btn::PopTool(index_of(*tool)),
-                    (cx, cy, cx + cell_w, cy + cell),
-                ));
-            }
-        } else if group == Group::Sticker {
-            // 顶部两个分页按钮（上一页/下一页），下面是 5×2 缩略图命中区。
+        let mut citems = Vec::with_capacity(12);
+        if group == Group::Sticker {
+            let c = m.px(40.0);
+            let g = m.px(6.0);
             let top_y = py + pop_pad;
             let half = (prect.2 - prect.0 - 2 * pop_pad) / 2;
             citems.push((
                 Btn::StickerPrev,
-                (prect.0 + pop_pad, top_y, prect.0 + pop_pad + half, top_y + cell),
+                (prect.0 + pop_pad, top_y, prect.0 + pop_pad + half, top_y + row_h),
             ));
             citems.push((
                 Btn::StickerNext,
-                (prect.2 - pop_pad - half, top_y, prect.2 - pop_pad, top_y + cell),
+                (prect.2 - pop_pad - half, top_y, prect.2 - pop_pad, top_y + row_h),
             ));
-            let grid_y = top_y + cell + cell_gap;
-            for r in 0..rows {
-                for c in 0..cols {
-                    let idx = r * cols + c;
-                    let cx = prect.0 + pop_pad + c as i32 * (cell_w + cell_gap);
-                    let cy = grid_y + r as i32 * (cell_w + cell_gap);
-                    citems.push((
-                        Btn::StickerPick(idx),
-                        (cx, cy, cx + cell_w, cy + cell_w),
-                    ));
+            let grid_y = top_y + row_h + g;
+            for r in 0..2 {
+                for col in 0..5 {
+                    let idx = (r * 5 + col) as usize;
+                    let cx = prect.0 + g + col * (c + g);
+                    let cy = grid_y + r * (c + g);
+                    citems.push((Btn::StickerPick(idx), (cx, cy, cx + c, cy + c)));
                 }
             }
         } else {
-            for (i, btn) in [Btn::CollectEmoji, Btn::CollectFolder].iter().enumerate() {
-                let cy = py + pop_pad + i as i32 * (cell + cell_gap);
-                citems.push((*btn, (prect.0 + pop_pad, cy, prect.2 - pop_pad, cy + cell)));
+            for (i, b) in list_btns.into_iter().enumerate() {
+                let cy = py + pop_pad + i as i32 * (row_h + row_gap);
+                citems.push((b, (prect.0 + pop_pad, cy, prect.2 - pop_pad, cy + row_h)));
             }
         }
-        let _ = (cols, rows);
         (group, prect, citems)
     });
 
-    // 次级设置行：标注工具选中才出现，胶囊条按当前工具动态决定控件（例如马赛克/聚光灯绝不显示颜色）。
-    let opt = opt_slots(tool).map(|slot_defs| {
+    // 次级设置行：只在无弹出菜单且当前工具确有参数时出现，彻底杜绝残留/重叠。
+    let opt = if popup.is_some() {
+        None
+    } else {
+        opt_slots(tool)
+    }
+    .map(|slot_defs| {
         let label = opt_label(tool, width_px);
         let char_w = m.px(8.0);
         let label_w = label.chars().count() as i32 * char_w + m.px(8.0);
@@ -637,8 +629,8 @@ fn tool_icon(tool: Tool) -> char {
         Tool::Number => ico::NUMBER_1,
         Tool::Picker => ico::EYEDROPPER,
         Tool::Sticker => ico::SMILE,
-        Tool::Spotlight => ico::SUN,
-        Tool::Eraser => ico::TRASH,
+        Tool::Spotlight => ico::SPOTLIGHT,
+        Tool::Eraser => ico::ERASER,
     }
 }
 
@@ -646,6 +638,7 @@ fn group_icon(group: Group) -> char {
     match group {
         Group::Shapes => ico::SQUARE,
         Group::Brushes => ico::BRUSH,
+        Group::Mosaic => ico::GRID_3X3,
         Group::More => ico::THREE_DOTS,
         Group::Collect => ico::PALETTE,
         Group::Sticker => ico::SMILE,
@@ -654,10 +647,17 @@ fn group_icon(group: Group) -> char {
 
 fn group_active(app: &App, group: Group) -> bool {
     match group {
-        Group::Shapes => matches!(app.tool, Tool::Rect | Tool::Ellipse | Tool::Arrow),
-        Group::Brushes => matches!(app.tool, Tool::Pen | Tool::Highlight | Tool::Mosaic),
+        Group::Shapes => {
+            matches!(app.tool, Tool::Rect | Tool::Ellipse | Tool::Spotlight)
+                || app.popup == Some(Group::Shapes)
+        }
+        Group::Brushes => {
+            matches!(app.tool, Tool::Pen | Tool::Highlight) || app.popup == Some(Group::Brushes)
+        }
+        Group::Mosaic => app.tool == Tool::Mosaic || app.popup == Some(Group::Mosaic),
         Group::More => {
-            matches!(app.tool, Tool::Number | Tool::Picker) || app.popup == Some(Group::More)
+            matches!(app.tool, Tool::Picker | Tool::Sticker)
+                || matches!(app.popup, Some(Group::More | Group::Sticker))
         }
         Group::Collect => app.popup == Some(Group::Collect),
         Group::Sticker => app.tool == Tool::Sticker || app.popup == Some(Group::Sticker),
@@ -793,61 +793,13 @@ pub fn build(app: &App) -> Option<Draw> {
         d.tint(shrink(*prect, 1), radius_surface - 1, CARD, 252);
         for (btn, r) in citems {
             let hovered = app.hover == Some(*btn);
-            if hovered {
-                d.tint(shrink(*r, 1), radius_btn, ACCENT, 22);
-            }
-            let center = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
             match btn {
-                Btn::CollectEmoji | Btn::CollectFolder => {
-                    let icon = if *btn == Btn::CollectEmoji {
-                        action(ActionId::Collect).icon.code()
-                    } else {
-                        action(ActionId::QuickSave).icon.code()
-                    };
-                    d.glyph(
-                        icon,
-                        (r.0 + m.px(8.0), r.1, r.0 + m.px(8.0) + glyph_small, r.3),
-                        glyph_small,
-                        FG,
-                    );
-                    d.texts.push(Text {
-                        rect: (r.0 + m.px(32.0), r.1, r.2 - m.px(6.0), r.3),
-                        body: if *btn == Btn::CollectEmoji {
-                            "收藏到表情包".to_owned()
-                        } else {
-                            "存到收藏夹".to_owned()
-                        },
-                        size: m.px(Metrics::FONT_SECONDARY),
-                        rgb: FG,
-                    });
-                }
-                Btn::Emoji => {
-                    let icon = action(ActionId::Collect).icon.code();
-                    d.glyph(icon, *r, glyph_size, if hovered { ACCENT } else { FG });
-                }
-                Btn::PopTool(_) | Btn::Tool(_) => {
-                    let tool = tool_of(*btn).unwrap_or(Tool::Rect);
-                    let active = app.tool == tool;
-                    if active {
-                        d.tint(shrink(*r, 1), radius_btn, ACCENT, 24);
-                    }
-                    d.glyph(
-                        tool_icon(tool),
-                        *r,
-                        glyph_size,
-                        if active || hovered { ACCENT } else { FG },
-                    );
-                }
-                Btn::StickerPick(slot) => {
-                    // 缩略图本体由 main 的 images 通道贴出；这里只画悬停高亮底。
-                    let hovered = app.hover == Some(*btn);
+                Btn::StickerPick(_) => {
                     if hovered {
                         d.tint(shrink(*r, 1), radius_btn, ACCENT, 30);
                     }
-                    let _ = slot;
                 }
                 Btn::StickerPrev | Btn::StickerNext => {
-                    let hovered = app.hover == Some(*btn);
                     if hovered {
                         d.tint(shrink(*r, 1), radius_btn, ACCENT, 22);
                     }
@@ -859,7 +811,43 @@ pub fn build(app: &App) -> Option<Draw> {
                     d.glyph(ch, *r, glyph_small, FG);
                 }
                 _ => {
-                    let _ = center;
+                    let (icon, label_txt, active) = match btn {
+                        Btn::PopTool(_) | Btn::Tool(_) => {
+                            let t = tool_of(*btn).unwrap_or(Tool::Rect);
+                            (tool_icon(t), t.label(), app.tool == t)
+                        }
+                        Btn::Opt(Opt::MosaicPixel) => (
+                            ico::GRID_3X3,
+                            "像素马赛克",
+                            app.tool == Tool::Mosaic && !app.mosaic_blur,
+                        ),
+                        Btn::Opt(Opt::MosaicBlur) => (
+                            ico::BLUR,
+                            "平滑模糊",
+                            app.tool == Tool::Mosaic && app.mosaic_blur,
+                        ),
+                        Btn::CollectEmoji => (action(ActionId::Collect).icon.code(), "收藏到表情包", false),
+                        Btn::CollectFolder => (action(ActionId::QuickSave).icon.code(), "存到收藏夹", false),
+                        _ => (ico::THREE_DOTS, "", false),
+                    };
+                    if active {
+                        d.tint(shrink(*r, 1), radius_btn, SELECTED_FILL, 255);
+                    } else if hovered {
+                        d.tint(shrink(*r, 1), radius_btn, [0, 0, 0], 14);
+                    }
+                    let fg = if active || hovered { ACCENT } else { FG };
+                    d.glyph(
+                        icon,
+                        (r.0 + m.px(8.0), r.1, r.0 + m.px(8.0) + glyph_small, r.3),
+                        glyph_small,
+                        fg,
+                    );
+                    d.texts.push(Text {
+                        rect: (r.0 + m.px(32.0), r.1, r.2 - m.px(6.0), r.3),
+                        body: label_txt.to_owned(),
+                        size: m.px(Metrics::FONT_SECONDARY),
+                        rgb: fg,
+                    });
                 }
             }
         }
@@ -883,8 +871,15 @@ pub fn build(app: &App) -> Option<Draw> {
         let _ = group;
     }
 
-    // 主条：柔和投影 + 1px 边 + 白底；无拖动握把，整条是 32 DIP 方形按钮
-    widget_box(&mut d, o, radius_surface, 14);
+    // 主条：柔和投影 + 1px 边 + 白底 + 左端 PixPin 握把
+    widget_box(&mut d, o, radius_surface, 16);
+    let grip_rect = (
+        o.0 + m.px(4.0),
+        o.1,
+        o.0 + m.px(PAD_DIP) + m.px(GRIP_DIP) - m.px(2.0),
+        o.3,
+    );
+    d.glyph(ico::GRIP, grip_rect, m.px(16.0), FG_DISABLED);
 
     let copy_radius = m.px(8.0);
     for (btn, r) in &bar.items {
@@ -923,19 +918,33 @@ pub fn build(app: &App) -> Option<Draw> {
                 let cur = match g {
                     Group::Shapes => tool_icon(match app.tool {
                         Tool::Ellipse => Tool::Ellipse,
-                        Tool::Arrow => Tool::Arrow,
+                        Tool::Spotlight => Tool::Spotlight,
                         _ => Tool::Rect,
                     }),
                     Group::Brushes => tool_icon(match app.tool {
                         Tool::Highlight => Tool::Highlight,
-                        Tool::Mosaic => Tool::Mosaic,
                         _ => Tool::Pen,
                     }),
+                    Group::Mosaic => {
+                        if app.mosaic_blur {
+                            ico::BLUR
+                        } else {
+                            ico::GRID_3X3
+                        }
+                    }
                     Group::More => group_icon(Group::More),
                     Group::Collect => group_icon(Group::Collect),
                     Group::Sticker => group_icon(Group::Sticker),
                 };
-                d.glyph(cur, *r, glyph_size, fg);
+                if matches!(g, Group::Shapes | Group::Brushes | Group::Mosaic) {
+                    // 图标靠左 + 右侧精致小向下箭头（对齐 PixPin 分组按钮）
+                    let icon_r = (r.0, r.1, r.2 - m.px(10.0), r.3);
+                    let chev_r = (r.2 - m.px(12.0), r.1 + m.px(1.0), r.2 - m.px(1.0), r.3);
+                    d.glyph(cur, icon_r, glyph_size, fg);
+                    d.glyph(ico::CHEVRON_DOWN, chev_r, m.px(10.0), if active { ACCENT } else { FG_DIM });
+                } else {
+                    d.glyph(cur, *r, glyph_size, fg);
+                }
             }
             Btn::Width(dir) => {
                 d.glyph(
@@ -1275,8 +1284,7 @@ pub fn layout(app: &App) -> Option<Bar> {
         app.tool,
         app.color_index,
         app.width_px,
-        // 只有表情贴纸面板需要二级弹层；其它二级分组已随「更多」按钮移除。
-        app.popup.filter(|g| *g == Group::Sticker),
+        app.popup,
         app.bar_offset,
         &keys,
     )
@@ -1309,22 +1317,15 @@ mod tests {
         assert_eq!(bar.outer.3 - bar.outer.1, 44, "主栏 44 DIP");
         assert!(bar.outer.0 >= 8 && bar.outer.2 <= 1920 - 8);
         assert!(bar.outer.1 >= 8 && bar.outer.3 <= 1040 - 8);
-        // 全屏时下方/上方都放不下，落到选区内侧
+        // PixPin 风格分组主栏：包含形状/画笔/马赛克/更多分组与复制/关闭
         assert!(bar.items.iter().any(|(b, _)| matches!(b, Btn::Copy)));
         assert!(bar.items.iter().any(|(b, _)| matches!(b, Btn::Close)));
-        // 更多标注已去掉：所有功能平铺在主栏
-        assert!(bar.items.len() >= 13, "平铺按钮数量 {}", bar.items.len());
-        assert!(!bar
-            .items
-            .iter()
-            .any(|(b, _)| matches!(b, Btn::Group(_))));
-        assert!(bar.items.iter().any(|(b, _)| matches!(b, Btn::Tool(8)))); // 序号
-        assert!(bar.items.iter().any(|(b, _)| matches!(b, Btn::Tool(9)))); // 取色
-        assert!(bar
-            .items
-            .iter()
-            .any(|(b, _)| matches!(b, Btn::CollectEmoji)));
-        // 参考图顺序：保存 → 复制（实心主按钮）→ 关闭（最右）
+        assert!(bar.items.iter().any(|(b, _)| *b == Btn::Group(Group::Shapes)));
+        assert!(bar.items.iter().any(|(b, _)| *b == Btn::Group(Group::Brushes)));
+        assert!(bar.items.iter().any(|(b, _)| *b == Btn::Group(Group::Mosaic)));
+        assert!(bar.items.iter().any(|(b, _)| *b == Btn::Group(Group::More)));
+        assert!(bar.items.len() >= 14 && bar.items.len() <= 18);
+        // 顺序：保存 → 关闭 → 复制（实心主按钮）→ 更多
         let copy = bar
             .items
             .iter()
@@ -1343,10 +1344,7 @@ mod tests {
             .find(|(b, _)| matches!(b, Btn::Save))
             .unwrap()
             .1;
-        assert!(
-            save.0 < copy.0 && copy.0 < close.0,
-            "保存、复制、关闭顺序与参考图一致"
-        );
+        assert!(save.0 < close.0 && close.0 < copy.0);
     }
 
     #[test]
@@ -1361,7 +1359,7 @@ mod tests {
             None,
         );
         let has = |want: Btn| bar.items.iter().any(|(b, _)| *b == want);
-        assert!(has(Btn::Copy) && has(Btn::Close) && has(Btn::Tool(0)));
+        assert!(has(Btn::Copy) && has(Btn::Close) && has(Btn::Group(Group::More)));
         assert!(!has(Btn::Save), "窄屏先折叠次要的保存");
         assert!(bar.outer.2 - bar.outer.0 <= 420);
     }
@@ -1490,17 +1488,28 @@ mod tests {
             assert_eq!(bar.hit(center), Some(*btn), "center hit for {btn:?}");
             assert!(r.2 - r.0 >= 32 && r.3 - r.1 >= 32, "{btn:?} target < 32");
         }
-        // 弹层优先命中，不落到主条
+        // 弹层优先命中，不落到主条；且弹层打开时次级参数行必须隐藏，绝不重叠/残留
         let (_, prect, pitems) = bar.pop.as_ref().unwrap();
         assert!(prect.2 > prect.0);
+        assert!(bar.opts.is_none(), "展开二级菜单时不得残留次级参数行");
         for (btn, r) in pitems {
             let center = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
             assert_eq!(bar.hit(center), Some(*btn));
         }
-        let row = bar.opts.as_ref().unwrap();
+        // 收起弹层后次级参数行恢复可见且每个命中区 >= 32px
+        let bar_opts = layout_at(
+            (100, 100, 900, 600),
+            (0, 0, 1280, 1024),
+            1280,
+            1024,
+            1.0,
+            Tool::Pen,
+            None,
+        );
+        let row = bar_opts.opts.as_ref().unwrap();
         for (btn, r) in &row.items {
             let center = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
-            assert_eq!(bar.hit(center), Some(*btn));
+            assert_eq!(bar_opts.hit(center), Some(*btn));
             assert!(r.2 - r.0 >= 32 && r.3 - r.1 >= 32);
         }
         // 落在主条外空白处不可命中，但 contains 只覆盖可见区域

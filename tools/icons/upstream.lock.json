@@ -1,443 +1,530 @@
 {
-  "set": "pickboard-icon-set",
-  "version": "0.3.0",
-  "gridDip": 20,
+  "upstream": "@fluentui/svg-icons",
+  "version": "1.1.348",
+  "license": "MIT",
   "family": "PickBoard Icons",
-  "style": "Regular",
-  "codepointBase": "0xf0000",
-  "glyphCount": 71,
-  "fontFile": "crates/ui-kit/assets/icons.ttf",
-  "fontBytes": 13348,
-  "sha256": "9246c7b966bbb28596ac470df7763720548c7901496f4036f665ed7d753e2e8c",
-  "fnv1a64": "0xa22177b7fa2f5aab",
-  "license": "Apache-2.0 (project-owned outlines)",
-  "sourceNote": "Self-authored offline glyph set following the plan's 20 DIP regular-grid icon direction. Network access was unavailable in the build environment, so Microsoft Fluent SVG assets could not be fetched; no Fluent or Bootstrap artwork is included. See README.md.",
-  "glyphs": [
+  "fontBytes": 16728,
+  "fontSha256": "12450b62b5af2439c9e8e0aa8deeedde23d9c135d4afc4266c00d7f634b3844b",
+  "fontFnv1a64": "0x07490f0e87794d85",
+  "glyphCount": 74,
+  "icons": [
     {
-      "name": "Move",
-      "code": "U+F0000",
+      "variant": "Move",
+      "codepoint": "U+F0000",
+      "svg": "cursor_20_regular.svg",
       "description": "鼠标指针（移动选区）",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Shapes",
-      "code": "U+F0001",
-      "description": "形状（矩形/椭圆/箭头）",
-      "nonEmpty": true
+      "variant": "Shapes",
+      "codepoint": "U+F0001",
+      "svg": "shapes_20_regular.svg",
+      "description": "形状（矩形/椭圆/聚光灯）",
+      "contours": 3
     },
     {
-      "name": "Pen",
-      "code": "U+F0002",
+      "variant": "Pen",
+      "codepoint": "U+F0002",
+      "svg": "pen_20_regular.svg",
       "description": "画笔",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Highlight",
-      "code": "U+F0003",
+      "variant": "Highlight",
+      "codepoint": "U+F0003",
+      "svg": "highlight_20_regular.svg",
       "description": "高亮",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Mosaic",
-      "code": "U+F0004",
+      "variant": "Mosaic",
+      "codepoint": "U+F0004",
+      "svg": "grid_20_regular.svg",
       "description": "马赛克",
-      "nonEmpty": true
+      "contours": 8
     },
     {
-      "name": "Text",
-      "code": "U+F0005",
+      "variant": "Text",
+      "codepoint": "U+F0005",
+      "svg": "text_t_20_regular.svg",
       "description": "文字标注",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "Number",
-      "code": "U+F0006",
+      "variant": "Number",
+      "codepoint": "U+F0006",
+      "svg": "number_circle_1_20_regular.svg",
       "description": "序号标注",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Picker",
-      "code": "U+F0007",
+      "variant": "Picker",
+      "codepoint": "U+F0007",
+      "svg": "eyedropper_20_regular.svg",
       "description": "取色器",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Palette",
-      "code": "U+F0008",
+      "variant": "Palette",
+      "codepoint": "U+F0008",
+      "svg": "color_20_regular.svg",
       "description": "颜色",
-      "nonEmpty": true
+      "contours": 7
     },
     {
-      "name": "Undo",
-      "code": "U+F0009",
+      "variant": "Undo",
+      "codepoint": "U+F0009",
+      "svg": "arrow_undo_20_regular.svg",
       "description": "撤销",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "Redo",
-      "code": "U+F000A",
+      "variant": "Redo",
+      "codepoint": "U+F000A",
+      "svg": "arrow_redo_20_regular.svg",
       "description": "重做",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "Copy",
-      "code": "U+F000B",
+      "variant": "Copy",
+      "codepoint": "U+F000B",
+      "svg": "copy_20_regular.svg",
       "description": "复制",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Save",
-      "code": "U+F000C",
+      "variant": "Save",
+      "codepoint": "U+F000C",
+      "svg": "save_20_regular.svg",
       "description": "保存",
-      "nonEmpty": true
+      "contours": 4
     },
     {
-      "name": "Ocr",
-      "code": "U+F000D",
+      "variant": "Ocr",
+      "codepoint": "U+F000D",
+      "svg": "scan_text_20_regular.svg",
       "description": "识别文字（OCR）",
-      "nonEmpty": true
+      "contours": 7
     },
     {
-      "name": "Smile",
-      "code": "U+F000E",
+      "variant": "Smile",
+      "codepoint": "U+F000E",
+      "svg": "emoji_20_regular.svg",
       "description": "表情",
-      "nonEmpty": true
+      "contours": 5
     },
     {
-      "name": "Pin",
-      "code": "U+F000F",
+      "variant": "Pin",
+      "codepoint": "U+F000F",
+      "svg": "pin_20_regular.svg",
       "description": "置顶（未选中）",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "PinFilled",
-      "code": "U+F0010",
+      "variant": "PinFilled",
+      "codepoint": "U+F0010",
+      "svg": "pin_20_filled.svg",
       "description": "置顶（已选中）",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "PinWindow",
-      "code": "U+F0011",
+      "variant": "PinWindow",
+      "codepoint": "U+F0011",
+      "svg": "picture_in_picture_20_regular.svg",
       "description": "贴图到屏幕",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Star",
-      "code": "U+F0012",
+      "variant": "Star",
+      "codepoint": "U+F0012",
+      "svg": "star_20_filled.svg",
       "description": "收藏到图库",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "StarOutline",
-      "code": "U+F0013",
+      "variant": "StarOutline",
+      "codepoint": "U+F0013",
+      "svg": "star_20_regular.svg",
       "description": "收藏（未选中）",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Scroll",
-      "code": "U+F0014",
+      "variant": "Scroll",
+      "codepoint": "U+F0014",
+      "svg": "arrow_autofit_height_20_regular.svg",
       "description": "长截图",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Close",
-      "code": "U+F0015",
+      "variant": "Close",
+      "codepoint": "U+F0015",
+      "svg": "dismiss_20_regular.svg",
       "description": "关闭",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "Search",
-      "code": "U+F0016",
+      "variant": "Search",
+      "codepoint": "U+F0016",
+      "svg": "search_20_regular.svg",
       "description": "搜索",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Layout",
-      "code": "U+F0017",
+      "variant": "Layout",
+      "codepoint": "U+F0017",
+      "svg": "apps_list_20_regular.svg",
       "description": "切换布局",
-      "nonEmpty": true
+      "contours": 9
     },
     {
-      "name": "More",
-      "code": "U+F0018",
+      "variant": "More",
+      "codepoint": "U+F0018",
+      "svg": "more_horizontal_20_regular.svg",
       "description": "更多",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Settings",
-      "code": "U+F0019",
+      "variant": "Settings",
+      "codepoint": "U+F0019",
+      "svg": "settings_20_regular.svg",
       "description": "设置",
-      "nonEmpty": true
+      "contours": 4
     },
     {
-      "name": "Paste",
-      "code": "U+F001A",
+      "variant": "Paste",
+      "codepoint": "U+F001A",
+      "svg": "clipboard_paste_20_regular.svg",
       "description": "粘贴",
-      "nonEmpty": true
+      "contours": 4
     },
     {
-      "name": "Delete",
-      "code": "U+F001B",
+      "variant": "Delete",
+      "codepoint": "U+F001B",
+      "svg": "delete_20_regular.svg",
       "description": "删除",
-      "nonEmpty": true
+      "contours": 5
     },
     {
-      "name": "Image",
-      "code": "U+F001C",
+      "variant": "Image",
+      "codepoint": "U+F001C",
+      "svg": "image_20_regular.svg",
       "description": "图片",
-      "nonEmpty": true
+      "contours": 5
     },
     {
-      "name": "Files",
-      "code": "U+F001D",
+      "variant": "Files",
+      "codepoint": "U+F001D",
+      "svg": "folder_20_regular.svg",
       "description": "文件",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "FolderOpen",
-      "code": "U+F001E",
+      "variant": "FolderOpen",
+      "codepoint": "U+F001E",
+      "svg": "folder_open_20_regular.svg",
       "description": "打开文件夹",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Grip",
-      "code": "U+F001F",
+      "variant": "Grip",
+      "codepoint": "U+F001F",
+      "svg": "re_order_dots_vertical_20_regular.svg",
       "description": "拖动工具栏",
-      "nonEmpty": true
+      "contours": 6
     },
     {
-      "name": "Plus",
-      "code": "U+F0020",
+      "variant": "Plus",
+      "codepoint": "U+F0020",
+      "svg": "add_20_regular.svg",
       "description": "加粗/变大",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "Minus",
-      "code": "U+F0021",
+      "variant": "Minus",
+      "codepoint": "U+F0021",
+      "svg": "subtract_20_regular.svg",
       "description": "变细/变小",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "ChevronDown",
-      "code": "U+F0022",
+      "variant": "ChevronDown",
+      "codepoint": "U+F0022",
+      "svg": "chevron_down_20_regular.svg",
       "description": "展开",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "ChevronUp",
-      "code": "U+F0023",
+      "variant": "ChevronUp",
+      "codepoint": "U+F0023",
+      "svg": "chevron_up_20_regular.svg",
       "description": "收起",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "ChevronRight",
-      "code": "U+F0024",
+      "variant": "ChevronRight",
+      "codepoint": "U+F0024",
+      "svg": "chevron_right_20_regular.svg",
       "description": "返回/前进",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "ArrowLeft",
-      "code": "U+F0025",
+      "variant": "ArrowLeft",
+      "codepoint": "U+F0025",
+      "svg": "arrow_left_20_regular.svg",
       "description": "返回",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "ArrowUpRight",
-      "code": "U+F0026",
+      "variant": "ArrowUpRight",
+      "codepoint": "U+F0026",
+      "svg": "arrow_up_right_20_regular.svg",
       "description": "箭头",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "ArrowDownUp",
-      "code": "U+F0027",
+      "variant": "ArrowDownUp",
+      "codepoint": "U+F0027",
+      "svg": "arrow_sort_20_regular.svg",
       "description": "排序/上下",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Check",
-      "code": "U+F0028",
+      "variant": "Check",
+      "codepoint": "U+F0028",
+      "svg": "checkmark_20_regular.svg",
       "description": "成功/勾选",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "CheckCircle",
-      "code": "U+F0029",
+      "variant": "CheckCircle",
+      "codepoint": "U+F0029",
+      "svg": "checkmark_circle_20_regular.svg",
       "description": "已完成",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Camera",
-      "code": "U+F002A",
+      "variant": "Camera",
+      "codepoint": "U+F002A",
+      "svg": "camera_20_regular.svg",
       "description": "截图",
-      "nonEmpty": true
+      "contours": 4
     },
     {
-      "name": "Keyboard",
-      "code": "U+F002B",
+      "variant": "Keyboard",
+      "codepoint": "U+F002B",
+      "svg": "keyboard_20_regular.svg",
       "description": "快捷键",
-      "nonEmpty": true
+      "contours": 10
     },
     {
-      "name": "Display",
-      "code": "U+F002C",
+      "variant": "Display",
+      "codepoint": "U+F002C",
+      "svg": "desktop_20_regular.svg",
       "description": "显示器",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Database",
-      "code": "U+F002D",
+      "variant": "Database",
+      "codepoint": "U+F002D",
+      "svg": "database_20_regular.svg",
       "description": "历史数据",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Tools",
-      "code": "U+F002E",
+      "variant": "Tools",
+      "codepoint": "U+F002E",
+      "svg": "wrench_20_regular.svg",
       "description": "工具",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Reload",
-      "code": "U+F002F",
+      "variant": "Reload",
+      "codepoint": "U+F002F",
+      "svg": "arrow_clockwise_20_regular.svg",
       "description": "刷新",
-      "nonEmpty": true
+      "contours": 1
     },
     {
-      "name": "Record",
-      "code": "U+F0030",
+      "variant": "Record",
+      "codepoint": "U+F0030",
+      "svg": "record_20_regular.svg",
       "description": "录制/状态",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Sun",
-      "code": "U+F0031",
+      "variant": "Sun",
+      "codepoint": "U+F0031",
+      "svg": "weather_sunny_20_regular.svg",
       "description": "浅色主题",
-      "nonEmpty": true
+      "contours": 10
     },
     {
-      "name": "Moon",
-      "code": "U+F0032",
+      "variant": "Moon",
+      "codepoint": "U+F0032",
+      "svg": "weather_moon_20_regular.svg",
       "description": "深色主题",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Half",
-      "code": "U+F0033",
+      "variant": "Half",
+      "codepoint": "U+F0033",
+      "svg": "dark_theme_20_regular.svg",
       "description": "跟随系统",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Warn",
-      "code": "U+F0034",
+      "variant": "Warn",
+      "codepoint": "U+F0034",
+      "svg": "warning_20_regular.svg",
       "description": "警告",
-      "nonEmpty": true
+      "contours": 4
     },
     {
-      "name": "Info",
-      "code": "U+F0035",
+      "variant": "Info",
+      "codepoint": "U+F0035",
+      "svg": "info_20_regular.svg",
       "description": "信息",
-      "nonEmpty": true
+      "contours": 4
     },
     {
-      "name": "Power",
-      "code": "U+F0036",
+      "variant": "Power",
+      "codepoint": "U+F0036",
+      "svg": "power_20_regular.svg",
       "description": "常驻/退出",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Scissors",
-      "code": "U+F0037",
+      "variant": "Scissors",
+      "codepoint": "U+F0037",
+      "svg": "cut_20_regular.svg",
       "description": "裁剪",
-      "nonEmpty": true
+      "contours": 4
     },
     {
-      "name": "Crop",
-      "code": "U+F0038",
+      "variant": "Crop",
+      "codepoint": "U+F0038",
+      "svg": "crop_20_regular.svg",
       "description": "区域选择",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Fullscreen",
-      "code": "U+F0039",
+      "variant": "Fullscreen",
+      "codepoint": "U+F0039",
+      "svg": "full_screen_maximize_20_regular.svg",
       "description": "全屏/虚拟桌面",
-      "nonEmpty": true
+      "contours": 4
     },
     {
-      "name": "Mouse",
-      "code": "U+F003A",
+      "variant": "Mouse",
+      "codepoint": "U+F003A",
+      "svg": "cursor_20_regular.svg",
       "description": "鼠标操作",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "TextCursor",
-      "code": "U+F003B",
+      "variant": "TextCursor",
+      "codepoint": "U+F003B",
+      "svg": "textbox_20_regular.svg",
       "description": "文本输入",
-      "nonEmpty": true
+      "contours": 5
     },
     {
-      "name": "Window",
-      "code": "U+F003C",
+      "variant": "Window",
+      "codepoint": "U+F003C",
+      "svg": "window_20_regular.svg",
       "description": "窗口",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "BoundingBox",
-      "code": "U+F003D",
+      "variant": "BoundingBox",
+      "codepoint": "U+F003D",
+      "svg": "select_object_20_regular.svg",
       "description": "边界框",
-      "nonEmpty": true
+      "contours": 8
     },
     {
-      "name": "ZoomIn",
-      "code": "U+F003E",
+      "variant": "ZoomIn",
+      "codepoint": "U+F003E",
+      "svg": "zoom_in_20_regular.svg",
       "description": "放大",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Download",
-      "code": "U+F003F",
+      "variant": "Download",
+      "codepoint": "U+F003F",
+      "svg": "arrow_download_20_regular.svg",
       "description": "保存到目录",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Clock",
-      "code": "U+F0040",
+      "variant": "Clock",
+      "codepoint": "U+F0040",
+      "svg": "history_20_regular.svg",
       "description": "时间",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Tag",
-      "code": "U+F0041",
+      "variant": "Tag",
+      "codepoint": "U+F0041",
+      "svg": "tag_20_regular.svg",
       "description": "标签",
-      "nonEmpty": true
+      "contours": 3
     },
     {
-      "name": "Translate",
-      "code": "U+F0042",
+      "variant": "Translate",
+      "codepoint": "U+F0042",
+      "svg": "translate_20_regular.svg",
       "description": "识别/翻译",
-      "nonEmpty": true
+      "contours": 5
     },
     {
-      "name": "GripDots",
-      "code": "U+F0043",
+      "variant": "GripDots",
+      "codepoint": "U+F0043",
+      "svg": "re_order_dots_vertical_20_regular.svg",
       "description": "拖动",
-      "nonEmpty": true
+      "contours": 6
     },
     {
-      "name": "Rect",
-      "code": "U+F0044",
+      "variant": "Rect",
+      "codepoint": "U+F0044",
+      "svg": "square_20_regular.svg",
       "description": "矩形工具",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Ellipse",
-      "code": "U+F0045",
+      "variant": "Ellipse",
+      "codepoint": "U+F0045",
+      "svg": "circle_20_regular.svg",
       "description": "椭圆工具",
-      "nonEmpty": true
+      "contours": 2
     },
     {
-      "name": "Arrow",
-      "code": "U+F0046",
+      "variant": "Arrow",
+      "codepoint": "U+F0046",
+      "svg": "arrow_up_right_20_regular.svg",
       "description": "箭头工具",
-      "nonEmpty": true
+      "contours": 1
+    },
+    {
+      "variant": "Eraser",
+      "codepoint": "U+F0047",
+      "svg": "eraser_20_regular.svg",
+      "description": "橡皮擦工具",
+      "contours": 3
+    },
+    {
+      "variant": "Spotlight",
+      "codepoint": "U+F0048",
+      "svg": "lightbulb_20_regular.svg",
+      "description": "聚光灯工具",
+      "contours": 3
+    },
+    {
+      "variant": "Blur",
+      "codepoint": "U+F0049",
+      "svg": "blur_20_regular.svg",
+      "description": "平滑模糊工具",
+      "contours": 7
     }
   ]
 }

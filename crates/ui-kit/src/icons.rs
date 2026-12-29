@@ -89,10 +89,13 @@ pub enum IconId {
     Rect,
     Ellipse,
     Arrow,
+    Eraser,
+    Spotlight,
+    Blur,
 }
 
 impl IconId {
-    pub const ALL: [IconId; 71] = [
+    pub const ALL: [IconId; 74] = [
         IconId::Move,
         IconId::Shapes,
         IconId::Pen,
@@ -164,6 +167,9 @@ impl IconId {
         IconId::Rect,
         IconId::Ellipse,
         IconId::Arrow,
+        IconId::Eraser,
+        IconId::Spotlight,
+        IconId::Blur,
     ];
 
     pub const fn index(self) -> usize {

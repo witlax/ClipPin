@@ -882,21 +882,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             KillTimer(hwnd, TIMER_HOVER);
                         }
                     }
-                    // 鼠标一动就自己定一次光标：新进程刚起时系统会给一个"转圈"
-                    // （IDC_APPSTARTING），只在 WM_SETCURSOR 里设会被它压住，
-                    // 走一次 WM_MOUSEMOVE 就彻底顶掉了。
-                    let inside_sel = app
-                        .sel
-                        .is_some_and(|s| pt.0 > s.0 && pt.0 < s.2 && pt.1 > s.1 && pt.1 < s.3);
-                    let cur = if hover.is_some() {
-                        LoadCursorW(std::ptr::null_mut(), IDC_ARROW)
-                    } else if inside_sel && app.phase == Phase::Annotating && app.tool == Tool::Move
-                    {
-                        LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL)
-                    } else {
-                        small_cross()
-                    };
-                    SetCursor(cur);
+                    // 鼠标一动就统一按当前状态刷新光标：
+                    // 1) 新进程刚起时系统会给 IDC_APPSTARTING，在 WM_MOUSEMOVE 里设一次即可顶掉；
+                    // 2) 拖拽调整截图框大小时（SetCapture 期间）系统不会发 WM_SETCURSOR，
+                    //    必须在这里同步维持双向缩放箭头，绝不能被细十字覆盖。
+                    SetCursor(cursor_for_app(&app, pt));
 
                     // 选择阶段没拖框时，跟随鼠标识别下面的窗口
                     if app.phase == Phase::Selecting && !app.dragging {
@@ -1005,11 +995,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             Phase::Annotating => {
                                 // 任何工具下点中选区边缘/角手柄都能直接拖拽调整截图框大小（对齐 PixPin）
                                 let on_edge = app.sel.and_then(|sel| {
-                                    let h = selection::hit_handle(sel, pt, 8);
+                                    let h = selection::hit_handle(sel, pt, HANDLE_HIT_PX);
                                     if matches!(h, selection::Handle::Inside | selection::Handle::None) {
                                         None
                                     } else {
-                                        selection::begin_move_drag(sel, pt, 8)
+                                        selection::begin_move_drag(sel, pt, HANDLE_HIT_PX)
                                     }
                                 });
                                 if let Some(drag) = on_edge {
@@ -1017,6 +1007,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     app.drag = Some(drag);
                                     app.dragging = true;
                                     SetCapture(hwnd);
+                                    SetCursor(cursor_for_app(&app, pt));
                                 } else {
                                     match app.tool {
                                         Tool::Move => {
@@ -1032,7 +1023,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                                 SetCapture(hwnd);
                                             } else if let Some(sel) = app.sel {
                                                 // 选区内按下 = 整体挪；贴近边/角 = 缩放；选外面不动
-                                                if let Some(drag) = selection::begin_move_drag(sel, pt, 8) {
+                                                if let Some(drag) =
+                                                    selection::begin_move_drag(sel, pt, HANDLE_HIT_PX)
+                                                {
                                                     if matches!(drag.kind, selection::DragKind::Move { .. })
                                                     {
                                                         commit_text(&mut app);
@@ -1041,6 +1034,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                                     app.drag = Some(drag);
                                                     app.dragging = true;
                                                     SetCapture(hwnd);
+                                                    SetCursor(cursor_for_app(&app, pt));
                                                 }
                                             }
                                         }
@@ -1569,9 +1563,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                         app.delete_selected();
                                     }
                                     0x31..=0x39 if !ctrl && !alt => {
+                                        commit_text(&mut app);
+                                        app.popup = None;
                                         app.tool = Tool::ALL
                                             [((key - 0x31) as usize).min(Tool::ALL.len() - 1)];
-                                        app.text_at = None;
                                     }
                                     0x31..=0x36 if ctrl => {
                                         app.color_index = (key - 0x31) as usize;
@@ -1735,48 +1730,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                 p.x = 0;
                 p.y = 0;
             }
-            let mut over_bar = false;
-            let mut handle = selection::Handle::None;
-            let mut tool = Tool::Move;
-            let mut annotating = false;
-            if let Some(m) = APP.get() {
+            let cur = if let Some(m) = APP.get() {
                 if let Ok(app) = m.lock() {
-                    let inside = (p.x - app.origin.0, p.y - app.origin.1);
-                    over_bar = toolbar::layout(&app).is_some_and(|bar| bar.contains(inside));
-                    annotating = app.phase == Phase::Annotating;
-                    tool = app.tool;
-                    if annotating {
-                        if let Some(sel) = app.sel {
-                            handle = selection::hit_handle(sel, inside, 8);
-                        }
-                    }
-                }
-            }
-            // 工具栏用箭头；选区四角与四边显示对应方向的拖拽缩放光标（↖↘ / ↗↙ / ↕ / ↔）；
-            // 选区内移动工具给四向移动，文字工具给 I 形光标，其余给细十字。
-            let cur = if over_bar {
-                LoadCursorW(std::ptr::null_mut(), IDC_ARROW)
-            } else if annotating {
-                match handle {
-                    selection::Handle::TopLeft | selection::Handle::BottomRight => {
-                        LoadCursorW(std::ptr::null_mut(), IDC_SIZENWSE)
-                    }
-                    selection::Handle::TopRight | selection::Handle::BottomLeft => {
-                        LoadCursorW(std::ptr::null_mut(), IDC_SIZENESW)
-                    }
-                    selection::Handle::Top | selection::Handle::Bottom => {
-                        LoadCursorW(std::ptr::null_mut(), IDC_SIZENS)
-                    }
-                    selection::Handle::Left | selection::Handle::Right => {
-                        LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE)
-                    }
-                    selection::Handle::Inside if tool == Tool::Move => {
-                        LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL)
-                    }
-                    selection::Handle::Inside if tool == Tool::Text => {
-                        LoadCursorW(std::ptr::null_mut(), IDC_IBEAM)
-                    }
-                    _ => small_cross(),
+                    let pt = (p.x - app.origin.0, p.y - app.origin.1);
+                    cursor_for_app(&app, pt)
+                } else {
+                    small_cross()
                 }
             } else {
                 small_cross()
@@ -1790,6 +1749,69 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
         }
         _ => DefWindowProcW(hwnd, msg, iparam, lparam),
     }
+}
+
+/// 截图框边/角手柄命中半径（光标提示与点击判定共用，保证手感一致）。
+const HANDLE_HIT_PX: i32 = 10;
+
+unsafe fn cursor_for_handle(handle: selection::Handle) -> Option<HCURSOR> {
+    match handle {
+        selection::Handle::TopLeft | selection::Handle::BottomRight => {
+            Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZENWSE))
+        }
+        selection::Handle::TopRight | selection::Handle::BottomLeft => {
+            Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZENESW))
+        }
+        selection::Handle::Top | selection::Handle::Bottom => {
+            Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZENS))
+        }
+        selection::Handle::Left | selection::Handle::Right => {
+            Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE))
+        }
+        _ => None,
+    }
+}
+
+/// 统一计算当前鼠标指针样式（`WM_MOUSEMOVE` 与 `WM_SETCURSOR` 共享）。
+unsafe fn cursor_for_app(app: &App, pt: (i32, i32)) -> HCURSOR {
+    if app.bar_drag.is_some() || app.sticker_drag.is_some() {
+        return LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL);
+    }
+    if let Some(drag) = app.drag {
+        match drag.kind {
+            selection::DragKind::Resize { handle, .. } => {
+                if let Some(c) = cursor_for_handle(handle) {
+                    return c;
+                }
+            }
+            selection::DragKind::Move { .. } => {
+                return LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL);
+            }
+            _ => {
+                return small_cross();
+            }
+        }
+    }
+    if app.phase == Phase::Annotating {
+        if toolbar::layout(app).is_some_and(|bar| bar.contains(pt)) {
+            return LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
+        }
+        if let Some(sel) = app.sel {
+            let handle = selection::hit_handle(sel, pt, HANDLE_HIT_PX);
+            if let Some(c) = cursor_for_handle(handle) {
+                return c;
+            }
+            if handle == selection::Handle::Inside {
+                if app.tool == Tool::Move {
+                    return LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL);
+                }
+                if app.tool == Tool::Text {
+                    return LoadCursorW(std::ptr::null_mut(), IDC_IBEAM);
+                }
+            }
+        }
+    }
+    small_cross()
 }
 
 fn ctrl_down() -> bool {
@@ -1989,24 +2011,20 @@ fn apply_btn(app: &mut App, btn: Btn) {
     }
     match btn {
         Btn::Tool(i) | Btn::PopTool(i) => {
+            commit_text(app);
             let picked = Tool::ALL[i.min(Tool::ALL.len() - 1)];
-            // 再点一次同一个工具 = 取消这个功能，退回「移动截图框」
-            if picked == app.tool && picked != Tool::Move {
+            // 任何工具切换先清掉旧弹层，彻底杜绝上一个功能的二级栏/菜单残留
+            app.popup = None;
+            if matches!(btn, Btn::Tool(_)) && picked == app.tool && picked != Tool::Move {
+                // 主栏同一功能图标再点一次 = 取消该工具，退回「移动截图框」
                 app.tool = Tool::Move;
-                app.popup = None;
             } else {
                 app.tool = picked;
-                // 选到贴纸工具：加载图库并直接展开贴纸选择面板。
                 if picked == Tool::Sticker {
                     app.ensure_stickers();
                     app.popup = Some(Group::Sticker);
                     app.pending_sticker = None;
                 }
-            }
-            app.text_at = None;
-            // 从弹层里选完就收起来，别挡着画面（贴纸面板自己管理开关）
-            if matches!(btn, Btn::PopTool(_)) && picked != Tool::Sticker {
-                app.popup = None;
             }
         }
         Btn::StickerPick(slot) => {
@@ -2026,24 +2044,39 @@ fn apply_btn(app: &mut App, btn: Btn) {
             app.sticker_page = (app.sticker_page + 1).min(pages);
         }
         Btn::Group(group) => {
-            let in_group = match group {
-                Group::Shapes => matches!(app.tool, Tool::Rect | Tool::Ellipse | Tool::Arrow),
-                Group::Brushes => matches!(app.tool, Tool::Pen | Tool::Highlight | Tool::Mosaic),
-                _ => false,
-            };
+            commit_text(app);
             let was_open = app.popup == Some(group);
-            if in_group && was_open {
-                // 同一个功能图标再点一次：收起弹层，退回「移动截图框」
-                app.tool = Tool::Move;
+            if was_open {
+                // 再次点击当前已展开的分组：收起二级菜单；若为工具组则退回移动态
                 app.popup = None;
+                if matches!(group, Group::Shapes | Group::Brushes | Group::Mosaic) {
+                    app.tool = Tool::Move;
+                }
             } else {
-                app.popup = if was_open { None } else { Some(group) };
-                // 点组图标 = 直接拿起这一组当前的形状/笔刷，下面立刻多出设置行
-                if !in_group {
-                    match group {
-                        Group::Shapes => app.tool = Tool::Rect,
-                        Group::Brushes => app.tool = Tool::Pen,
-                        _ => {}
+                // 切换到新的分组菜单：旧弹层自动被替换，且参数行在弹层展开时隐藏
+                app.popup = Some(group);
+                match group {
+                    Group::Shapes => {
+                        if !matches!(app.tool, Tool::Rect | Tool::Ellipse | Tool::Spotlight) {
+                            app.tool = Tool::Rect;
+                        }
+                    }
+                    Group::Brushes => {
+                        if !matches!(app.tool, Tool::Pen | Tool::Highlight) {
+                            app.tool = Tool::Pen;
+                        }
+                    }
+                    Group::Mosaic => {
+                        app.tool = Tool::Mosaic;
+                    }
+                    Group::More | Group::Collect => {
+                        // 点开「更多」菜单时切回移动态，关闭后不会意外残留上一个绘制工具的次级栏
+                        app.tool = Tool::Move;
+                    }
+                    Group::Sticker => {
+                        app.ensure_stickers();
+                        app.tool = Tool::Sticker;
+                        app.pending_sticker = None;
                     }
                 }
             }
@@ -2055,21 +2088,31 @@ fn apply_btn(app: &mut App, btn: Btn) {
         }
         Btn::Opt(toolbar::Opt::ShapeHollow) => {
             app.shape_filled = false;
+            app.popup = None;
         }
         Btn::Opt(toolbar::Opt::ShapeFilled) => {
             app.shape_filled = true;
+            app.popup = None;
         }
         Btn::Opt(toolbar::Opt::MosaicPixel) => {
+            app.tool = Tool::Mosaic;
             app.mosaic_blur = false;
+            app.popup = None;
         }
         Btn::Opt(toolbar::Opt::MosaicBlur) => {
+            app.tool = Tool::Mosaic;
             app.mosaic_blur = true;
+            app.popup = None;
         }
         Btn::Opt(toolbar::Opt::SpotRect) => {
+            app.tool = Tool::Spotlight;
             app.spotlight_round = false;
+            app.popup = None;
         }
         Btn::Opt(toolbar::Opt::SpotEllipse) => {
+            app.tool = Tool::Spotlight;
             app.spotlight_round = true;
+            app.popup = None;
         }
         Btn::Opt(toolbar::Opt::Dec) => {
             app.width_px = (app.width_px - 1).max(1);
@@ -2085,6 +2128,8 @@ fn apply_btn(app: &mut App, btn: Btn) {
             };
         }
         Btn::Undo => {
+            commit_text(app);
+            app.popup = None;
             if let Some(shape) = app.shapes.pop() {
                 app.renumber();
                 app.redo.push(shape);
@@ -2092,6 +2137,8 @@ fn apply_btn(app: &mut App, btn: Btn) {
             app.selected = None;
         }
         Btn::Redo => {
+            commit_text(app);
+            app.popup = None;
             if let Some(shape) = app.redo.pop() {
                 app.shapes.push(shape);
                 app.renumber();
@@ -2099,6 +2146,8 @@ fn apply_btn(app: &mut App, btn: Btn) {
             app.selected = None;
         }
         Btn::Copy | Btn::Save | Btn::Pin | Btn::Ocr => {
+            commit_text(app);
+            app.popup = None;
             let finish = match btn {
                 Btn::Copy => FinishAction::Copy,
                 Btn::Save => FinishAction::SaveAs,
@@ -2112,7 +2161,8 @@ fn apply_btn(app: &mut App, btn: Btn) {
             }
         }
         Btn::Emoji => {
-            // 更多标注里的收藏入口 → 展开收藏菜单；再次点击收起
+            commit_text(app);
+            app.tool = Tool::Move;
             if app.popup == Some(Group::More) {
                 app.popup = Some(Group::Collect);
             } else {
@@ -2124,7 +2174,9 @@ fn apply_btn(app: &mut App, btn: Btn) {
             }
         }
         Btn::CollectEmoji => {
+            commit_text(app);
             app.popup = None;
+            app.tool = Tool::Move;
             // 不关窗口：收藏是"顺手存一张"，存完接着修图
             match compose(app) {
                 Ok(frame) => {
@@ -2146,7 +2198,9 @@ fn apply_btn(app: &mut App, btn: Btn) {
             }
         }
         Btn::CollectFolder => {
+            commit_text(app);
             app.popup = None;
+            app.tool = Tool::Move;
             // 快速保存：不弹对话框，按配置的收藏夹目录直接落一张原图
             match compose(app) {
                 Ok(frame) => match save_to_collect_dir(app, &frame) {
@@ -2157,14 +2211,18 @@ fn apply_btn(app: &mut App, btn: Btn) {
             }
         }
         Btn::Scroll => {
+            commit_text(app);
+            app.popup = None;
+            app.tool = Tool::Move;
             let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as HWND;
             if app.phase == Phase::Scrolling {
                 finish_scroll(app, hwnd);
-            } else if start_scroll(app, hwnd) {
-                app.popup = None;
+            } else {
+                let _ = start_scroll(app, hwnd);
             }
         }
         Btn::Close => {
+            app.popup = None;
             let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as HWND;
             unsafe {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);

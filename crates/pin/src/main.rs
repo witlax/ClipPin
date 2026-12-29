@@ -73,9 +73,9 @@ const KEY_O: u32 = 0x4F;
 const KEY_R: u32 = 0x52;
 const KEY_S: u32 = 0x53;
 
-/// 贴图四周留出的边距：1px 亮色描边 + 向外渐隐的柔光。
-const PAD: i32 = 6;
-const RIM: [u8; 3] = pickboard_ui_kit::Role::Border.rgb(pickboard_ui_kit::Theme::Light);
+/// 贴图四周留出的边距：1px 深色边框 + 柔和黑色投影（类似 PixPin / Win11 浮窗）。
+const PAD: i32 = 12;
+const RIM: [u8; 3] = [0x18, 0x1B, 0x22];
 const LOCK_RIM: [u8; 3] = pickboard_ui_kit::Role::Accent.rgb(pickboard_ui_kit::Theme::Light);
 
 struct Pin {
@@ -637,6 +637,7 @@ fn render(pin: &Pin) -> Result<()> {
     }
 
     let rim = if pin.locked { LOCK_RIM } else { RIM };
+    let shadow_radius = (pad - 1).max(1) as f32;
     let mut out = Dib::new(ow as u32, oh as u32)?;
     {
         let inner = scaled.to_frame(0, 0);
@@ -666,18 +667,39 @@ fn render(pin: &Pin) -> Result<()> {
                     bits[o + 1] = inner.bgra[si + 1];
                     bits[o + 2] = inner.bgra[si + 2];
                     bits[o + 3] = 255;
-                } else if d == 1 {
-                    let alpha = if pin.locked { 240u16 } else { 210u16 };
+                } else if d == 1 || (pin.locked && d == 2) {
+                    // 1px 清晰深色边框（锁定时为 2px Fluent 强调蓝边框），亮/暗桌面都轮廓分明
+                    let alpha = if pin.locked { 245u16 } else { 195u16 };
                     bits[o] = ((rim[2] as u16 * alpha) / 255) as u8;
                     bits[o + 1] = ((rim[1] as u16 * alpha) / 255) as u8;
                     bits[o + 2] = ((rim[0] as u16 * alpha) / 255) as u8;
                     bits[o + 3] = alpha as u8;
                 } else {
-                    let t = (d - 1) as f32 / (pad - 1).max(1) as f32;
-                    let a = (70.0 * (1.0 - t) * (1.0 - t)) as u8;
-                    bits[o] = a;
-                    bits[o + 1] = a;
-                    bits[o + 2] = a;
+                    // 柔和黑色外部投影（略向下偏移 2px，欧氏距离三次方衰减，圆润自然）
+                    let sdx = if x < pad {
+                        (pad - x) as f32
+                    } else if x >= pad + w {
+                        (x - (pad + w) + 1) as f32
+                    } else {
+                        0.0
+                    };
+                    let sy0 = pad + 2;
+                    let sy1 = pad + h + 2;
+                    let sdy = if y < sy0 {
+                        (sy0 - y) as f32
+                    } else if y >= sy1 {
+                        (y - sy1 + 1) as f32
+                    } else {
+                        0.0
+                    };
+                    let dist = (sdx * sdx + sdy * sdy).sqrt();
+                    let t = (dist / shadow_radius).clamp(0.0, 1.0);
+                    let falloff = (1.0 - t) * (1.0 - t) * (1.0 - t);
+                    let a = (108.0 * falloff).round() as u8;
+                    // 预乘纯黑投影：RGB=0，Alpha=a
+                    bits[o] = 0;
+                    bits[o + 1] = 0;
+                    bits[o + 2] = 0;
                     bits[o + 3] = a;
                 }
             }
