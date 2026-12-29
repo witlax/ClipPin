@@ -51,6 +51,7 @@ Source: "..\target\release\clippin-ocr.exe"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\target\release\clippin-save.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\vendor\ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Comment: "剪贴板管理 + 截图贴图二合一"

@@ -82,6 +82,13 @@ foreach ($doc in @('README.md', 'THIRD-PARTY-NOTICES.md')) {
         Copy-Item $dp $stagePort
     }
 }
+$vendorOcr = Join-Path $root 'vendor\ocr'
+if (Test-Path (Join-Path $vendorOcr 'RapidOCR-json.exe')) {
+    Write-Host '  已附带 PP-OCRv4 高精度离线 OCR 引擎 (ocr\)' -ForegroundColor Cyan
+    Copy-Item -Recurse -Force $vendorOcr (Join-Path $stageStd 'ocr')
+    Copy-Item -Recurse -Force $vendorOcr (Join-Path $stagePort 'ocr')
+    Copy-Item -Recurse -Force $vendorOcr (Join-Path $releaseDir 'ocr')
+}
 Set-Content -Path (Join-Path $stagePort 'portable.txt') -Value 'ClipPin 便携模式标记文件：删除此文件则恢复使用 %APPDATA%\ClipPin。' -Encoding UTF8
 
 $stdZip = Join-Path $distDir "ClipPin-$version-win64.zip"

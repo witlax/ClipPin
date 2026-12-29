@@ -1,5 +1,8 @@
 target/
 dist/
+vendor/
+__pycache__/
+*.pyc
 **/*.rs.bk
 **/*.rs.broken
 *.pdb

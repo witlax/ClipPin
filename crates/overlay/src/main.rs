@@ -13,6 +13,7 @@ mod handoff;
 mod interaction;
 mod selection;
 mod toolbar;
+mod uia;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -212,8 +213,12 @@ struct App {
     /// 双击序列守卫：一次双击只提交一次复制。
     dbl: selection::DoubleClickTracker,
     started: std::time::Instant,
-    /// 光标下识别到的窗口矩形，选择阶段画高亮、单击选整窗。
+    /// 光标下识别到的窗口/内部卡片矩形，选择阶段画高亮、单击选该区域。
     win_hover: Option<(i32, i32, i32, i32)>,
+    /// 光标下识别到的嵌套区域栈（小控件 → 卡片 → 面板 → 整窗），滚轮可逐层切换。
+    win_stack: Vec<(i32, i32, i32, i32)>,
+    /// 当前选中的嵌套层级下标（0 = 最贴合光标的内部卡片/控件）。
+    win_depth: usize,
     /// 表情贴纸资源（首次打开贴纸面板时从图库加载）。
     sticker_src: Vec<annotate::Sticker>,
     /// 贴纸面板当前页（每页 10 张）。
@@ -650,6 +655,8 @@ fn main() -> Result<()> {
         dbl: selection::DoubleClickTracker::default(),
         started: std::time::Instant::now(),
         win_hover: None,
+        win_stack: Vec::new(),
+        win_depth: 0,
         sticker_src: Vec::new(),
         sticker_page: 0,
         pending_sticker: None,
@@ -828,6 +835,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             finish_capture(hwnd, finish);
             0
         }
+        uia::WM_UIA_READY => {
+            if let Some(app) = APP.get() {
+                if let Ok(mut app) = app.lock() {
+                    if app.phase == Phase::Selecting && !app.dragging {
+                        refresh_hover_target(&mut app, hwnd);
+                    }
+                }
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
         WM_IME_STARTCOMPOSITION => {
             IME_COMPOSING.store(true, Ordering::Relaxed);
             DefWindowProcW(hwnd, msg, iparam, lparam)
@@ -891,12 +909,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     //    必须在这里同步维持双向缩放箭头，绝不能被细十字覆盖。
                     SetCursor(cursor_for_app(&app, pt));
 
-                    // 选择阶段没拖框时，跟随鼠标识别下面的窗口
+                    // 选择阶段没拖框时，跟随鼠标自动识别应用内部卡片/控件/窗口（UIA + 像素兜底）
                     if app.phase == Phase::Selecting && !app.dragging {
-                        app.win_hover =
-                            top_window_under_cursor(hwnd, app.origin).map(|hit| hit.rect);
+                        refresh_hover_target(&mut app, hwnd);
                     } else {
                         app.win_hover = None;
+                        app.win_stack.clear();
+                        app.win_depth = 0;
                     }
                     // 选区拖动/缩放：纯几何层统一处理 Shift 锁轴/正方形、Alt 中心、空格暂移与边界夹取
                     if let Some(drag) = app.drag {
@@ -1690,6 +1709,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             let delta = ((iparam >> 16) as i16) as i32;
             if let Some(app) = APP.get() {
                 if let Ok(mut app) = app.lock() {
+                    // 选择阶段滚轮：在光标下识别到的嵌套卡片/面板/整窗层级间切换（对齐 PixPin）
+                    if app.phase == Phase::Selecting && !app.dragging && app.win_stack.len() > 1 {
+                        if delta > 0 {
+                            app.win_depth = (app.win_depth + 1).min(app.win_stack.len() - 1);
+                        } else if delta < 0 {
+                            app.win_depth = app.win_depth.saturating_sub(1);
+                        }
+                        app.win_hover = app.win_stack.get(app.win_depth).copied();
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                        return 0;
+                    }
                     let profile = BindingProfile::from_config(&app.config);
                     let before = snapshot_of(&app);
                     let resolved = interaction::resolve_ui(
@@ -1956,6 +1986,44 @@ unsafe extern "system" fn enum_hit(hwnd: HWND, lparam: LPARAM) -> i32 {
         ),
     });
     0
+}
+
+fn refresh_hover_target(app: &mut App, hwnd: HWND) {
+    let Some(hit) = top_window_under_cursor(hwnd, app.origin) else {
+        app.win_hover = None;
+        app.win_stack.clear();
+        app.win_depth = 0;
+        return;
+    };
+    let (mut stack, _ready) = uia::query_stack(
+        hit.hwnd as isize,
+        hit.rect,
+        app.cursor,
+        app.origin,
+        hwnd as isize,
+    );
+    // 若 UIA 未暴露内部卡片（如自绘 Canvas/GPU 界面），用像素边界探测补一张局部卡片
+    if stack.len() <= 1 {
+        if let Some(card) = uia::detect_visual_card(
+            app.canvas.bits(),
+            app.canvas.stride,
+            app.width,
+            app.height,
+            hit.rect,
+            app.cursor,
+        ) {
+            stack.insert(0, card);
+        }
+    }
+    let prev_inner = app.win_stack.first().copied();
+    let next_inner = stack.first().copied();
+    if prev_inner != next_inner {
+        app.win_depth = 0;
+    } else if !stack.is_empty() {
+        app.win_depth = app.win_depth.min(stack.len() - 1);
+    }
+    app.win_hover = stack.get(app.win_depth).copied();
+    app.win_stack = stack;
 }
 
 fn top_window_under_cursor(hwnd_self: HWND, origin: (i32, i32)) -> Option<WindowHit> {
@@ -3478,9 +3546,17 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                 dim_rect(hdc, 0, y0, x0, y1, dim);
                 dim_rect(hdc, x1, y0, w, y1, dim);
                 draw_selection_frame(hdc, (x0, y0, x1, y1), app);
-                let tip = "单击选中这个窗口 · 拖动可自选区域 · 双击全屏 · C 复制色值 · Esc 退出";
+                let tip = if app.win_stack.len() > 1 {
+                    format!(
+                        "单击选中 · 滚轮切换父/子层级 ({}/{}) · 拖动自选 · 双击全屏 · Esc 退出",
+                        app.win_depth + 1,
+                        app.win_stack.len()
+                    )
+                } else {
+                    "单击选中此区域 · 拖动可自选区域 · 双击全屏 · C 复制色值 · Esc 退出".to_owned()
+                };
                 let ty = (y1 + 8).min(h - 26);
-                annotate::label(hdc, (x0 + 2).max(12), ty, tip, 15, [235, 235, 235]);
+                annotate::label(hdc, (x0 + 2).max(12), ty, &tip, 15, [235, 235, 235]);
             } else {
                 dim_rect(hdc, 0, 0, w, y0_or_0(h), dim);
                 crosshair(hdc, app.cursor);

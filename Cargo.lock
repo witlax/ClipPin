@@ -246,7 +246,6 @@ name = "clippin-ocr"
 version = "0.4.0"
 dependencies = [
  "anyhow",
- "clippin-capture",
  "clippin-core",
  "clippin-ui-kit",
  "eframe",
@@ -264,6 +263,7 @@ dependencies = [
  "clippin-capture",
  "clippin-core",
  "clippin-ui-kit",
+ "windows",
  "windows-sys 0.101.0",
 ]
 

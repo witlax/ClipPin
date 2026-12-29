@@ -13,4 +13,5 @@ anyhow.workspace = true
 clippin-core.workspace = true
 clippin-capture.workspace = true
 clippin-ui-kit.workspace = true
+windows.workspace = true
 windows-sys.workspace = true
