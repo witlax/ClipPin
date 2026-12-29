@@ -134,6 +134,10 @@ pub struct SettingsState {
     pub scheme_preview: Option<SwitchPlan>,
     /// 截图工具栏拖拽排序：正在拖动的行下标（对应设置页当前展示顺序）。
     drag_toolbar: Option<usize>,
+    /// 本机已安装的全部 Windows 字体缓存（首次进截图设置时枚举）。
+    system_fonts: Option<Vec<String>>,
+    /// 本地字体搜索过滤关键词。
+    font_filter: String,
 }
 
 impl SettingsState {
@@ -153,6 +157,8 @@ impl SettingsState {
             rec_start: None,
             scheme_preview: None,
             drag_toolbar: None,
+            system_fonts: None,
+            font_filter: String::new(),
         }
     }
 }
@@ -525,6 +531,7 @@ fn reset_tab(state: &mut SettingsState, tab: Tab) {
             state.draft.include_cursor = d.include_cursor;
             state.draft.allow_multi_capture = d.allow_multi_capture;
             state.draft.shot_colors = d.shot_colors;
+            state.draft.shot_fonts = d.shot_fonts;
             state.draft.shot_toolbar_items = d.shot_toolbar_items;
             state.draft.overlay_dim = d.overlay_dim;
             state.draft.image_max_px = d.image_max_px;
@@ -1072,6 +1079,144 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
         });
         if pal_changed {
             state.draft.set_shot_palette(&pal);
+        }
+    });
+
+    card_group(ui, icons::TYPE, "文字标注常用字体（读取本机已安装字体）", |ui| {
+        hint(
+            ui,
+            "勾选或搜索本机已安装的字体加入常用列表，截图文字工具的下拉框将按此顺序显示。",
+        );
+        let mut selected = state.draft.shot_font_list();
+        let mut changed = false;
+
+        // 已选常用字体胶囊（支持排序与移除）
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            let mut remove_idx: Option<usize> = None;
+            let mut move_left: Option<usize> = None;
+            for (i, face) in selected.iter().enumerate() {
+                egui::Frame::new()
+                    .fill(p.sel)
+                    .stroke(egui::Stroke::new(1.0, p.accent.gamma_multiply(0.45)))
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let label = clippin_core::fonts::short_font_label(face);
+                            ui.label(egui::RichText::new(label).size(12.0).color(p.accent));
+                            if i > 0
+                                && ui
+                                    .add(egui::Button::new("‹").frame(false))
+                                    .on_hover_text("前移")
+                                    .clicked()
+                            {
+                                move_left = Some(i);
+                            }
+                            if selected.len() > 1
+                                && ui
+                                    .add(egui::Button::new("×").frame(false))
+                                    .on_hover_text("从常用字体中移除")
+                                    .clicked()
+                            {
+                                remove_idx = Some(i);
+                            }
+                        });
+                    });
+            }
+            if let Some(i) = move_left {
+                selected.swap(i - 1, i);
+                changed = true;
+            }
+            if let Some(i) = remove_idx {
+                selected.remove(i);
+                changed = true;
+            }
+        });
+
+        row_divider(ui);
+
+        // 搜索并从本机所有字体中勾选
+        let all_fonts = state
+            .system_fonts
+            .get_or_insert_with(clippin_core::fonts::list_system_fonts);
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [240.0, 26.0],
+                egui::TextEdit::singleline(&mut state.font_filter)
+                    .hint_text(format!("搜索本机 {} 种已安装字体…", all_fonts.len())),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if subtle_pill_button(
+                    ui,
+                    &p,
+                    icons::UNDO,
+                    "恢复默认字体",
+                    "还原默认 5 种常用字体",
+                )
+                .clicked()
+                {
+                    state.draft.shot_fonts = clippin_core::config::DEFAULT_SHOT_FONTS.to_owned();
+                    selected = state.draft.shot_font_list();
+                    changed = false;
+                }
+            });
+        });
+
+        let kw = state.font_filter.trim().to_ascii_lowercase();
+        let filtered: Vec<&String> = all_fonts
+            .iter()
+            .filter(|f| {
+                if kw.is_empty() {
+                    true
+                } else {
+                    let short = clippin_core::fonts::short_font_label(f).to_ascii_lowercase();
+                    f.to_ascii_lowercase().contains(&kw) || short.contains(&kw)
+                }
+            })
+            .collect();
+
+        egui::Frame::new()
+            .fill(p.bg)
+            .stroke(egui::Stroke::new(1.0, p.line))
+            .corner_radius(8)
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("settings-system-fonts")
+                    .max_height(150.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for face in filtered.iter().take(180) {
+                            let is_picked = selected
+                                .iter()
+                                .any(|s| s.eq_ignore_ascii_case(face.as_str()));
+                            let mut checked = is_picked;
+                            let short = clippin_core::fonts::short_font_label(face);
+                            let display = if short != **face {
+                                format!("{short}  ({face})")
+                            } else {
+                                (*face).clone()
+                            };
+                            if ui.checkbox(&mut checked, display).changed() {
+                                if checked && !is_picked {
+                                    if selected.len() < 14 {
+                                        selected.push((*face).clone());
+                                        changed = true;
+                                    }
+                                } else if !checked && is_picked && selected.len() > 1 {
+                                    selected.retain(|s| !s.eq_ignore_ascii_case(face.as_str()));
+                                    changed = true;
+                                }
+                            }
+                        }
+                    });
+            });
+
+        if changed {
+            state.draft.set_shot_font_list(&selected);
         }
     });
 

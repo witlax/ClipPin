@@ -112,15 +112,6 @@ pub const EXTENDED_PALETTE: [[u8; 3]; 18] = [
     [0xFA, 0xCC, 0x15],
 ];
 
-/// 文字标注可选字体列表：(短显示名, Windows 字体族名)。
-pub const TEXT_FONTS: &[(&str, &str)] = &[
-    ("雅黑", "Microsoft YaHei UI"),
-    ("黑体", "SimHei"),
-    ("宋体", "SimSun"),
-    ("楷体", "KaiTi"),
-    ("等宽", "Consolas"),
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineStyle {
     #[default]
@@ -188,8 +179,8 @@ pub struct Shape {
     pub bold: bool,
     /// 文字斜体。
     pub italic: bool,
-    /// 文字字体下标（索引 `TEXT_FONTS`）。
-    pub font_idx: usize,
+    /// 文字字体族名（支持任意本机已安装的 Windows 字体）。
+    pub font_name: String,
     /// 序号是否为空心圈样式。
     pub hollow_number: bool,
 }
@@ -213,7 +204,7 @@ impl Shape {
             round_spotlight: false,
             bold: true,
             italic: false,
-            font_idx: 0,
+            font_name: "Microsoft YaHei UI".to_owned(),
             hollow_number: false,
         }
     }
@@ -714,7 +705,7 @@ impl Shape {
             right: (x1 - offset.0).max(x0 - offset.0 + 40),
             bottom: (y1 - offset.1).max(y0 - offset.1 + 28),
         };
-        let font = make_styled_font(self.width + 12, self.bold, self.italic, self.font_idx);
+        let font = make_styled_font(self.width + 12, self.bold, self.italic, &self.font_name);
         let old_font = SelectObject(hdc, font);
         let wide: Vec<u16> = self.text.encode_utf16().collect();
         SetBkMode(hdc, TRANSPARENT as i32);
@@ -920,19 +911,20 @@ unsafe fn blend_square(hdc: HDC, offset: (i32, i32), at: (i32, i32), band: i32, 
 }
 
 fn make_font(height: i32) -> windows_sys::Win32::Graphics::Gdi::HFONT {
-    make_styled_font(height, true, false, 0)
+    make_styled_font(height, true, false, "Microsoft YaHei UI")
 }
 
 fn make_styled_font(
     height: i32,
     bold: bool,
     italic: bool,
-    font_idx: usize,
+    font_name: &str,
 ) -> windows_sys::Win32::Graphics::Gdi::HFONT {
-    let face_name = TEXT_FONTS
-        .get(font_idx % TEXT_FONTS.len())
-        .map(|(_, f)| *f)
-        .unwrap_or("Microsoft YaHei UI");
+    let face_name = if font_name.trim().is_empty() {
+        "Microsoft YaHei UI"
+    } else {
+        font_name.trim()
+    };
     let face: Vec<u16> = face_name.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         CreateFontW(
@@ -965,10 +957,10 @@ pub fn label_styled(
     color: [u8; 3],
     bold: bool,
     italic: bool,
-    font_idx: usize,
+    font_name: &str,
 ) {
     unsafe {
-        let font = make_styled_font(size, bold, italic, font_idx);
+        let font = make_styled_font(size, bold, italic, font_name);
         let old_font = SelectObject(hdc, font);
         SetBkMode(hdc, TRANSPARENT as i32);
         let wide: Vec<u16> = text.encode_utf16().collect();

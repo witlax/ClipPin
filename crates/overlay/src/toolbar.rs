@@ -7,7 +7,7 @@
 //! - 窄屏按优先级折叠次要项，复制、关闭、更多始终保留。
 //! - 布局为纯函数 `compute_layout`：绘制和命中用同一份几何，测试不需要真窗口。
 
-use crate::annotate::{ArrowStyle, LineStyle, Tool, EXTENDED_PALETTE, PALETTE, TEXT_FONTS};
+use crate::annotate::{ArrowStyle, LineStyle, Tool, EXTENDED_PALETTE, PALETTE};
 use crate::color_picker::{GraphicDraw, GraphicKind};
 use crate::glass;
 use crate::glass::ico;
@@ -53,6 +53,8 @@ pub enum Group {
     LineStyle,
     /// 序号样式下拉（实心圆/空心圈图形预览）
     NumberStyle,
+    /// 文字字体下拉（显示用户在设置中配置的常用系统字体列表）
+    TextFont,
 }
 
 impl Group {
@@ -64,6 +66,7 @@ impl Group {
                 | Group::ArrowStyle
                 | Group::LineStyle
                 | Group::NumberStyle
+                | Group::TextFont
         )
     }
 }
@@ -136,6 +139,8 @@ pub enum Btn {
     PopColor(usize),
     /// 扩展 18 色调色板里的第 i 枚色块（兼容）
     PopExtColor(usize),
+    /// 文字字体下拉框里的第 i 个字体
+    PopFont(usize),
     /// 自定义 HSV 拾色器内部交互区
     PickerSv,
     PickerHue,
@@ -180,6 +185,8 @@ impl Btn {
             Btn::Group(Group::ArrowStyle) => "选择箭头样式".into(),
             Btn::Group(Group::LineStyle) => "选择线条样式".into(),
             Btn::Group(Group::NumberStyle) => "选择序号样式".into(),
+            Btn::Group(Group::TextFont) => "选择文字字体".into(),
+            Btn::PopFont(_) => "切换此字体".into(),
             Btn::PopColor(i) => match PALETTE.get(i) {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
                 None => "取色器抓到的颜色".into(),
@@ -218,7 +225,7 @@ impl Btn {
             Btn::Opt(Opt::ArrowSolid) => "实心箭头".into(),
             Btn::Opt(Opt::ArrowOpen) => "空心折线箭头".into(),
             Btn::Opt(Opt::ArrowDouble) => "双向箭头".into(),
-            Btn::Opt(Opt::TextFont) => "点击切换字体（雅黑 / 黑体 / 宋体 / 楷体 / 等宽）".into(),
+            Btn::Opt(Opt::TextFont) => "点击展开常用字体下拉框（可在设置中自定义）".into(),
             Btn::Opt(Opt::TextBold) => "文字加粗".into(),
             Btn::Opt(Opt::TextItalic) => "文字斜体".into(),
             Btn::Opt(Opt::NumberSolid) => "实心圆序号".into(),
@@ -451,6 +458,7 @@ pub fn compute_layout(
     popup: Option<Group>,
     bar_offset: (i32, i32),
     keys: &[String],
+    font_count: usize,
 ) -> Option<Bar> {
     let m = Metrics::new(scale);
     let (_sx0, sy0, sx1, sy1) = sel;
@@ -583,6 +591,7 @@ pub fn compute_layout(
             Group::ArrowStyle => find_opt_x(Btn::Opt(Opt::ArrowStyleDrop)),
             Group::LineStyle => find_opt_x(Btn::Opt(Opt::LineStyleDrop)),
             Group::NumberStyle => find_opt_x(Btn::Opt(Opt::NumberStyleDrop)),
+            Group::TextFont => find_opt_x(Btn::Opt(Opt::TextFont)),
             Group::Sticker => items
                 .iter()
                 .find(|(b, _)| *b == Btn::Group(Group::More))
@@ -680,28 +689,47 @@ pub fn compute_layout(
                 let h = pop_pad * 2 + btns.len() as i32 * dr_h + (btns.len() as i32 - 1) * row_gap;
                 (m.px(66.0), h, btns)
             }
+            Group::TextFont => {
+                let count = font_count.clamp(1, 14);
+                let btns: Vec<Btn> = (0..count).map(Btn::PopFont).collect();
+                let dr_h = m.px(28.0);
+                let h = pop_pad * 2 + btns.len() as i32 * dr_h + (btns.len() as i32 - 1) * row_gap;
+                (m.px(164.0), h, btns)
+            }
             Group::ColorPalette => (m.px(252.0), m.px(314.0), Vec::new()),
         };
 
-        let mut py = if group.is_opt_popup() {
-            if let Some(row) = &opt {
-                let below_opt = row.outer.3 + m.px(6.0);
-                if below_opt + ph <= wb - safe {
-                    below_opt
-                } else {
-                    row.outer.1 - ph - m.px(6.0)
-                }
+        // 严禁弹层压到主栏或次级栏上：统一按「主栏+次级栏合围矩形」外侧避让（先下方，再上方，再左右侧）
+        let bars_top = opt.as_ref().map_or(outer.1, |r| outer.1.min(r.outer.1));
+        let bars_bot = opt.as_ref().map_or(outer.3, |r| outer.3.max(r.outer.3));
+        let mut px = anchor_x.clamp(wl + safe, (wr - pw - safe).max(wl + safe));
+        let py = if group.is_opt_popup() {
+            let below_bars = bars_bot + m.px(6.0);
+            let above_bars = bars_top - ph - m.px(6.0);
+            if below_bars + ph <= wb - safe {
+                below_bars
+            } else if above_bars >= wt + safe {
+                above_bars
             } else {
-                by - ph - m.px(8.0)
+                // 纵向同时放不下两栏+弹层时，自动移到主/次栏右侧或左侧，彻底杜绝重叠
+                let bars_right = opt.as_ref().map_or(outer.2, |r| outer.2.max(r.outer.2));
+                let bars_left = opt.as_ref().map_or(outer.0, |r| outer.0.min(r.outer.0));
+                if bars_right + m.px(8.0) + pw <= wr - safe {
+                    px = bars_right + m.px(8.0);
+                } else if bars_left - m.px(8.0) - pw >= wl + safe {
+                    px = bars_left - m.px(8.0) - pw;
+                }
+                (wb - ph - safe).max(wt + safe)
             }
         } else {
-            by - ph - m.px(8.0)
+            let above = by - ph - m.px(8.0);
+            let below = by + bar_h + m.px(8.0);
+            if above >= wt + safe {
+                above
+            } else {
+                below.clamp(wt + safe, (wb - ph - safe).max(wt + safe))
+            }
         };
-        if py < wt + safe {
-            py = by + bar_h + m.px(8.0);
-        }
-        py = py.clamp(wt + safe, (wb - ph - safe).max(wt + safe));
-        let px = anchor_x.clamp(wl + safe, (wr - pw - safe).max(wl + safe));
         let prect = (px, py, px + pw, py + ph);
 
         let mut citems = Vec::with_capacity(14);
@@ -782,7 +810,9 @@ pub fn compute_layout(
                 (cancel_x0, foot_y, cancel_x0 + btn_w, foot_y + foot_h),
             ));
         } else {
-            let item_h = if matches!(
+            let item_h = if group == Group::TextFont {
+                m.px(28.0)
+            } else if matches!(
                 group,
                 Group::ShapeStyle | Group::ArrowStyle | Group::LineStyle | Group::NumberStyle
             ) {
@@ -865,7 +895,7 @@ fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
         }
         Tool::Text => {
             let mut slots = vec![
-                (Btn::Opt(Opt::TextFont), 46.0),
+                (Btn::Opt(Opt::TextFont), 84.0),
                 (Btn::Opt(Opt::TextBold), 32.0),
                 (Btn::Opt(Opt::TextItalic), 32.0),
                 (Btn::Opt(Opt::Dec), 32.0),
@@ -977,6 +1007,7 @@ fn group_icon(group: Group) -> char {
         Group::ArrowStyle => ico::ARROW_UP_RIGHT,
         Group::LineStyle => ico::DASH,
         Group::NumberStyle => ico::NUMBER_1,
+        Group::TextFont => ico::TYPE,
     }
 }
 
@@ -1000,7 +1031,8 @@ fn group_active(app: &App, group: Group) -> bool {
         | Group::ShapeStyle
         | Group::ArrowStyle
         | Group::LineStyle
-        | Group::NumberStyle => app.popup == Some(group),
+        | Group::NumberStyle
+        | Group::TextFont => app.popup == Some(group),
     }
 }
 
@@ -1347,6 +1379,38 @@ pub fn build(app: &App) -> Option<Draw> {
                     rgb: gcol,
                 });
             }
+        } else if *group == Group::TextFont {
+            // 常用本地系统字体下拉列表
+            let fonts = app.config.shot_font_list();
+            let cur_font = app.text_font_name();
+            for (btn, r) in citems {
+                if let Btn::PopFont(idx) = *btn {
+                    if let Some(face) = fonts.get(idx) {
+                        let hovered = app.hover == Some(*btn);
+                        let active = face.eq_ignore_ascii_case(&cur_font);
+                        if active {
+                            d.tint(shrink(*r, 1), radius_btn, ACCENT, 255);
+                        } else if hovered {
+                            d.tint(shrink(*r, 1), radius_btn, SELECTED_FILL, 255);
+                        }
+                        let fg = if active {
+                            [255, 255, 255]
+                        } else if hovered {
+                            ACCENT
+                        } else {
+                            FG
+                        };
+                        let label = clippin_core::fonts::short_font_label(face);
+                        d.texts.push(Text {
+                            rect: (r.0 + m.px(10.0), r.1, r.2 - m.px(8.0), r.3),
+                            body: label,
+                            size: m.px(12.0),
+                            rgb: fg,
+                            left_align: true,
+                        });
+                    }
+                }
+            }
         } else {
             for (btn, r) in citems {
                 let hovered = app.hover == Some(*btn);
@@ -1502,6 +1566,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     Group::ArrowStyle => group_icon(Group::ArrowStyle),
                     Group::LineStyle => group_icon(Group::LineStyle),
                     Group::NumberStyle => group_icon(Group::NumberStyle),
+                    Group::TextFont => group_icon(Group::TextFont),
                 };
                 if matches!(g, Group::Shapes | Group::Brushes | Group::Mosaic) {
                     // 图标靠左 + 右侧精致小向下箭头（对齐 PixPin 分组按钮）
@@ -1547,7 +1612,8 @@ pub fn build(app: &App) -> Option<Draw> {
             | Btn::PickerFmt
             | Btn::PickerHex
             | Btn::PickerOk
-            | Btn::PickerCancel => {}
+            | Btn::PickerCancel
+            | Btn::PopFont(_) => {}
             Btn::Pin => d.glyph(action(ActionId::Pin).icon.code(), *r, glyph_size, fg),
             Btn::Scroll => d.glyph(
                 action(ActionId::ScrollCapture).icon.code(),
@@ -1706,9 +1772,29 @@ pub fn build(app: &App) -> Option<Draw> {
                     });
                     d.glyph(ico::CHEVRON_DOWN, chev_r, m.px(10.0), if open { ACCENT } else { FG_DIM });
                 }
+                Btn::Opt(Opt::TextFont) => {
+                    let open = app.popup == Some(Group::TextFont);
+                    let pill = (r.0 + m.px(2.0), r.1 + m.px(4.0), r.2 - m.px(2.0), r.3 - m.px(4.0));
+                    if open {
+                        d.tint(pill, m.px(6.0), SELECTED_FILL, 255);
+                    } else if hovered {
+                        d.tint(pill, m.px(6.0), [0, 0, 0], 14);
+                    }
+                    let fg = if open || hovered { ACCENT } else { FG };
+                    let raw_label = clippin_core::fonts::short_font_label(&app.text_font_name());
+                    let shown: String = raw_label.chars().take(7).collect();
+                    d.texts.push(Text {
+                        rect: (pill.0 + m.px(4.0), pill.1, pill.2 - m.px(14.0), pill.3),
+                        body: shown,
+                        size: m.px(11.5),
+                        rgb: fg,
+                        left_align: false,
+                    });
+                    let chev_r = (pill.2 - m.px(14.0), pill.1 + m.px(1.0), pill.2 - m.px(2.0), pill.3);
+                    d.glyph(ico::CHEVRON_DOWN, chev_r, m.px(10.0), if open { ACCENT } else { FG_DIM });
+                }
                 Btn::Opt(
-                    mode @ (Opt::TextFont
-                    | Opt::TextBold
+                    mode @ (Opt::TextBold
                     | Opt::TextItalic
                     | Opt::MosaicPixel
                     | Opt::MosaicBlur
@@ -1716,13 +1802,6 @@ pub fn build(app: &App) -> Option<Draw> {
                     | Opt::SpotEllipse),
                 ) => {
                     let (active, text): (bool, &str) = match mode {
-                        Opt::TextFont => {
-                            let name = TEXT_FONTS
-                                .get(app.text_font_idx % TEXT_FONTS.len())
-                                .map(|(n, _)| *n)
-                                .unwrap_or("雅黑");
-                            (false, name)
-                        }
                         Opt::TextBold => (app.text_bold, "B"),
                         Opt::TextItalic => (app.text_italic, "I"),
                         Opt::MosaicPixel => (!app.mosaic_blur, "马赛克"),
@@ -1970,6 +2049,7 @@ pub fn layout(app: &App) -> Option<Bar> {
     let sel = app.sel?;
     let work = usable_rect(app);
     let keys = app.config.toolbar_items();
+    let font_count = app.config.shot_font_list().len();
     compute_layout(
         sel,
         work,
@@ -1982,6 +2062,7 @@ pub fn layout(app: &App) -> Option<Bar> {
         app.popup,
         app.bar_offset,
         &keys,
+        font_count,
     )
 }
 
@@ -2002,7 +2083,7 @@ mod tests {
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        compute_layout(sel, work, w, h, scale, tool, 0, 3, popup, (0, 0), &keys).expect("layout")
+        compute_layout(sel, work, w, h, scale, tool, 0, 3, popup, (0, 0), &keys, 5).expect("layout")
     }
 
     #[test]
@@ -2347,5 +2428,33 @@ mod tests {
         assert!(opt_slots(Tool::Eraser).is_none(), "橡皮擦不显示参数行");
         assert!(opt_slots(Tool::Move).is_none(), "移动选区不显示参数行");
         assert!(opt_slots(Tool::Picker).is_none(), "取色器不显示参数行");
+    }
+
+    #[test]
+    fn toolbar_color_picker_never_overlaps_main_or_opt_bar() {
+        let overlaps = |a: Rect, b: Rect| a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1;
+        let work = (0, 0, 1920, 1040);
+        // 测试顶部、中部、底部及全屏四种选区位置：拾色器弹层绝不与主栏或次级栏重叠
+        for sel in [
+            (200, 40, 1000, 300),
+            (200, 260, 1000, 620),
+            (200, 660, 1000, 990),
+            (0, 0, 1920, 1040),
+        ] {
+            let bar = layout_at(sel, work, 1920, 1080, 1.0, Tool::Pen, Some(Group::ColorPalette));
+            let (_, pop_rect, _) = bar.pop.as_ref().expect("color picker popup");
+            let opt_rect = bar.opts.as_ref().expect("opt row").outer;
+            assert!(
+                !overlaps(*pop_rect, bar.outer),
+                "sel={sel:?}: 拾色器 {pop_rect:?} 与主工具栏 {:?} 重叠",
+                bar.outer
+            );
+            assert!(
+                !overlaps(*pop_rect, opt_rect),
+                "sel={sel:?}: 拾色器 {pop_rect:?} 与次级栏 {opt_rect:?} 重叠"
+            );
+            assert!(pop_rect.0 >= 8 && pop_rect.2 <= 1920 - 8);
+            assert!(pop_rect.1 >= 8 && pop_rect.3 <= 1040 - 8);
+        }
     }
 }

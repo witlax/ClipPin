@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod config;
 pub mod db;
 pub mod emoji;
+pub mod fonts;
 pub mod hash;
 pub mod hotkey;
 pub mod image_util;

@@ -62,9 +62,9 @@ const WM_SCROLL_TICK: u32 = WM_APP + 2;
 const TIMER_HOVER: usize = 1;
 /// 滚动长截图轮询定时器：统一检测滚动稳定帧（兼容滚轮/触控板/PageDown/拖滚动条）与 Enter/Esc 结束。
 const TIMER_SCROLL_POLL: usize = 2;
-/// 滚动穿透色键（RGB 255, 0, 254 → COLORREF 0x00FE00FF）：捕获框内完全透出实时窗口。
-const SCROLL_COLORKEY_RGB: [u8; 3] = [255, 0, 254];
-const SCROLL_COLORKEY_REF: u32 = 0x00FE_00FF;
+/// 滚动穿透色键（中性近黑 RGB 1,2,3 → COLORREF 0x00030201）：绝不使用刺眼洋红，彻底杜绝闪红屏。
+const SCROLL_COLORKEY_RGB: [u8; 3] = [1, 2, 3];
+const SCROLL_COLORKEY_REF: u32 = 0x0003_0201;
 
 // 直接用数值，避免 VIRTUAL_KEY(u16) 常量和 u32 的 iparam 匹配不上。
 // 只有「取消 / 确认」这类不开放配置的键写在这里，其余都走 Config 的 key_shot_*。
@@ -231,6 +231,8 @@ struct App {
     scroll_result: Option<Dib>,
     /// 滚动长截图结束后的居中缩放预览区域（支持交互拖拽剪裁）。
     scroll_view: Option<(i32, i32, i32, i32)>,
+    /// 滚动长截图结束时间戳（350ms 内屏蔽残留的 Enter/Esc，防止结束长截图瞬间误退出）。
+    scroll_finished_at: Option<std::time::Instant>,
     /// 正在拖动/调整某个已有标注：(shapes 下标, 控制点, 上次鼠标位置)。
     shape_drag: Option<(usize, ShapeHandle, (i32, i32))>,
     /// 自定义 HSV 拾色器当前 (hue 0..360, sat 0..1, val 0..1)。
@@ -325,6 +327,14 @@ impl App {
                 }
             }
         }
+    }
+
+    /// 当前选中的文字字体族名（从配置中的常用字体列表读取）。
+    fn text_font_name(&self) -> String {
+        let list = self.config.shot_font_list();
+        list.get(self.text_font_idx % list.len().max(1))
+            .cloned()
+            .unwrap_or_else(|| "Microsoft YaHei UI".to_owned())
     }
 
     /// 当前颜色：前 5 个来自配置的常驻快捷色板，第 6 个是取色器或扩展 18 色调色板选中的颜色。
@@ -738,6 +748,7 @@ fn main() -> Result<()> {
         scroll: None,
         scroll_result: None,
         scroll_view: None,
+        scroll_finished_at: None,
         shape_drag: None,
         picker_hsv: (218.0, 0.9, 0.84),
         picker_orig: (3, PALETTE[3]),
@@ -1262,14 +1273,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                             let hit = app.hit_text(pt);
                                             commit_text(&mut app);
                                             if let Some(index) = hit {
-                                                let (at, text, w, bold, italic, font_idx) = {
+                                                let (at, text, w, bold, italic, font_name) = {
                                                     let s = &app.shapes[index];
-                                                    (s.a, s.text.clone(), s.width, s.bold, s.italic, s.font_idx)
+                                                    (s.a, s.text.clone(), s.width, s.bold, s.italic, s.font_name.clone())
                                                 };
                                                 app.width_px = w;
                                                 app.text_bold = bold;
                                                 app.text_italic = italic;
-                                                app.text_font_idx = font_idx;
+                                                if let Some(pos) = app
+                                                    .config
+                                                    .shot_font_list()
+                                                    .iter()
+                                                    .position(|f| f.eq_ignore_ascii_case(&font_name))
+                                                {
+                                                    app.text_font_idx = pos;
+                                                }
                                                 app.selected = Some(index);
                                                 app.text_edit = Some(index);
                                                 app.text_at = Some(at);
@@ -1454,14 +1472,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         if !over_bar {
                             if let Some(index) = app.hit_text(pt) {
                                 commit_text(&mut app);
-                                let (at, text, w, bold, italic, font_idx) = {
+                                let (at, text, w, bold, italic, font_name) = {
                                     let s = &app.shapes[index];
-                                    (s.a, s.text.clone(), s.width, s.bold, s.italic, s.font_idx)
+                                    (s.a, s.text.clone(), s.width, s.bold, s.italic, s.font_name.clone())
                                 };
                                 app.width_px = w;
                                 app.text_bold = bold;
                                 app.text_italic = italic;
-                                app.text_font_idx = font_idx;
+                                if let Some(pos) = app
+                                    .config
+                                    .shot_font_list()
+                                    .iter()
+                                    .position(|f| f.eq_ignore_ascii_case(&font_name))
+                                {
+                                    app.text_font_idx = pos;
+                                }
                                 app.tool = Tool::Text;
                                 app.selected = Some(index);
                                 app.text_edit = Some(index);
@@ -1615,6 +1640,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             });
                     }
                     let ime = IME_COMPOSING.load(Ordering::Relaxed);
+                    // 长截图刚退出后的 350ms 内屏蔽残留的 Enter/Esc，避免松手瞬间误提交或误退出
+                    if app
+                        .scroll_finished_at
+                        .is_some_and(|t| t.elapsed().as_millis() < 350)
+                        && (key == KEY_RETURN || key == KEY_ESCAPE)
+                    {
+                        return 0;
+                    }
                     if ime {
                         // 中文输入法组合期间所有按键（含候选回车/数字）都交给输入法窗口处理，
                         // 不能在这里吞掉，否则候选无法选、汉字永远上不了屏。
@@ -2463,13 +2496,13 @@ fn commit_text(app: &mut App) {
             let width = app.width_px;
             let bold = app.text_bold;
             let italic = app.text_italic;
-            let font_idx = app.text_font_idx;
+            let font_name = app.text_font_name();
             if let Some(shape) = app.shapes.get_mut(index) {
                 shape.color = color;
                 shape.width = width;
                 shape.bold = bold;
                 shape.italic = italic;
-                shape.font_idx = font_idx;
+                shape.font_name = font_name;
                 shape.b = text_extent(shape.a, &text, width);
                 shape.text = text;
             }
@@ -2486,7 +2519,7 @@ fn commit_text(app: &mut App) {
     let mut shape = Shape::new(Tool::Text, at, color, width);
     shape.bold = app.text_bold;
     shape.italic = app.text_italic;
-    shape.font_idx = app.text_font_idx;
+    shape.font_name = app.text_font_name();
     shape.b = text_extent(at, &text, width);
     shape.text = text;
     push_shape(app, shape);
@@ -2583,7 +2616,8 @@ fn apply_btn(app: &mut App, btn: Btn) {
                     | Group::ShapeStyle
                     | Group::ArrowStyle
                     | Group::LineStyle
-                    | Group::NumberStyle => {}
+                    | Group::NumberStyle
+                    | Group::TextFont => {}
                 }
             }
         }
@@ -2800,15 +2834,26 @@ fn apply_btn(app: &mut App, btn: Btn) {
             }
         }
         Btn::Opt(toolbar::Opt::TextFont) => {
-            app.text_font_idx = (app.text_font_idx + 1) % annotate::TEXT_FONTS.len();
-            app.popup = None;
-            if let Some(idx) = app.selected {
-                if let Some(s) = app.shapes.get_mut(idx) {
-                    if s.tool == Tool::Text {
-                        s.font_idx = app.text_font_idx;
+            app.popup = if app.popup == Some(Group::TextFont) {
+                None
+            } else {
+                Some(Group::TextFont)
+            };
+        }
+        Btn::PopFont(idx) => {
+            let list = app.config.shot_font_list();
+            if !list.is_empty() {
+                app.text_font_idx = idx.min(list.len() - 1);
+                let fname = app.text_font_name();
+                if let Some(sel_idx) = app.selected {
+                    if let Some(s) = app.shapes.get_mut(sel_idx) {
+                        if s.tool == Tool::Text {
+                            s.font_name = fname;
+                        }
                     }
                 }
             }
+            app.popup = None;
         }
         Btn::Opt(toolbar::Opt::TextBold) => {
             app.text_bold = !app.text_bold;
@@ -3095,10 +3140,8 @@ fn start_scroll(app: &mut App, hwnd: HWND) -> bool {
 
     unsafe {
         let target = top_window_at_point(hwnd, center_pt, app.origin).map(|h| h.hwnd);
-        // 设 WS_EX_LAYERED | WS_EX_TRANSPARENT + LWA_COLORKEY：
-        // 1) 整个屏幕透明透出，绝不发黑；
-        // 2) 鼠标/滚轮直接穿透落到下方目标窗口；
-        // 3) GDI BitBlt(SRCCOPY) 原生自动跳过 WS_EX_LAYERED 窗口，无需 WDA_EXCLUDE 避免黑帧冲突。
+        // 先隐藏再切换分层色键风格，彻底杜绝进入长截图瞬间闪屏
+        ShowWindow(hwnd, SW_HIDE);
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
         SetWindowLongW(
             hwnd,
@@ -3115,8 +3158,10 @@ fn start_scroll(app: &mut App, hwnd: HWND) -> bool {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
-        // 先重绘出透明色键，再由 60ms 定时器首拍抓真实首帧，绝不把旧覆盖层遮罩拍进去
+        // 用 SW_SHOWNA 展示且立刻同步重绘，不抢目标窗口焦点
+        ShowWindow(hwnd, SW_SHOWNA);
         InvalidateRect(hwnd, std::ptr::null(), 0);
+        UpdateWindow(hwnd);
         if let Some(t) = target {
             bring_target(t);
         }
@@ -3444,13 +3489,13 @@ fn scroll_stitch_frame(app: &mut App, fresh: Dib, allow_small: bool) -> StitchRe
     }
 }
 
-/// 结束滚动：恢复覆盖层交互，拼回唯一底栏，并进入「全长预览 + 自由拖拽剪裁 & 标注」模式。
+/// 结束滚动：先隐藏再剥离分层色键（彻底杜绝闪红/闪黑），拼回唯一底栏并进入剪裁标注态。
 fn finish_scroll(app: &mut App, hwnd: HWND) {
     unsafe {
         KillTimer(hwnd, TIMER_SCROLL_POLL);
         scroll_hook(false, hwnd);
-        SetWindowDisplayAffinity(hwnd, 0);
-        // 去掉穿透与色键，恢复不透明可交互覆盖层
+        // 关键：必须先隐藏窗口再去掉 WS_EX_LAYERED，否则 DWM 会把尚未重绘的色键底色整屏闪出来！
+        ShowWindow(hwnd, SW_HIDE);
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
         SetWindowLongW(
             hwnd,
@@ -3464,13 +3509,19 @@ fn finish_scroll(app: &mut App, hwnd: HWND) {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
-        force_foreground(hwnd);
-        SetFocus(hwnd);
     }
     let Some(scroll) = app.scroll.take() else {
         app.phase = Phase::Annotating;
+        app.scroll_finished_at = Some(std::time::Instant::now());
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            UpdateWindow(hwnd);
+            force_foreground(hwnd);
+            SetFocus(hwnd);
+        }
         return;
     };
     let final_dib = if let Some(buf) = scroll.buf.as_ref() {
@@ -3549,6 +3600,15 @@ fn finish_scroll(app: &mut App, hwnd: HWND) {
         ));
     } else {
         app.phase = Phase::Annotating;
+    }
+    app.scroll_finished_at = Some(std::time::Instant::now());
+    // 先把最新标注界面画到窗口再显示，实现零闪屏过渡
+    unsafe {
+        ShowWindow(hwnd, SW_SHOW);
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+        UpdateWindow(hwnd);
+        force_foreground(hwnd);
+        SetFocus(hwnd);
     }
 }
 
@@ -4177,6 +4237,7 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                     } else {
                         app.text_buf.as_str()
                     };
+                    let fname = app.text_font_name();
                     annotate::label_styled(
                         hdc,
                         at.0,
@@ -4186,7 +4247,7 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                         app.color(),
                         app.text_bold,
                         app.text_italic,
-                        app.text_font_idx,
+                        &fname,
                     );
                 }
                 // 选中的标注画出可交互拖拽控制点（框 8 点 / 箭头首尾 2 点 / Delete 删除）

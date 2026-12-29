@@ -110,6 +110,8 @@ pub struct Config {
     pub allow_multi_capture: bool,
     /// 截图工具栏常驻 5 色快捷调色板（逗号分隔 #RRGGBB）。
     pub shot_colors: String,
+    /// 截图文字标注常用字体列表（逗号分隔 Windows 字体族名，可在设置中从本机所有字体勾选）。
+    pub shot_fonts: String,
     /// 剪贴板悬浮放大预览触发方式：`alt`（悬停+Alt / Space）、`space`（Space 开关）、`hover`（悬停自动）、`off`（关闭）。
     pub preview_trigger: String,
     /// 剪贴板图片条目标题显示样式：`time_size`（时间+尺寸）、`source_time`（来源+时间）、`size_ratio`（尺寸+比例）、`simple`（区域截图）。
@@ -232,11 +234,14 @@ impl Default for Config {
             shot_toolbar_items: TOOLBAR_ITEM_DEFAULT.to_string(),
             allow_multi_capture: false,
             shot_colors: "#D64750,#EFA93F,#27966B,#155BD7,#626B7C".to_string(),
+            shot_fonts: DEFAULT_SHOT_FONTS.to_string(),
             preview_trigger: "alt".to_string(),
             image_title_style: "time_size".to_string(),
         }
     }
 }
+
+pub const DEFAULT_SHOT_FONTS: &str = "Microsoft YaHei UI,SimHei,SimSun,KaiTi,Consolas";
 
 pub const DEFAULT_SHOT_PALETTE: [[u8; 3]; 5] = [
     [0xD6, 0x47, 0x50],
@@ -280,6 +285,42 @@ impl Config {
             .map(|c| format_hex_rgb(*c))
             .collect::<Vec<_>>()
             .join(",");
+    }
+
+    /// 解析文字标注常用字体列表（逗号分隔，去重，为空时回退默认 5 种常用字体）。
+    pub fn shot_font_list(&self) -> Vec<String> {
+        let raw = if self.shot_fonts.trim().is_empty() {
+            DEFAULT_SHOT_FONTS
+        } else {
+            self.shot_fonts.as_str()
+        };
+        let mut out = Vec::new();
+        for name in raw.split(',').map(str::trim) {
+            if !name.is_empty() && !out.iter().any(|s: &String| s.eq_ignore_ascii_case(name)) {
+                out.push(name.to_owned());
+            }
+        }
+        if out.is_empty() {
+            DEFAULT_SHOT_FONTS
+                .split(',')
+                .map(str::to_owned)
+                .collect()
+        } else {
+            out
+        }
+    }
+
+    pub fn set_shot_font_list(&mut self, fonts: &[String]) {
+        let cleaned: Vec<String> = fonts
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.shot_fonts = if cleaned.is_empty() {
+            DEFAULT_SHOT_FONTS.to_owned()
+        } else {
+            cleaned.join(",")
+        };
     }
 
     /// 解析出要显示的工具栏按钮（按用户排序）；未知 key 忽略、重复去掉。
