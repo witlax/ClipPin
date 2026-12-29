@@ -1129,6 +1129,77 @@ impl OcrApp {
             Err(err) => self.error = Some(format!("保存失败：{err}")),
         }
     }
+
+    fn copy_source_image(&mut self) {
+        let path_str = self.path.to_string_lossy().into_owned();
+        match clippin_core::clipboard::write_image_file(&path_str) {
+            Ok(()) => self.status = "已复制原图到剪贴板".to_owned(),
+            Err(err) => self.error = Some(format!("复制原图失败：{err}")),
+        }
+    }
+
+    fn save_source_image(&mut self) {
+        let name = self
+            .path
+            .file_stem()
+            .map(|s| format!("{}.png", s.to_string_lossy()))
+            .unwrap_or_else(|| "clippin_ocr.png".to_owned());
+        let Some(target) = pick_img_save_path(&name) else {
+            return;
+        };
+        let is_jpg = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
+        let is_bmp = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("bmp"));
+        let res: Result<()> = if is_jpg {
+            image::open(&self.path)
+                .context("读取原图失败")
+                .and_then(|img| img.to_rgb8().save(&target).context("写入 JPG 失败"))
+        } else if is_bmp {
+            image::open(&self.path)
+                .context("读取原图失败")
+                .and_then(|img| img.to_rgb8().save(&target).context("写入 BMP 失败"))
+        } else {
+            std::fs::copy(&self.path, &target)
+                .map(|_| ())
+                .context("复制 PNG 失败")
+        };
+        match res {
+            Ok(()) => self.status = format!("原图已保存到 {}", target.display()),
+            Err(err) => self.error = Some(format!("保存原图失败：{err:#}")),
+        }
+    }
+
+    fn pin_source_image(&mut self) {
+        let exe = clippin_core::paths::sibling_exe("clippin-pin");
+        if !exe.exists() {
+            self.error = Some("找不到 clippin-pin.exe".to_owned());
+            return;
+        }
+        // 复制到独立 pins 目录，避免 OCR 临时图在关闭时被删导致贴图文件失效
+        let dir = clippin_core::paths::pins_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let now = clippin_core::timefmt::now();
+        let dst = dir.join(format!(
+            "pin_{}_{}_{}.png",
+            now.date(),
+            now.time(),
+            std::process::id()
+        ));
+        let launch_path = if std::fs::copy(&self.path, &dst).is_ok() {
+            dst
+        } else {
+            self.path.clone()
+        };
+        match std::process::Command::new(exe).arg(&launch_path).spawn() {
+            Ok(_) => self.status = "已将原图贴到屏幕".to_owned(),
+            Err(err) => self.error = Some(format!("贴图启动失败：{err}")),
+        }
+    }
 }
 
 impl eframe::App for OcrApp {
@@ -1399,7 +1470,7 @@ impl eframe::App for OcrApp {
                                         ui.horizontal(|ui| {
                                             let img_info = if self.image_size.0 > 0 {
                                                 format!(
-                                                    "原图预览 · {} × {}",
+                                                    "原图 · {}×{}",
                                                     self.image_size.0, self.image_size.1
                                                 )
                                             } else {
@@ -1413,7 +1484,33 @@ impl eframe::App for OcrApp {
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
                                                     ui.checkbox(&mut self.show_boxes, "标注框");
+                                                    let mini = |ui: &mut egui::Ui,
+                                                                ic: IconId,
+                                                                txt: &str,
+                                                                tip: &str| {
+                                                        ui.add(
+                                                            egui::Button::new(icon_text(
+                                                                ic, txt, 11.5, c.text,
+                                                            ))
+                                                            .fill(c.bg)
+                                                            .stroke(egui::Stroke::new(1.0, c.line))
+                                                            .corner_radius(egui::CornerRadius::same(6))
+                                                            .min_size(egui::vec2(0.0, 24.0)),
+                                                        )
+                                                        .on_hover_text(tip)
+                                                        .clicked()
+                                                    };
+                                                    if mini(ui, IconId::PinWindow, "贴图", "把这张截图贴到桌面最上层") {
+                                                        self.pin_source_image();
+                                                    }
+                                                    if mini(ui, IconId::Save, "保存", "将这张截图另存为图片文件") {
+                                                        self.save_source_image();
+                                                    }
+                                                    if mini(ui, IconId::Copy, "复制图", "将这张截图复制到剪贴板") {
+                                                        self.copy_source_image();
+                                                    }
                                                 },
                                             );
                                         });
@@ -1625,6 +1722,35 @@ fn pick_txt_save_path(default_name: &str) -> Option<PathBuf> {
         .chain(std::iter::once(0))
         .collect();
     let def_ext: Vec<u16> = "txt".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = clippin_core::shell::foreground_window();
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrDefExt = def_ext.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
+    let target = String::from_utf16_lossy(&buf[..end]);
+    (!target.is_empty()).then(|| PathBuf::from(target))
+}
+
+fn pick_img_save_path(default_name: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let mut buf = vec![0u16; 1024];
+    for (i, c) in default_name.encode_utf16().take(buf.len() - 1).enumerate() {
+        buf[i] = c;
+    }
+    let filter: Vec<u16> = "PNG 图片 (*.png)\0*.png\0JPG 图片 (*.jpg)\0*.jpg\0BMP 图片 (*.bmp)\0*.bmp\0所有文件 (*.*)\0*.*\0"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let def_ext: Vec<u16> = "png".encode_utf16().chain(std::iter::once(0)).collect();
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = clippin_core::shell::foreground_window();

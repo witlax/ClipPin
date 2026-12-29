@@ -7,10 +7,11 @@ use clippin_capture::dib::Dib;
 use windows_sys::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     AlphaBlend, BitBlt, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
-    GetStockObject, LineTo, MoveToEx, Polygon, Polyline, Rectangle, SelectObject, SetBkMode,
-    SetTextColor, TextOutW, AC_SRC_ALPHA, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_TOP, DT_WORDBREAK, FW_BOLD, HDC,
-    HOLLOW_BRUSH, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT,
+    GetStockObject, LineTo, MoveToEx, Polygon, Polyline, Rectangle, RoundRect, SelectObject,
+    SetBkMode, SetTextColor, TextOutW, AC_SRC_ALPHA, BLENDFUNCTION, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_TOP, DT_WORDBREAK,
+    FW_BOLD, FW_NORMAL, HDC, HOLLOW_BRUSH, OUT_DEFAULT_PRECIS, PS_DASH, PS_DOT, PS_SOLID, SRCCOPY,
+    TRANSPARENT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +81,7 @@ pub struct Sticker {
     pub h: u32,
 }
 
-/// 调色板（参考图顺序）：红、橙、绿、蓝、灰；默认选蓝。
+/// 调色板（默认 5 枚常驻快捷色）：红、橙、绿、蓝、灰；实际优先读 config.shot_palette()。
 pub const PALETTE: [[u8; 3]; 5] = [
     [0xD6, 0x47, 0x50],
     [0xEF, 0xA9, 0x3F],
@@ -88,6 +89,70 @@ pub const PALETTE: [[u8; 3]; 5] = [
     [0x15, 0x5B, 0xD7],
     [0x62, 0x6B, 0x7C],
 ];
+
+/// 扩展 18 色调色板（3 行 × 6 列，点击次级栏调色板图标弹出）。
+pub const EXTENDED_PALETTE: [[u8; 3]; 18] = [
+    [0xDC, 0x26, 0x26],
+    [0xEA, 0x58, 0x0C],
+    [0xCA, 0x8A, 0x04],
+    [0x16, 0xA3, 0x4A],
+    [0x02, 0x84, 0xC7],
+    [0x15, 0x5B, 0xD7],
+    [0x7C, 0x3A, 0xED],
+    [0xDB, 0x27, 0x77],
+    [0xF4, 0x3F, 0x5E],
+    [0xFB, 0x92, 0x3C],
+    [0x22, 0xC5, 0x5E],
+    [0x38, 0xBD, 0xF8],
+    [0x11, 0x18, 0x27],
+    [0x4B, 0x55, 0x63],
+    [0x9C, 0xA3, 0xAF],
+    [0xE5, 0xE7, 0xEB],
+    [0xFF, 0xFF, 0xFF],
+    [0xFA, 0xCC, 0x15],
+];
+
+/// 文字标注可选字体列表：(短显示名, Windows 字体族名)。
+pub const TEXT_FONTS: &[(&str, &str)] = &[
+    ("雅黑", "Microsoft YaHei UI"),
+    ("黑体", "SimHei"),
+    ("宋体", "SimSun"),
+    ("楷体", "KaiTi"),
+    ("等宽", "Consolas"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArrowStyle {
+    #[default]
+    Solid,
+    Open,
+    Double,
+}
+
+/// 选中已有标注后的可拖拽控制点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapeHandle {
+    None,
+    Body,
+    Start,
+    End,
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
 
 pub fn colorref(rgb: [u8; 3]) -> COLORREF {
     (rgb[0] as u32) | ((rgb[1] as u32) << 8) | ((rgb[2] as u32) << 16)
@@ -109,10 +174,24 @@ pub struct Shape {
     pub sticker: Option<Sticker>,
     /// 矩形/椭圆是否实心填充。
     pub filled: bool,
+    /// 矩形是否启用圆角。
+    pub rounded: bool,
+    /// 线条样式（画笔/矩形/椭圆/箭头）。
+    pub line_style: LineStyle,
+    /// 箭头样式（实心/空心折线/双向）。
+    pub arrow_style: ArrowStyle,
     /// 马赛克工具：false = 像素马赛克，true = 平滑高斯模糊。
     pub blur: bool,
     /// 聚光灯工具：false = 矩形，true = 椭圆。
     pub round_spotlight: bool,
+    /// 文字加粗。
+    pub bold: bool,
+    /// 文字斜体。
+    pub italic: bool,
+    /// 文字字体下标（索引 `TEXT_FONTS`）。
+    pub font_idx: usize,
+    /// 序号是否为空心圈样式。
+    pub hollow_number: bool,
 }
 
 impl Shape {
@@ -127,8 +206,209 @@ impl Shape {
             text: String::new(),
             sticker: None,
             filled: false,
+            rounded: false,
+            line_style: LineStyle::Solid,
+            arrow_style: ArrowStyle::Solid,
             blur: false,
             round_spotlight: false,
+            bold: true,
+            italic: false,
+            font_idx: 0,
+            hollow_number: false,
+        }
+    }
+
+    /// 命中检测：优先端点/角点/边中点，其次本体，用于拖拽移动/缩放/调箭头方向。
+    pub fn hit_handle(&self, pt: (i32, i32), tol: i32) -> ShapeHandle {
+        let near = |p: (i32, i32)| (pt.0 - p.0).abs() <= tol && (pt.1 - p.1).abs() <= tol;
+        match self.tool {
+            Tool::Arrow => {
+                if near(self.a) {
+                    return ShapeHandle::Start;
+                }
+                if near(self.b) {
+                    return ShapeHandle::End;
+                }
+                if dist_to_segment(pt, self.a, self.b) <= (tol + self.width).max(8) as f32 {
+                    return ShapeHandle::Body;
+                }
+                ShapeHandle::None
+            }
+            Tool::Rect | Tool::Ellipse | Tool::Mosaic | Tool::Spotlight => {
+                let (x0, y0, x1, y1) = (
+                    self.a.0.min(self.b.0),
+                    self.a.1.min(self.b.1),
+                    self.a.0.max(self.b.0),
+                    self.a.1.max(self.b.1),
+                );
+                let mx = (x0 + x1) / 2;
+                let my = (y0 + y1) / 2;
+                if near((x0, y0)) {
+                    return ShapeHandle::TopLeft;
+                }
+                if near((x1, y0)) {
+                    return ShapeHandle::TopRight;
+                }
+                if near((x0, y1)) {
+                    return ShapeHandle::BottomLeft;
+                }
+                if near((x1, y1)) {
+                    return ShapeHandle::BottomRight;
+                }
+                if near((mx, y0)) {
+                    return ShapeHandle::Top;
+                }
+                if near((mx, y1)) {
+                    return ShapeHandle::Bottom;
+                }
+                if near((x0, my)) {
+                    return ShapeHandle::Left;
+                }
+                if near((x1, my)) {
+                    return ShapeHandle::Right;
+                }
+                if pt.0 >= x0 - tol && pt.0 <= x1 + tol && pt.1 >= y0 - tol && pt.1 <= y1 + tol {
+                    return ShapeHandle::Body;
+                }
+                ShapeHandle::None
+            }
+            _ => {
+                let (x0, y0, x1, y1) = self.bounds();
+                if pt.0 >= x0 - tol && pt.0 <= x1 + tol && pt.1 >= y0 - tol && pt.1 <= y1 + tol {
+                    ShapeHandle::Body
+                } else {
+                    ShapeHandle::None
+                }
+            }
+        }
+    }
+
+    /// 拖拽控制点更新图形位置 / 尺寸 / 方向。
+    pub fn apply_drag(&mut self, handle: ShapeHandle, dx: i32, dy: i32, pt: (i32, i32)) {
+        match handle {
+            ShapeHandle::None => {}
+            ShapeHandle::Body => {
+                self.a = (self.a.0 + dx, self.a.1 + dy);
+                self.b = (self.b.0 + dx, self.b.1 + dy);
+                for p in &mut self.points {
+                    p.0 += dx;
+                    p.1 += dy;
+                }
+            }
+            ShapeHandle::Start => {
+                self.a = pt;
+            }
+            ShapeHandle::End => {
+                self.b = pt;
+            }
+            h => {
+                let mut x0 = self.a.0.min(self.b.0);
+                let mut y0 = self.a.1.min(self.b.1);
+                let mut x1 = self.a.0.max(self.b.0);
+                let mut y1 = self.a.1.max(self.b.1);
+                match h {
+                    ShapeHandle::TopLeft => {
+                        x0 = pt.0.min(x1 - 6);
+                        y0 = pt.1.min(y1 - 6);
+                    }
+                    ShapeHandle::TopRight => {
+                        x1 = pt.0.max(x0 + 6);
+                        y0 = pt.1.min(y1 - 6);
+                    }
+                    ShapeHandle::BottomLeft => {
+                        x0 = pt.0.min(x1 - 6);
+                        y1 = pt.1.max(y0 + 6);
+                    }
+                    ShapeHandle::BottomRight => {
+                        x1 = pt.0.max(x0 + 6);
+                        y1 = pt.1.max(y0 + 6);
+                    }
+                    ShapeHandle::Top => {
+                        y0 = pt.1.min(y1 - 6);
+                    }
+                    ShapeHandle::Bottom => {
+                        y1 = pt.1.max(y0 + 6);
+                    }
+                    ShapeHandle::Left => {
+                        x0 = pt.0.min(x1 - 6);
+                    }
+                    ShapeHandle::Right => {
+                        x1 = pt.0.max(x0 + 6);
+                    }
+                    _ => {}
+                }
+                self.a = (x0, y0);
+                self.b = (x1, y1);
+            }
+        }
+    }
+
+    /// 绘制选中图形的交互编辑手柄（矩形/椭圆/马赛克/聚光灯画 8 点，箭头画首尾 2 点）。
+    pub unsafe fn draw_edit_handles(&self, hdc: HDC, offset: (i32, i32)) {
+        let accent = colorref([0x15, 0x5B, 0xD7]);
+        let white = colorref([255, 255, 255]);
+        let draw_dot = |cx: i32, cy: i32| {
+            let r = 5;
+            let pen = CreatePen(PS_SOLID, 2, accent);
+            let brush = CreateSolidBrush(white);
+            let op = SelectObject(hdc, pen);
+            let ob = SelectObject(hdc, brush);
+            Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            DeleteObject(brush);
+            DeleteObject(pen);
+        };
+
+        if self.tool == Tool::Arrow {
+            draw_dot(self.a.0 - offset.0, self.a.1 - offset.1);
+            draw_dot(self.b.0 - offset.0, self.b.1 - offset.1);
+            return;
+        }
+
+        let (x0, y0, x1, y1) = match self.tool {
+            Tool::Rect | Tool::Ellipse | Tool::Mosaic | Tool::Spotlight => (
+                self.a.0.min(self.b.0) - offset.0,
+                self.a.1.min(self.b.1) - offset.1,
+                self.a.0.max(self.b.0) - offset.0,
+                self.a.1.max(self.b.1) - offset.1,
+            ),
+            _ => {
+                let (bx0, by0, bx1, by1) = self.bounds();
+                (
+                    bx0 - 3 - offset.0,
+                    by0 - 3 - offset.1,
+                    bx1 + 3 - offset.0,
+                    by1 + 3 - offset.1,
+                )
+            }
+        };
+        let pen = CreatePen(PS_DASH, 1, accent);
+        let op = SelectObject(hdc, pen);
+        let ob = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+        Rectangle(hdc, x0, y0, x1, y1);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+
+        if matches!(
+            self.tool,
+            Tool::Rect | Tool::Ellipse | Tool::Mosaic | Tool::Spotlight
+        ) {
+            let mx = (x0 + x1) / 2;
+            let my = (y0 + y1) / 2;
+            for (hx, hy) in [
+                (x0, y0),
+                (mx, y0),
+                (x1, y0),
+                (x1, my),
+                (x1, y1),
+                (mx, y1),
+                (x0, y1),
+                (x0, my),
+            ] {
+                draw_dot(hx, hy);
+            }
         }
     }
 
@@ -212,7 +492,17 @@ impl Shape {
     }
 
     unsafe fn draw_box(&self, hdc: HDC, offset: (i32, i32)) {
-        let pen = CreatePen(PS_SOLID, self.width, colorref(self.color));
+        let gdi_style = match self.line_style {
+            LineStyle::Solid => PS_SOLID,
+            LineStyle::Dashed => PS_DASH,
+            LineStyle::Dotted => PS_DOT,
+        };
+        let pen_w = if self.line_style == LineStyle::Solid {
+            self.width
+        } else {
+            1
+        };
+        let pen = CreatePen(gdi_style, pen_w, colorref(self.color));
         let old_pen = SelectObject(hdc, pen);
         let fill_brush = if self.filled {
             CreateSolidBrush(colorref(self.color))
@@ -230,22 +520,21 @@ impl Shape {
             self.a.0.max(self.b.0),
             self.a.1.max(self.b.1),
         );
+        let (lx0, ly0, lx1, ly1) = (
+            x0 - offset.0,
+            y0 - offset.1,
+            x1 - offset.0,
+            y1 - offset.1,
+        );
         if self.tool == Tool::Rect {
-            Rectangle(
-                hdc,
-                x0 - offset.0,
-                y0 - offset.1,
-                x1 - offset.0,
-                y1 - offset.1,
-            );
+            if self.rounded {
+                let rad = ((lx1 - lx0).min(ly1 - ly0) / 4).clamp(6, 28);
+                RoundRect(hdc, lx0, ly0, lx1, ly1, rad, rad);
+            } else {
+                Rectangle(hdc, lx0, ly0, lx1, ly1);
+            }
         } else {
-            Ellipse(
-                hdc,
-                x0 - offset.0,
-                y0 - offset.1,
-                x1 - offset.0,
-                y1 - offset.1,
-            );
+            Ellipse(hdc, lx0, ly0, lx1, ly1);
         }
         SelectObject(hdc, old_brush);
         if !fill_brush.is_null() {
@@ -253,24 +542,33 @@ impl Shape {
         }
         SelectObject(hdc, old_pen);
         DeleteObject(pen);
+
+        // 当用户选了虚线/点线且线宽 > 1 时，为矩形叠加清晰的粗虚线分段
+        if !self.filled && self.line_style != LineStyle::Solid && self.width > 1 && self.tool == Tool::Rect {
+            let corners = [(lx0, ly0), (lx1, ly0), (lx1, ly1), (lx0, ly1), (lx0, ly0)];
+            draw_styled_polyline(hdc, &corners, self.width, self.color, self.line_style);
+        }
     }
 
     unsafe fn draw_pen(&self, hdc: HDC, offset: (i32, i32)) {
-        let pen = CreatePen(PS_SOLID, self.width, colorref(self.color));
-        let old_pen = SelectObject(hdc, pen);
-        let pts: Vec<POINT> = self
+        let pts: Vec<(i32, i32)> = self
             .points
             .iter()
-            .map(|&(x, y)| POINT {
-                x: x - offset.0,
-                y: y - offset.1,
-            })
+            .map(|&(x, y)| (x - offset.0, y - offset.1))
             .collect();
-        if pts.len() >= 2 {
-            Polyline(hdc, pts.as_ptr(), pts.len() as i32);
+        if pts.len() < 2 {
+            return;
         }
-        SelectObject(hdc, old_pen);
-        DeleteObject(pen);
+        if self.line_style == LineStyle::Solid {
+            let pen = CreatePen(PS_SOLID, self.width, colorref(self.color));
+            let old_pen = SelectObject(hdc, pen);
+            let gpts: Vec<POINT> = pts.iter().map(|&(x, y)| POINT { x, y }).collect();
+            Polyline(hdc, gpts.as_ptr(), gpts.len() as i32);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
+        } else {
+            draw_styled_polyline(hdc, &pts, self.width, self.color, self.line_style);
+        }
     }
 
     /// 高亮笔：沿轨迹叠半透明色块。
@@ -416,7 +714,7 @@ impl Shape {
             right: (x1 - offset.0).max(x0 - offset.0 + 40),
             bottom: (y1 - offset.1).max(y0 - offset.1 + 28),
         };
-        let font = make_font(self.width + 12);
+        let font = make_styled_font(self.width + 12, self.bold, self.italic, self.font_idx);
         let old_font = SelectObject(hdc, font);
         let wide: Vec<u16> = self.text.encode_utf16().collect();
         SetBkMode(hdc, TRANSPARENT as i32);
@@ -432,13 +730,18 @@ impl Shape {
         DeleteObject(font);
     }
 
-    /// 序号：实心圆 + 白字，方便讲步骤。
+    /// 序号：支持实心圆 + 白字 或 空心彩框 + 彩字，方便讲步骤。
     unsafe fn draw_number(&self, hdc: HDC, offset: (i32, i32)) {
-        let r = (self.width + 10).clamp(12, 22);
+        let r = (self.width + 10).clamp(12, 26);
         let (cx, cy) = (self.a.0 - offset.0, self.a.1 - offset.1);
-        let brush = CreateSolidBrush(colorref(self.color));
+        let (fill_col, border_col, border_w, text_col) = if self.hollow_number {
+            ([255, 255, 255], self.color, 2, colorref(self.color))
+        } else {
+            (self.color, [255, 255, 255], 1, 0x00FF_FFFF)
+        };
+        let brush = CreateSolidBrush(colorref(fill_col));
         let old_brush = SelectObject(hdc, brush);
-        let pen = CreatePen(PS_SOLID, 1, colorref([255, 255, 255]));
+        let pen = CreatePen(PS_SOLID, border_w, colorref(border_col));
         let old_pen = SelectObject(hdc, pen);
         Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
         SelectObject(hdc, old_pen);
@@ -449,7 +752,7 @@ impl Shape {
         let font = make_font((r as f32 * 1.15) as i32);
         let old_font = SelectObject(hdc, font);
         SetBkMode(hdc, TRANSPARENT as i32);
-        SetTextColor(hdc, 0x00FF_FFFF);
+        SetTextColor(hdc, text_col);
         let mut rect = RECT {
             left: cx - r,
             top: cy - r,
@@ -471,12 +774,16 @@ impl Shape {
     unsafe fn draw_arrow(&self, hdc: HDC, offset: (i32, i32)) {
         let (ax, ay) = (self.a.0 - offset.0, self.a.1 - offset.1);
         let (bx, by) = (self.b.0 - offset.0, self.b.1 - offset.1);
-        let pen = CreatePen(PS_SOLID, self.width, colorref(self.color));
-        let old_pen = SelectObject(hdc, pen);
-        MoveToEx(hdc, ax, ay, std::ptr::null_mut());
-        LineTo(hdc, bx, by);
-        SelectObject(hdc, old_pen);
-        DeleteObject(pen);
+        if self.line_style == LineStyle::Solid {
+            let pen = CreatePen(PS_SOLID, self.width, colorref(self.color));
+            let old_pen = SelectObject(hdc, pen);
+            MoveToEx(hdc, ax, ay, std::ptr::null_mut());
+            LineTo(hdc, bx, by);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
+        } else {
+            draw_styled_polyline(hdc, &[(ax, ay), (bx, by)], self.width, self.color, self.line_style);
+        }
 
         let dx = (bx - ax) as f32;
         let dy = (by - ay) as f32;
@@ -485,23 +792,111 @@ impl Shape {
             return;
         }
         let (ux, uy) = (dx / len, dy / len);
-        let head = (self.width as f32 * 4.0).clamp(10.0, 26.0);
+        let head = (self.width as f32 * 4.0).clamp(10.0, 28.0);
         let wing = head * 0.45;
-        let tip = (bx as f32, by as f32);
-        let base = (tip.0 - ux * head, tip.1 - uy * head);
-        let left = (base.0 - uy * wing, base.1 + ux * wing);
-        let right = (base.0 + uy * wing, base.1 - ux * wing);
-        let pts = [
-            POINT { x: tip.0 as i32, y: tip.1 as i32 },
-            POINT { x: left.0 as i32, y: left.1 as i32 },
-            POINT { x: right.0 as i32, y: right.1 as i32 },
-        ];
-        let brush = CreateSolidBrush(colorref(self.color));
-        let old_brush = SelectObject(hdc, brush);
-        Polygon(hdc, pts.as_ptr(), 3);
-        SelectObject(hdc, old_brush);
-        DeleteObject(brush);
+        let draw_tip = |tip: (f32, f32), dir: (f32, f32)| {
+            let base = (tip.0 - dir.0 * head, tip.1 - dir.1 * head);
+            let left = (base.0 - dir.1 * wing, base.1 + dir.0 * wing);
+            let right = (base.0 + dir.1 * wing, base.1 - dir.0 * wing);
+            if self.arrow_style == ArrowStyle::Open {
+                let pen = CreatePen(PS_SOLID, self.width.max(2), colorref(self.color));
+                let old_pen = SelectObject(hdc, pen);
+                MoveToEx(hdc, left.0 as i32, left.1 as i32, std::ptr::null_mut());
+                LineTo(hdc, tip.0 as i32, tip.1 as i32);
+                LineTo(hdc, right.0 as i32, right.1 as i32);
+                SelectObject(hdc, old_pen);
+                DeleteObject(pen);
+            } else {
+                let pts = [
+                    POINT { x: tip.0 as i32, y: tip.1 as i32 },
+                    POINT { x: left.0 as i32, y: left.1 as i32 },
+                    POINT { x: right.0 as i32, y: right.1 as i32 },
+                ];
+                let brush = CreateSolidBrush(colorref(self.color));
+                let old_brush = SelectObject(hdc, brush);
+                let pen = CreatePen(PS_SOLID, 1, colorref(self.color));
+                let old_pen = SelectObject(hdc, pen);
+                Polygon(hdc, pts.as_ptr(), 3);
+                SelectObject(hdc, old_pen);
+                SelectObject(hdc, old_brush);
+                DeleteObject(pen);
+                DeleteObject(brush);
+            }
+        };
+        draw_tip((bx as f32, by as f32), (ux, uy));
+        if self.arrow_style == ArrowStyle::Double {
+            draw_tip((ax as f32, ay as f32), (-ux, -uy));
+        }
     }
+}
+
+fn dist_to_segment(p: (i32, i32), a: (i32, i32), b: (i32, i32)) -> f32 {
+    let (px, py) = (p.0 as f32, p.1 as f32);
+    let (ax, ay) = (a.0 as f32, a.1 as f32);
+    let (bx, by) = (b.0 as f32, b.1 as f32);
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len2 = dx * dx + dy * dy;
+    if len2 < 1.0 {
+        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
+    }
+    let t = (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0);
+    let cx = ax + t * dx;
+    let cy = ay + t * dy;
+    ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+}
+
+/// 支持任意粗细的清晰虚线 / 点线折线绘制（绕开 GDI CreatePen 宽虚线退化成实线的限制）。
+unsafe fn draw_styled_polyline(
+    hdc: HDC,
+    pts: &[(i32, i32)],
+    width: i32,
+    color: [u8; 3],
+    style: LineStyle,
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let (on_len, off_len) = match style {
+        LineStyle::Solid => (1000.0_f32, 0.0_f32),
+        LineStyle::Dashed => ((width as f32 * 3.5).max(8.0), (width as f32 * 2.5).max(6.0)),
+        LineStyle::Dotted => ((width as f32 * 1.1).max(2.0), (width as f32 * 2.4).max(5.0)),
+    };
+    let period = on_len + off_len;
+    let pen = CreatePen(PS_SOLID, width.max(1), colorref(color));
+    let old_pen = SelectObject(hdc, pen);
+    let mut acc = 0.0_f32;
+    for seg in pts.windows(2) {
+        let (x0, y0) = (seg[0].0 as f32, seg[0].1 as f32);
+        let (x1, y1) = (seg[1].0 as f32, seg[1].1 as f32);
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 0.5 {
+            continue;
+        }
+        let (ux, uy) = (dx / len, dy / len);
+        let mut pos = 0.0_f32;
+        while pos < len {
+            let phase = (acc + pos) % period;
+            if phase < on_len {
+                let run = (on_len - phase).min(len - pos);
+                let sx = (x0 + ux * pos).round() as i32;
+                let sy = (y0 + uy * pos).round() as i32;
+                let ex = (x0 + ux * (pos + run)).round() as i32;
+                let ey = (y0 + uy * (pos + run)).round() as i32;
+                MoveToEx(hdc, sx, sy, std::ptr::null_mut());
+                LineTo(hdc, ex, ey);
+                pos += run;
+            } else {
+                let skip = (period - phase).min(len - pos);
+                pos += skip;
+            }
+        }
+        acc += len;
+    }
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen);
 }
 
 /// DT_VCENTER | DT_SINGLELINE（windows-sys 里没有单独导出这两个组合名）。
@@ -525,14 +920,28 @@ unsafe fn blend_square(hdc: HDC, offset: (i32, i32), at: (i32, i32), band: i32, 
 }
 
 fn make_font(height: i32) -> windows_sys::Win32::Graphics::Gdi::HFONT {
+    make_styled_font(height, true, false, 0)
+}
+
+fn make_styled_font(
+    height: i32,
+    bold: bool,
+    italic: bool,
+    font_idx: usize,
+) -> windows_sys::Win32::Graphics::Gdi::HFONT {
+    let face_name = TEXT_FONTS
+        .get(font_idx % TEXT_FONTS.len())
+        .map(|(_, f)| *f)
+        .unwrap_or("Microsoft YaHei UI");
+    let face: Vec<u16> = face_name.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         CreateFontW(
             -height.max(8),
             0,
             0,
             0,
-            FW_BOLD as i32,
-            0,
+            if bold { FW_BOLD as i32 } else { FW_NORMAL as i32 },
+            u32::from(italic),
             0,
             0,
             DEFAULT_CHARSET as u32,
@@ -540,8 +949,33 @@ fn make_font(height: i32) -> windows_sys::Win32::Graphics::Gdi::HFONT {
             CLIP_DEFAULT_PRECIS as u32,
             CLEARTYPE_QUALITY as u32,
             DEFAULT_PITCH as u32,
-            std::ptr::null(),
+            face.as_ptr(),
         )
+    }
+}
+
+/// 实时文字输入预览（跟随当前字体、加粗、斜体与颜色）。
+#[allow(clippy::too_many_arguments)]
+pub fn label_styled(
+    hdc: HDC,
+    x: i32,
+    y: i32,
+    text: &str,
+    size: i32,
+    color: [u8; 3],
+    bold: bool,
+    italic: bool,
+    font_idx: usize,
+) {
+    unsafe {
+        let font = make_styled_font(size, bold, italic, font_idx);
+        let old_font = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT as i32);
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        SetTextColor(hdc, colorref(color));
+        TextOutW(hdc, x, y, wide.as_ptr(), wide.len() as i32);
+        SelectObject(hdc, old_font);
+        DeleteObject(font);
     }
 }
 
@@ -822,5 +1256,31 @@ mod tests {
         assert_eq!(Tool::Sticker.label(), "表情贴纸");
         assert_eq!(Tool::Spotlight.label(), "聚光灯");
         assert_eq!(Tool::Eraser.label(), "橡皮擦");
+    }
+
+    #[test]
+    fn shape_drag_moves_resizes_and_redirects_arrow() {
+        let mut rect = Shape::new(Tool::Rect, (100, 100), [0x15, 0x5B, 0xD7], 3);
+        rect.b = (200, 180);
+        assert_eq!(rect.hit_handle((100, 100), 8), ShapeHandle::TopLeft);
+        assert_eq!(rect.hit_handle((200, 180), 8), ShapeHandle::BottomRight);
+        assert_eq!(rect.hit_handle((150, 140), 8), ShapeHandle::Body);
+
+        rect.apply_drag(ShapeHandle::BottomRight, 20, 30, (220, 210));
+        assert_eq!(rect.b, (220, 210));
+
+        rect.apply_drag(ShapeHandle::Body, 10, -15, (160, 125));
+        assert_eq!(rect.a, (110, 85));
+        assert_eq!(rect.b, (230, 195));
+
+        let mut arrow = Shape::new(Tool::Arrow, (50, 60), [0xD6, 0x47, 0x50], 3);
+        arrow.b = (150, 160);
+        assert_eq!(arrow.hit_handle((50, 60), 8), ShapeHandle::Start);
+        assert_eq!(arrow.hit_handle((150, 160), 8), ShapeHandle::End);
+        assert_eq!(arrow.hit_handle((100, 110), 8), ShapeHandle::Body);
+        arrow.apply_drag(ShapeHandle::End, 0, 0, (180, 40));
+        assert_eq!(arrow.b, (180, 40));
+        arrow.apply_drag(ShapeHandle::Start, 0, 0, (20, 30));
+        assert_eq!(arrow.a, (20, 30));
     }
 }

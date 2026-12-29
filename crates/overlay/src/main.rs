@@ -11,6 +11,7 @@ mod annotate;
 mod glass;
 mod handoff;
 mod interaction;
+mod scroll;
 mod selection;
 mod toolbar;
 mod uia;
@@ -18,7 +19,7 @@ mod uia;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use annotate::{Shape, Tool, PALETTE};
+use annotate::{ArrowStyle, LineStyle, Shape, ShapeHandle, Tool, EXTENDED_PALETTE, PALETTE};
 use anyhow::{Context, Result};
 use clippin_capture::dib::Dib;
 use clippin_capture::screen::{save_image, Frame};
@@ -36,15 +37,17 @@ use windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     AlphaBlend, BeginPaint, BitBlt, CreatePen, CreateSolidBrush, DeleteObject, Ellipse, EndPaint,
     GetDC, GetStockObject, InvalidateRect, LineTo, MoveToEx, Rectangle, ReleaseDC, SelectObject,
-    SetStretchBltMode, StretchBlt, UpdateWindow, BLENDFUNCTION, COLORONCOLOR, HDC, HOLLOW_BRUSH,
-    PAINTSTRUCT, PS_SOLID, SRCCOPY,
+    SetStretchBltMode, StretchBlt, UpdateWindow, BLENDFUNCTION, COLORONCOLOR, HALFTONE, HDC,
+    HOLLOW_BRUSH, PAINTSTRUCT, PS_SOLID, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{GetCurrentProcessId, Sleep};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -52,12 +55,15 @@ const CLASS_NAME: &str = "ClipPinOverlayWindow";
 
 /// 工具栏收尾用：回投给自己，避免在按钮点击里直接销毁窗口。
 const WM_FINISH: u32 = WM_APP + 1;
-/// 滚动长截图：钩子旁听到滚轮，回投这个消息通知主线程抓一帧。
+/// 滚动长截图：钩子旁听到滚轮，回投这个消息通知主线程刷新。
 const WM_SCROLL_TICK: u32 = WM_APP + 2;
 /// 悬停气泡的定时器 id（鼠标停住时用它补一次重绘）
 const TIMER_HOVER: usize = 1;
-/// 滚一格之后等多少毫秒再抓：等下方窗口把新内容画出来。
-const SCROLL_SETTLE_MS: u32 = 320;
+/// 滚动长截图轮询定时器：统一检测滚动稳定帧（兼容滚轮/触控板/PageDown/拖滚动条）与 Enter/Esc 结束。
+const TIMER_SCROLL_POLL: usize = 2;
+/// 滚动穿透色键（RGB 255, 0, 254 → COLORREF 0x00FE00FF）：捕获框内完全透出实时窗口。
+const SCROLL_COLORKEY_RGB: [u8; 3] = [255, 0, 254];
+const SCROLL_COLORKEY_REF: u32 = 0x00FE_00FF;
 
 // 直接用数值，避免 VIRTUAL_KEY(u16) 常量和 u32 的 iparam 匹配不上。
 // 只有「取消 / 确认」这类不开放配置的键写在这里，其余都走 Config 的 key_shot_*。
@@ -142,10 +148,20 @@ struct Scroll {
     used: i32,
     /// 缓冲容量（像素）：纵向是最大行数，横向是最大列数。
     cap: i32,
-    /// 最近一帧，画给用户看（覆盖层挡住了下方窗口），也是算位移的参照帧。
+    /// 最近一帧，用于 SAD 位移对齐及结束时补回底栏。
     last: Option<Dib>,
-    /// 首帧的静态尾部是否已经从画布上裁掉
+    /// 首帧的静态尾部是否已经从画布上裁掉。
     trimmed: bool,
+    /// 检测到的稳定底栏高度（纵向）或右栏宽度（横向），结束拼接时补回一次。
+    footer_px: i32,
+    /// 正在等待动画落稳的候选帧。
+    pending_probe: Option<Dib>,
+    /// 连续未变化的轮询计数（达到 2 即确认画面落稳，开始拼接）。
+    stable_ticks: u8,
+    /// 进入滚动模式的时间（前 300ms 忽略按键防误触结束）。
+    started_at: std::time::Instant,
+    /// 已成功拼接的步数（用于预览提示）。
+    steps: u32,
 }
 
 struct App {
@@ -181,14 +197,32 @@ struct App {
     picker_rgb_mode: bool,
     /// 矩形 / 椭圆是否实心填充。
     shape_filled: bool,
+    /// 矩形是否圆角。
+    rect_rounded: bool,
+    /// 线条样式（实线 / 虚线 / 点线）。
+    line_style: LineStyle,
+    /// 箭头样式（实心 / 折线 / 双向）。
+    arrow_style: ArrowStyle,
+    /// 文字加粗。
+    text_bold: bool,
+    /// 文字斜体。
+    text_italic: bool,
+    /// 文字字体下标。
+    text_font_idx: usize,
+    /// 序号空心圈样式。
+    number_hollow: bool,
     /// 马赛克模式：false = 像素马赛克，true = 平滑模糊。
     mosaic_blur: bool,
     /// 聚光灯形状：false = 矩形，true = 椭圆。
     spotlight_round: bool,
     /// 滚动长截图的累积状态。
     scroll: Option<Scroll>,
-    /// 滚动长截图拼好的结果，标注和导出都拿它当底图。
+    /// 滚动长截图拼好的全分辨率结果，标注和剪裁导出都拿它当底图。
     scroll_result: Option<Dib>,
+    /// 滚动长截图结束后的居中缩放预览区域（支持交互拖拽剪裁）。
+    scroll_view: Option<(i32, i32, i32, i32)>,
+    /// 正在拖动/调整某个已有标注：(shapes 下标, 控制点, 上次鼠标位置)。
+    shape_drag: Option<(usize, ShapeHandle, (i32, i32))>,
     /// 序号工具的下一个数字。
     next_number: u32,
     /// 鼠标压着的按钮，用来做 hover 高亮。
@@ -273,20 +307,53 @@ impl App {
         }
     }
 
-    /// 当前颜色：前 5 个来自调色板，第 6 个是取色器抓的自定义色。
+    /// 当前颜色：前 5 个来自配置的常驻快捷色板，第 6 个是取色器或扩展 18 色调色板选中的颜色。
     fn color(&self) -> [u8; 3] {
-        PALETTE
-            .get(self.color_index)
-            .copied()
-            .unwrap_or(self.custom)
+        let pal = self.config.shot_palette();
+        pal.get(self.color_index).copied().unwrap_or(self.custom)
     }
 
-    /// 底图取样：滚动长截图时取拼接结果，否则取冻结帧。
+    /// 底图取样：滚动长截图剪裁预览时按缩放坐标反算到全分辨率拼接图，否则取冻结帧。
     fn sample(&self, sx: i32, sy: i32) -> [u8; 3] {
-        match (&self.scroll_result, self.sel) {
-            (Some(result), Some((x0, y0, _, _))) => result.pixel(sx - x0, sy - y0),
+        match (&self.scroll_result, self.scroll_view) {
+            (Some(result), Some(view)) => {
+                let vw = (view.2 - view.0).max(1) as f32;
+                let vh = (view.3 - view.1).max(1) as f32;
+                let rx = (((sx - view.0) as f32 / vw) * result.width as f32).round() as i32;
+                let ry = (((sy - view.1) as f32 / vh) * result.height as f32).round() as i32;
+                result.pixel(
+                    rx.clamp(0, result.width as i32 - 1),
+                    ry.clamp(0, result.height as i32 - 1),
+                )
+            }
+            (Some(result), None) => match self.sel {
+                Some((x0, y0, _, _)) => result.pixel(sx - x0, sy - y0),
+                None => self.canvas.pixel(sx, sy),
+            },
             _ => self.canvas.pixel(sx, sy),
         }
+    }
+
+    /// 当前选区可移动/缩放的边界：长截图剪裁态限制在拼接图预览框内，否则为整个虚拟桌面。
+    fn sel_bounds(&self) -> (i32, i32, i32, i32) {
+        self.scroll_view.unwrap_or((0, 0, self.width, self.height))
+    }
+
+    /// 按控制点精度优先检测命中的已有标注（箭头按线段距离命中，框按 8 点/本体命中）。
+    fn hit_shape_handle(&self, pt: (i32, i32)) -> Option<(usize, ShapeHandle)> {
+        // 先优先检测当前选中图形的控制点，方便精确拖动端点/角点
+        if let Some(idx) = self.selected {
+            if let Some(shape) = self.shapes.get(idx) {
+                let h = shape.hit_handle(pt, 9);
+                if h != ShapeHandle::None {
+                    return Some((idx, h));
+                }
+            }
+        }
+        self.shapes.iter().enumerate().rev().find_map(|(i, shape)| {
+            let h = shape.hit_handle(pt, 8);
+            (h != ShapeHandle::None).then_some((i, h))
+        })
     }
 
     /// 序号标注永远 1..n 连续：删掉中间一个之后要重排。
@@ -378,6 +445,9 @@ fn apply_layer_to_app(app: &mut App, before: &UiSnapshot, step: LayerStep, hwnd:
             });
             app.phase = Phase::Selecting;
             app.sel = None;
+            app.scroll_result = None;
+            app.scroll_view = None;
+            app.shape_drag = None;
             app.tool = Tool::Move;
             app.selected = None;
             app.draft = None;
@@ -636,10 +706,19 @@ fn main() -> Result<()> {
         custom: PALETTE[0],
         picker_rgb_mode: false,
         shape_filled: false,
+        rect_rounded: false,
+        line_style: LineStyle::Solid,
+        arrow_style: ArrowStyle::Solid,
+        text_bold: true,
+        text_italic: false,
+        text_font_idx: 0,
+        number_hollow: false,
         mosaic_blur: false,
         spotlight_round: false,
         scroll: None,
         scroll_result: None,
+        scroll_view: None,
+        shape_drag: None,
         next_number: 1,
         hover: None,
         hover_token: std::time::Instant::now(),
@@ -869,6 +948,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             if iparam == TIMER_HOVER {
                 KillTimer(hwnd, TIMER_HOVER);
                 InvalidateRect(hwnd, std::ptr::null(), 0);
+            } else if iparam == TIMER_SCROLL_POLL {
+                let mut should_finish = false;
+                let mut dirty = false;
+                if let Some(app) = APP.get() {
+                    if let Ok(mut app) = app.lock() {
+                        if app.phase == Phase::Scrolling {
+                            let elapsed_ms = app
+                                .scroll
+                                .as_ref()
+                                .map(|s| s.started_at.elapsed().as_millis())
+                                .unwrap_or(0);
+                            if elapsed_ms >= 320 {
+                                let enter_down = (GetAsyncKeyState(KEY_RETURN as i32) as u16 & 0x8000) != 0;
+                                let esc_down = (GetAsyncKeyState(KEY_ESCAPE as i32) as u16 & 0x8000) != 0;
+                                if enter_down || esc_down {
+                                    should_finish = true;
+                                }
+                            }
+                            if !should_finish && poll_scroll_frame(&mut app) {
+                                dirty = true;
+                            }
+                        } else {
+                            KillTimer(hwnd, TIMER_SCROLL_POLL);
+                        }
+                        if should_finish {
+                            finish_scroll(&mut app, hwnd);
+                            dirty = true;
+                        }
+                    }
+                }
+                if dirty {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
             }
             0
         }
@@ -883,12 +995,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         app.bar_offset.1 += pt.1 - grab.1;
                         app.bar_drag = Some(pt);
                     }
-                    // 滑杆拖动：按指针位置换算线宽/字号（1..=12）
+                    // 滑杆拖动：按指针位置换算线宽/字号（1..=12），同时实时同步到已选中的标注
                     if app.slider_drag {
                         let value = toolbar::layout(&app)
                             .and_then(|bar| toolbar::slider_value_at(&bar, pt.0));
                         if let Some(v) = value {
                             app.width_px = v;
+                            if let Some(idx) = app.selected {
+                                if let Some(s) = app.shapes.get_mut(idx) {
+                                    s.width = v;
+                                    if s.tool == Tool::Text {
+                                        s.b = text_extent(s.a, &s.text, s.width);
+                                    }
+                                }
+                            }
                         }
                     }
                     // 工具栏 hover：换了按钮才重新计时，气泡就不会一直闪
@@ -919,7 +1039,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     }
                     // 选区拖动/缩放：纯几何层统一处理 Shift 锁轴/正方形、Alt 中心、空格暂移与边界夹取
                     if let Some(drag) = app.drag {
-                        let bounds = (0, 0, app.width, app.height);
+                        let bounds = app.sel_bounds();
                         let rect = selection::update_drag(
                             drag,
                             pt,
@@ -928,6 +1048,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             space_down(),
                         );
                         app.sel = Some(rect);
+                    }
+                    // 已有标注拖拽：移动位置、拖 8 点缩放框、拖首尾点改箭头方向与长度
+                    if let Some((index, handle, last)) = app.shape_drag {
+                        let dx = pt.0 - last.0;
+                        let dy = pt.1 - last.1;
+                        if let Some(shape) = app.shapes.get_mut(index) {
+                            shape.apply_drag(handle, dx, dy, pt);
+                        }
+                        app.shape_drag = Some((index, handle, pt));
                     }
                     // 贴纸拖动：按指针位移整体平移中心点 a。
                     if let Some((index, last)) = app.sticker_drag {
@@ -1038,19 +1167,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     app.dragging = true;
                                     SetCapture(hwnd);
                                     SetCursor(cursor_for_app(&app, pt));
+                                } else if let Some((idx, handle)) = app.selected.and_then(|idx| {
+                                    let h = app.shapes.get(idx)?.hit_handle(pt, 9);
+                                    (h != ShapeHandle::None && app.tool != Tool::Eraser)
+                                        .then_some((idx, h))
+                                }) {
+                                    // 任何工具下点中当前选中标注的控制点/本体均可直接拖拽移动/缩放/改箭头方向
+                                    commit_text(&mut app);
+                                    app.shape_drag = Some((idx, handle, pt));
+                                    app.dragging = true;
+                                    SetCapture(hwnd);
+                                    SetCursor(cursor_for_app(&app, pt));
                                 } else {
                                     match app.tool {
                                         Tool::Move => {
-                                            // 先判贴纸：点中贴纸就拖动它（优先于整图移动）。
-                                            let hit_sticker = app.hit_shape(pt).filter(|i| {
-                                                app.shapes[*i].tool == Tool::Sticker
-                                            });
-                                            if let Some(index) = hit_sticker {
+                                            // 移动模式下优先点选并拖拽任意已有标注（框、箭头、画笔、文字、序号、贴纸）
+                                            if let Some((index, handle)) = app.hit_shape_handle(pt) {
                                                 commit_text(&mut app);
                                                 app.selected = Some(index);
-                                                app.sticker_drag = Some((index, pt));
+                                                app.shape_drag = Some((index, handle, pt));
                                                 app.dragging = true;
                                                 SetCapture(hwnd);
+                                                SetCursor(cursor_for_app(&app, pt));
                                             } else if let Some(sel) = app.sel {
                                                 // 选区内按下 = 整体挪；贴近边/角 = 缩放；选外面不动
                                                 if let Some(drag) =
@@ -1079,8 +1217,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                             let hit = app.hit_text(pt);
                                             commit_text(&mut app);
                                             if let Some(index) = hit {
-                                                let at = app.shapes[index].a;
-                                                let text = app.shapes[index].text.clone();
+                                                let (at, text, w, bold, italic, font_idx) = {
+                                                    let s = &app.shapes[index];
+                                                    (s.a, s.text.clone(), s.width, s.bold, s.italic, s.font_idx)
+                                                };
+                                                app.width_px = w;
+                                                app.text_bold = bold;
+                                                app.text_italic = italic;
+                                                app.text_font_idx = font_idx;
                                                 app.selected = Some(index);
                                                 app.text_edit = Some(index);
                                                 app.text_at = Some(at);
@@ -1098,9 +1242,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                             let mut shape =
                                                 Shape::new(Tool::Number, pt, app.color(), app.width_px);
                                             shape.text = app.next_number.to_string();
+                                            shape.hollow_number = app.number_hollow;
                                             app.next_number += 1;
                                             push_shape(&mut app, shape);
-                                            app.selected = None;
+                                            app.selected = Some(app.shapes.len() - 1);
                                         }
                                         Tool::Sticker => {
                                             commit_text(&mut app);
@@ -1137,6 +1282,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                                 Shape::new(app.tool, pt, app.color(), app.width_px);
                                             shape.b = pt;
                                             shape.filled = app.shape_filled;
+                                            shape.rounded = app.rect_rounded;
+                                            shape.line_style = app.line_style;
+                                            shape.arrow_style = app.arrow_style;
                                             shape.blur = app.mosaic_blur;
                                             shape.round_spotlight = app.spotlight_round;
                                             app.draft = Some(shape);
@@ -1164,12 +1312,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     let was_slider = app.slider_drag;
                     app.slider_drag = false;
                     let finished_drag = app.drag.take();
+                    let finished_shape_drag = app.shape_drag.take();
                     if app.sticker_drag.take().is_some() {
                         app.selected = app.hit_shape(pt);
                     }
+                    if let Some((idx, _, _)) = finished_shape_drag {
+                        app.selected = Some(idx);
+                    }
 
                     ReleaseCapture();
-                    if was_bar_drag || was_slider {
+                    if was_bar_drag || was_slider || finished_shape_drag.is_some() {
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                         return 0;
                     }
@@ -1212,9 +1364,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     ((draft.b.0 - draft.a.0).abs(), (draft.b.1 - draft.a.1).abs());
                                 if dx >= 3 || dy >= 3 {
                                     push_shape(&mut app, draft);
+                                    // 刚画完的框/箭头/马赛克/聚光灯自动进入选中态，立刻可拖手柄微调大小或方向
+                                    if matches!(
+                                        app.shapes.last().map(|s| s.tool),
+                                        Some(
+                                            Tool::Rect
+                                                | Tool::Ellipse
+                                                | Tool::Arrow
+                                                | Tool::Mosaic
+                                                | Tool::Spotlight
+                                        )
+                                    ) {
+                                        app.selected = Some(app.shapes.len() - 1);
+                                    }
                                 } else {
-                                    // 点一下 = 选中已有标注，Delete 可删
-                                    app.selected = app.hit_shape(pt);
+                                    // 点一下 = 选中已有标注，可拖手柄调整或按 Delete 删除
+                                    app.selected = app.hit_shape_handle(pt).map(|(i, _)| i);
                                 }
                             }
                         }
@@ -1239,6 +1404,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         app.anchor = None;
                     } else if app.phase == Phase::Annotating {
                         let over_bar = toolbar::layout(&app).is_some_and(|bar| bar.contains(pt));
+                        // 双击已有文字标注：直接进入重新编辑，不触发双击复制
+                        if !over_bar {
+                            if let Some(index) = app.hit_text(pt) {
+                                commit_text(&mut app);
+                                let (at, text, w, bold, italic, font_idx) = {
+                                    let s = &app.shapes[index];
+                                    (s.a, s.text.clone(), s.width, s.bold, s.italic, s.font_idx)
+                                };
+                                app.width_px = w;
+                                app.text_bold = bold;
+                                app.text_italic = italic;
+                                app.text_font_idx = font_idx;
+                                app.tool = Tool::Text;
+                                app.selected = Some(index);
+                                app.text_edit = Some(index);
+                                app.text_at = Some(at);
+                                app.text_buf = text;
+                                InvalidateRect(hwnd, std::ptr::null(), 0);
+                                return 0;
+                            }
+                        }
                         let profile = BindingProfile::from_config(&app.config);
                         let now = app.started.elapsed().as_millis() as u64;
                         let out = if over_bar {
@@ -1311,6 +1497,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             });
                             app.phase = Phase::Selecting;
                             app.sel = None;
+                            app.scroll_result = None;
+                            app.scroll_view = None;
+                            app.shape_drag = None;
                             app.tool = Tool::Move;
                             app.selected = None;
                             app.draft = None;
@@ -1538,7 +1727,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             }
                             ShotAction::Nudge => {
                                 if let Some(sel) = app.sel {
-                                    let bounds = (0, 0, app.width, app.height);
+                                    let bounds = app.sel_bounds();
                                     app.sel = Some(selection::nudge_rect(
                                         sel,
                                         resolved.delta.0,
@@ -1549,7 +1738,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             }
                             ShotAction::Resize => {
                                 if let Some(sel) = app.sel {
-                                    let bounds = (0, 0, app.width, app.height);
+                                    let bounds = app.sel_bounds();
                                     app.sel = Some(selection::resize_edge(
                                         sel,
                                         resolved.edge,
@@ -1764,18 +1953,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             0
         }
         WM_SCROLL_TICK => {
-            // 钩子只负责「数了一下」，抓帧放在消息循环里做：钩子里不能阻塞。
-            // 一次把攒下的滚动都处理掉（连滚 5 格就抓 5 帧），避免漏帧。
-            if let Some(app) = APP.get() {
-                if let Ok(mut app) = app.lock() {
-                    while TICKS.load(Ordering::Relaxed) > 0 && app.phase == Phase::Scrolling {
-                        TICKS.fetch_sub(1, Ordering::Relaxed);
-                        let delta = DELTA.load(Ordering::Relaxed);
-                        scroll_forward(&mut app, hwnd, delta);
-                    }
-                }
-            }
-            InvalidateRect(hwnd, std::ptr::null(), 0);
+            // 钩子检测到滚轮后仅清空计数，由 TIMER_SCROLL_POLL 统一等动画落稳再无阻塞抓帧拼接。
+            TICKS.store(0, Ordering::Relaxed);
             0
         }
         WM_NCHITTEST => {
@@ -1839,10 +2018,37 @@ unsafe fn cursor_for_handle(handle: selection::Handle) -> Option<HCURSOR> {
     }
 }
 
+unsafe fn cursor_for_shape_handle(handle: ShapeHandle) -> Option<HCURSOR> {
+    match handle {
+        ShapeHandle::TopLeft | ShapeHandle::BottomRight => {
+            Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZENWSE))
+        }
+        ShapeHandle::TopRight | ShapeHandle::BottomLeft => {
+            Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZENESW))
+        }
+        ShapeHandle::Top | ShapeHandle::Bottom => {
+            Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZENS))
+        }
+        ShapeHandle::Left | ShapeHandle::Right => {
+            Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE))
+        }
+        ShapeHandle::Start | ShapeHandle::End => {
+            Some(LoadCursorW(std::ptr::null_mut(), IDC_HAND))
+        }
+        ShapeHandle::Body => Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL)),
+        ShapeHandle::None => None,
+    }
+}
+
 /// 统一计算当前鼠标指针样式（`WM_MOUSEMOVE` 与 `WM_SETCURSOR` 共享）。
 unsafe fn cursor_for_app(app: &App, pt: (i32, i32)) -> HCURSOR {
     if app.bar_drag.is_some() || app.sticker_drag.is_some() {
         return LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL);
+    }
+    if let Some((_, handle, _)) = app.shape_drag {
+        if let Some(c) = cursor_for_shape_handle(handle) {
+            return c;
+        }
     }
     if let Some(drag) = app.drag {
         match drag.kind {
@@ -1868,6 +2074,27 @@ unsafe fn cursor_for_app(app: &App, pt: (i32, i32)) -> HCURSOR {
             if let Some(c) = cursor_for_handle(handle) {
                 return c;
             }
+        }
+        // 悬停在当前选中图形的控制点/本体上时给出对应缩放/拖动手势
+        if let Some(idx) = app.selected {
+            if let Some(shape) = app.shapes.get(idx) {
+                if app.tool != Tool::Eraser {
+                    let h = shape.hit_handle(pt, 9);
+                    if let Some(c) = cursor_for_shape_handle(h) {
+                        return c;
+                    }
+                }
+            }
+        }
+        if app.tool == Tool::Move {
+            if let Some((_, h)) = app.hit_shape_handle(pt) {
+                if let Some(c) = cursor_for_shape_handle(h) {
+                    return c;
+                }
+            }
+        }
+        if let Some(sel) = app.sel {
+            let handle = selection::hit_handle(sel, pt, HANDLE_HIT_PX);
             if handle == selection::Handle::Inside {
                 if app.tool == Tool::Move {
                     return LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL);
@@ -2081,7 +2308,7 @@ fn commit_text(app: &mut App) {
     let text = app.text_buf.trim().to_owned();
     app.text_buf.clear();
 
-    // 正在改已有的文字：内容清空就等于删掉它
+    // 正在改已有的文字：内容清空就等于删掉它，同时同步当前字体/粗细/斜体/字号/颜色
     if let Some(index) = app.text_edit.take() {
         if index >= app.shapes.len() {
             return;
@@ -2091,9 +2318,18 @@ fn commit_text(app: &mut App) {
             app.renumber();
             app.selected = None;
         } else {
-            let (a, width) = (app.shapes[index].a, app.shapes[index].width);
+            let color = app.color();
+            let width = app.width_px;
+            let bold = app.text_bold;
+            let italic = app.text_italic;
+            let font_idx = app.text_font_idx;
             if let Some(shape) = app.shapes.get_mut(index) {
-                shape.b = text_extent(a, &text, width);
+                shape.color = color;
+                shape.width = width;
+                shape.bold = bold;
+                shape.italic = italic;
+                shape.font_idx = font_idx;
+                shape.b = text_extent(shape.a, &text, width);
                 shape.text = text;
             }
         }
@@ -2107,9 +2343,13 @@ fn commit_text(app: &mut App) {
     let color = app.color();
     let width = app.width_px;
     let mut shape = Shape::new(Tool::Text, at, color, width);
+    shape.bold = app.text_bold;
+    shape.italic = app.text_italic;
+    shape.font_idx = app.text_font_idx;
     shape.b = text_extent(at, &text, width);
     shape.text = text;
     push_shape(app, shape);
+    app.selected = Some(app.shapes.len() - 1);
 }
 
 /// 文字块的大致外框（给点选命中和边框用）。
@@ -2198,6 +2438,7 @@ fn apply_btn(app: &mut App, btn: Btn) {
                         app.tool = Tool::Sticker;
                         app.pending_sticker = None;
                     }
+                    Group::ColorPalette => {}
                 }
             }
         }
@@ -2205,14 +2446,180 @@ fn apply_btn(app: &mut App, btn: Btn) {
         Btn::PopColor(i) | Btn::Opt(toolbar::Opt::Color(i)) => {
             app.color_index = i.min(PALETTE.len());
             app.popup = None;
+            let col = app.color();
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.color = col;
+                }
+            }
+        }
+        Btn::PopExtColor(i) => {
+            if let Some(&rgb) = EXTENDED_PALETTE.get(i) {
+                app.custom = rgb;
+                app.color_index = PALETTE.len();
+                if let Some(idx) = app.selected {
+                    if let Some(s) = app.shapes.get_mut(idx) {
+                        s.color = rgb;
+                    }
+                }
+            }
+            app.popup = None;
+        }
+        Btn::Opt(toolbar::Opt::ColorPalette) => {
+            app.popup = if app.popup == Some(Group::ColorPalette) {
+                None
+            } else {
+                Some(Group::ColorPalette)
+            };
         }
         Btn::Opt(toolbar::Opt::ShapeHollow) => {
             app.shape_filled = false;
             app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.filled = false;
+                }
+            }
         }
         Btn::Opt(toolbar::Opt::ShapeFilled) => {
             app.shape_filled = true;
             app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.filled = true;
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::RectRounded) => {
+            app.rect_rounded = !app.rect_rounded;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.rounded = app.rect_rounded;
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::LineStyleCycle) => {
+            app.line_style = match app.line_style {
+                LineStyle::Solid => LineStyle::Dashed,
+                LineStyle::Dashed => LineStyle::Dotted,
+                LineStyle::Dotted => LineStyle::Solid,
+            };
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.line_style = app.line_style;
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::LineSolid) => {
+            app.line_style = LineStyle::Solid;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.line_style = LineStyle::Solid;
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::LineDashed) => {
+            app.line_style = LineStyle::Dashed;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.line_style = LineStyle::Dashed;
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::LineDotted) => {
+            app.line_style = LineStyle::Dotted;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.line_style = LineStyle::Dotted;
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::ArrowSolid) => {
+            app.arrow_style = ArrowStyle::Solid;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.arrow_style = ArrowStyle::Solid;
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::ArrowOpen) => {
+            app.arrow_style = ArrowStyle::Open;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.arrow_style = ArrowStyle::Open;
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::ArrowDouble) => {
+            app.arrow_style = ArrowStyle::Double;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.arrow_style = ArrowStyle::Double;
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::TextFont) => {
+            app.text_font_idx = (app.text_font_idx + 1) % annotate::TEXT_FONTS.len();
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    if s.tool == Tool::Text {
+                        s.font_idx = app.text_font_idx;
+                    }
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::TextBold) => {
+            app.text_bold = !app.text_bold;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    if s.tool == Tool::Text {
+                        s.bold = app.text_bold;
+                    }
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::TextItalic) => {
+            app.text_italic = !app.text_italic;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    if s.tool == Tool::Text {
+                        s.italic = app.text_italic;
+                    }
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::NumberSolid) => {
+            app.number_hollow = false;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    if s.tool == Tool::Number {
+                        s.hollow_number = false;
+                    }
+                }
+            }
+        }
+        Btn::Opt(toolbar::Opt::NumberHollow) => {
+            app.number_hollow = true;
+            app.popup = None;
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    if s.tool == Tool::Number {
+                        s.hollow_number = true;
+                    }
+                }
+            }
         }
         Btn::Opt(toolbar::Opt::MosaicPixel) => {
             app.tool = Tool::Mosaic;
@@ -2249,9 +2656,25 @@ fn apply_btn(app: &mut App, btn: Btn) {
         }
         Btn::Opt(toolbar::Opt::Dec) => {
             app.width_px = (app.width_px - 1).max(1);
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.width = app.width_px;
+                    if s.tool == Tool::Text {
+                        s.b = text_extent(s.a, &s.text, s.width);
+                    }
+                }
+            }
         }
         Btn::Opt(toolbar::Opt::Inc) => {
             app.width_px = (app.width_px + 1).min(36);
+            if let Some(idx) = app.selected {
+                if let Some(s) = app.shapes.get_mut(idx) {
+                    s.width = app.width_px;
+                    if s.tool == Tool::Text {
+                        s.b = text_extent(s.a, &s.text, s.width);
+                    }
+                }
+            }
         }
         Btn::Width(dir) => {
             app.width_px = if dir > 0 {
@@ -2393,83 +2816,95 @@ unsafe fn grab_region(rect: (i32, i32, i32, i32), origin: (i32, i32)) -> Option<
     Some(dib)
 }
 
-/// 进入滚动模式：框已经被用户选定，先抓一帧打底。
+/// 进入滚动模式：保持覆盖层置顶但设穿透 + 色键，捕获框内完全透出真实窗口，
+/// 同时启动 90ms 稳定帧轮询（兼容滚轮/触控板/PageDown/拖滚动条与 Enter/Esc 结束）。
 fn start_scroll(app: &mut App, hwnd: HWND) -> bool {
     let Some(rect) = app.sel else {
         return false;
     };
-    let i = (rect.2 - rect.0).max(1) as u32;
-    let h = (rect.3 - rect.1).max(1) as u32;
-    let _ = (i, h);
-
-    // 让覆盖层从抓屏里消失，否则每帧拍到的都是它自己。
-    // 注意要用自己的 hwnd：前面若点过别的窗口，前台窗口可能是记事本，
-    // 把 affinity 设在它身上会让抓屏直接变黑。
-    unsafe {
-        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDE);
-        // 先把自己加成前台窗口：这样桌面一定有个前台窗口，
-        // 滚轮的路由（按光标悬停）才不会因为「无前台窗口」被系统丢掉。
-        force_foreground(hwnd);
-        // 先把自己加成前台窗口：桌面必须有个前台窗口，否则系统会把滚轮事件直接丢掉。
-        force_foreground(hwnd);
-        // 再把自己降到目标窗口下面一层：滚轮才会被它原生收下（我们不转发、不注入）。
-        let below = drop_below_cursor_window(hwnd, app.origin);
-        scroll_dbg(format!(
-            "start below={:x}",
-            below.map(|h| h as isize).unwrap_or(0)
-        ));
-        scroll_hook(true, hwnd);
+    let (x0, y0, x1, y1) = rect;
+    if x1 - x0 < 24 || y1 - y0 < 24 {
+        app.hint = Some("选区太小，无法进行长截图".to_owned());
+        return false;
     }
+
+    unsafe {
+        // 不参与屏幕抓帧，确保 BitBlt 只抓真实目标窗口
+        SetWindowDisplayAffinity(hwnd, WDA_EXCLUDE);
+        // 找到目标窗口并把焦点交给它，方便滚轮/触控板/方向键/PageDown 直接作用
+        let target = top_window_under_cursor(hwnd, app.origin).map(|h| h.hwnd);
+        // 保持覆盖层 TOPMOST 可见，但设 WS_EX_LAYERED | WS_EX_TRANSPARENT 鼠标全穿透 + 捕获框色键镂空
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        SetWindowLongW(
+            hwnd,
+            GWL_EXSTYLE,
+            ex | (WS_EX_LAYERED as i32) | (WS_EX_TRANSPARENT as i32),
+        );
+        SetLayeredWindowAttributes(hwnd, SCROLL_COLORKEY_REF, 0, LWA_COLORKEY);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        if let Some(t) = target {
+            bring_target(t);
+        }
+        scroll_hook(true, hwnd);
+        SetTimer(hwnd, TIMER_SCROLL_POLL, 90, None);
+    }
+
+    let first = unsafe { grab_region(rect, app.origin) };
+    let first_h = first.as_ref().map(|d| d.height as i32).unwrap_or(y1 - y0);
+    let last = first.as_ref().and_then(|src| {
+        let copy = Dib::new(src.width, src.height).ok()?;
+        unsafe {
+            BitBlt(
+                copy.dc,
+                0,
+                0,
+                src.width as i32,
+                src.height as i32,
+                src.dc,
+                0,
+                0,
+                SRCCOPY,
+            );
+        }
+        Some(copy)
+    });
 
     app.scroll = Some(Scroll {
         rect,
-        first: None,
+        first,
         buf: None,
         axis: 0,
-        used: 0,
+        used: first_h,
         cap: 0,
-        last: None,
+        last,
         trimmed: false,
+        footer_px: 0,
+        pending_probe: None,
+        stable_ticks: 0,
+        started_at: std::time::Instant::now(),
+        steps: 0,
     });
+    app.scroll_result = None;
+    app.scroll_view = None;
     app.phase = Phase::Scrolling;
-    // 已经画在冻结帧上的标注没法跟着滚动内容走，清掉避免错位
     app.shapes.clear();
     app.redo.clear();
     app.selected = None;
+    app.shape_drag = None;
     app.text_edit = None;
-    scroll_step(app);
+    app.hint = None;
     true
 }
 
-/// 给「下面那个窗口」补一发真实滚轮。
-///
-/// 为什么不用 PostMessage：现代控件（WinUI 记事本、Chromium 的滚动容器）只认真实输入，
-/// posted 的 WM_MOUSEWHEEL 直接忽略；而真实滚轮又只会发给前台窗口，
-/// 所以顺序必须是「先把焦点交过去 → 再 SendInput → 等它画完 → 把焦点收回来」。
-#[allow(dead_code)]
-unsafe fn inject_wheel(delta: i32) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    };
-    let input = [INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: delta as u32,
-                dwFlags: MOUSEEVENTF_WHEEL,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    }];
-    SendInput(1, input.as_ptr(), std::mem::size_of::<INPUT>() as i32);
-}
-
-/// 把前台焦点交给另一个窗口。
-/// 我们自己就是前台进程时（滚动模式一进来就 force_foreground 了），这一步才真正生效。
-#[allow(dead_code)]
+/// 把前台焦点交给另一个窗口，使滚动操作无需先点一下就能直接生效。
 unsafe fn bring_target(hwnd: HWND) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     let fg = GetForegroundWindow();
@@ -2483,34 +2918,6 @@ unsafe fn bring_target(hwnd: HWND) {
     if attach {
         AttachThreadInput(me, fg_thread, 0);
     }
-}
-
-/// 把自己插到「光标下面那个窗口」的下一层。
-///
-/// 覆盖层是全屏 topmost，只要它压在上面，系统的滚轮悬停路由就永远命中我们，
-/// 下面那个窗口根本收不到滚轮。把自己降到目标窗口下面一层后：
-/// 目标窗口露出来、滚轮直接打到它身上（原生滚动），我们只在钩子里数滚动次数。
-unsafe fn drop_below_cursor_window(hwnd: HWND, origin: (i32, i32)) -> Option<HWND> {
-    let hit = top_window_under_cursor(hwnd, origin)?;
-    SetWindowPos(
-        hwnd,
-        hit.hwnd,
-        0,
-        0,
-        0,
-        0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-    );
-    Some(hit.hwnd)
-}
-
-/// 滚一下之后等窗口画完再抓一帧。
-fn scroll_forward(app: &mut App, _hwnd: HWND, delta: i32) {
-    // 覆盖层已经降到目标窗口下面一层，用户的滚轮由那个窗口原生处理，
-    // 这里只需要等它重绘完再抓帧。
-    let _ = delta;
-    unsafe { Sleep(SCROLL_SETTLE_MS) };
-    scroll_step(app);
 }
 
 /// 滚动长截图期间的诊断日志：只有设了 CLIPPIN_SCROLL_DEBUG=1 才写文件。
@@ -2528,23 +2935,6 @@ fn scroll_dbg(line: String) {
         });
 }
 
-/// 等下面那个窗口把这一格滚动画完：连续两帧完全一样才算「稳」。
-///
-/// 记事本这类 WinUI 控件是带惯性动画的，固定 sleep 很容易抓到动画中间帧，
-/// 拼起来就会错行 —— 表现为「重叠 0 行」，整屏被当成新内容重复追加。
-unsafe fn grab_settled(rect: (i32, i32, i32, i32), origin: (i32, i32)) -> Option<Dib> {
-    let mut fresh = grab_region(rect, origin)?;
-    for _ in 0..10 {
-        Sleep(110);
-        let next = grab_region(rect, origin)?;
-        if frames_equal(&fresh, &next) {
-            return Some(next);
-        }
-        fresh = next;
-    }
-    Some(fresh)
-}
-
 fn frames_equal(a: &Dib, b: &Dib) -> bool {
     if a.width != b.width || a.height != b.height {
         return false;
@@ -2556,121 +2946,179 @@ fn frames_equal(a: &Dib, b: &Dib) -> bool {
     a.bits()[..len] == b.bits()[..len]
 }
 
-/// 抓一帧，和上一帧比对出「滚了多少行」，把新露出来的那几行接到画布底部。
-///
-/// 为什么不再用「图像尾部 == 新帧头部」的重叠搜索：滚动窗口里有静态区（记事本的
-/// 状态栏、浏览器的标签栏/地址栏），新帧头部永远对不上图像尾部；而且静态尾部
-/// 会把「整帧都对上」当成没滚动。这里改成按行求「位移量」：
-/// 先量出两帧之间固定不动的尾部（footer），再在正文区里找出整体上移了几行，
-/// 只追加这 s 行新内容，静态区不重复。
-fn scroll_step(app: &mut App) {
+/// 90ms 无阻塞轮询：检测目标区域画面变动并等平滑滚动画完（连续 2 次一致）后再调用 SAD 拼接。
+fn poll_scroll_frame(app: &mut App) -> bool {
     let origin = app.origin;
-    let Some(scroll) = app.scroll.as_mut() else {
-        return;
+    let rect = match app.scroll.as_ref() {
+        Some(s) => s.rect,
+        None => return false,
     };
-    let Some(fresh) = (unsafe { grab_settled(scroll.rect, origin) }) else {
-        return;
+    let Some(probe) = (unsafe { grab_region(rect, origin) }) else {
+        return false;
     };
+    let Some(sc) = app.scroll.as_mut() else {
+        return false;
+    };
+    // 还没首帧则初始化首帧
+    if sc.first.is_none() {
+        let copy = Dib::new(probe.width, probe.height).ok();
+        if let Some(c) = &copy {
+            unsafe {
+                BitBlt(
+                    c.dc,
+                    0,
+                    0,
+                    probe.width as i32,
+                    probe.height as i32,
+                    probe.dc,
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+            }
+        }
+        sc.used = probe.height as i32;
+        sc.first = copy;
+        sc.last = Some(probe);
+        return true;
+    }
+    // 和上一张已拼帧相同：说明画面未滚动
+    if sc.last.as_ref().is_some_and(|l| frames_equal(l, &probe)) {
+        sc.pending_probe = None;
+        sc.stable_ticks = 0;
+        return false;
+    }
+    // 与正在等稳定的候选帧比较：一致则累加稳定计数，不一致则说明仍在平滑滚动中
+    if sc
+        .pending_probe
+        .as_ref()
+        .is_some_and(|p| frames_equal(p, &probe))
+    {
+        sc.stable_ticks = sc.stable_ticks.saturating_add(1);
+        if sc.stable_ticks >= 2 {
+            let settled = sc.pending_probe.take().unwrap_or(probe);
+            sc.stable_ticks = 0;
+            return scroll_stitch_frame(app, settled);
+        }
+    } else {
+        sc.pending_probe = Some(probe);
+        sc.stable_ticks = 0;
+    }
+    false
+}
 
+/// 用 SAD 高纹理条带模板匹配把落稳的新帧无缝拼进长图缓冲（自动跳过粘性顶栏与底栏）。
+fn scroll_stitch_frame(app: &mut App, fresh: Dib) -> bool {
+    let Some(sc) = app.scroll.as_mut() else {
+        return false;
+    };
     let fw = fresh.width as i32;
     let fh = fresh.height as i32;
     let stride = fresh.stride;
-
-    // 首帧：先存着当底图。方向要等真滚一下才判得了（有的页面上下滚、有的左右滚）。
-    if scroll.first.is_none() {
-        let Ok(first) = Dib::new(fresh.width, fresh.height) else {
-            return;
-        };
-        unsafe {
-            BitBlt(first.dc, 0, 0, fw, fh, fresh.dc, 0, 0, SRCCOPY);
-        }
-        scroll.first = Some(first);
-        scroll.last = Some(fresh);
-        return;
-    }
-
-    let Some(prev) = scroll.last.as_ref() else {
-        scroll.last = Some(fresh);
-        return;
+    let Some(prev) = sc.last.as_ref() else {
+        sc.last = Some(fresh);
+        return false;
     };
 
-    // 两帧底部/右侧完全一样的行/列 = 静态区（状态栏、标题栏之类）
-    let footer = trailing_equal_rois(prev.bits(), fresh.bits(), fh as usize, stride);
-    let right = trailing_equal_cols(prev.bits(), fresh.bits(), fw as usize, fh as usize, stride);
+    let header = scroll::leading_equal_rows(prev.bits(), fresh.bits(), fw as usize, fh as usize, stride);
+    let footer = scroll::trailing_equal_rows(prev.bits(), fresh.bits(), fw as usize, fh as usize, stride);
+    let right = scroll::trailing_equal_cols(prev.bits(), fresh.bits(), fw as usize, fh as usize, stride);
 
-    // 先判方向：哪种位移占画面的比例更大就是哪种，太小的一律当没滚
-    if scroll.axis == 0 {
-        let dy = find_shift(prev.bits(), fresh.bits(), fh as usize, stride, footer);
-        let dx = find_shift_x(
+    // 首次滚动自动判定纵向 / 横向
+    if sc.axis == 0 {
+        let dy = scroll::find_vertical_shift(
             prev.bits(),
             fresh.bits(),
             fw as usize,
             fh as usize,
             stride,
-            right,
+            header,
+            footer,
         );
-        let vy = dy as f32 / fh.max(1) as f32;
-        let vx = dx as f32 / fw.max(1) as f32;
+        let dx = if dy == 0 {
+            scroll::find_horizontal_shift(
+                prev.bits(),
+                fresh.bits(),
+                fw as usize,
+                fh as usize,
+                stride,
+                right,
+            )
+        } else {
+            0
+        };
         scroll_dbg(format!(
-            "probe dy={dy} dx={dx} vy={vy:.3} vx={vx:.3} footer={footer} right={right}"
+            "probe dy={dy} dx={dx} hdr={header} ftr={footer} right={right}"
         ));
-        if vy < 0.012 && vx < 0.012 {
-            scroll.last = Some(fresh);
-            return;
+        if dy == 0 && dx == 0 {
+            return false;
         }
-        let axis = if vx > vy { 2 } else { 1 };
+        let axis = if dx > dy { 2 } else { 1 };
         let (cap, buf) = if axis == 1 {
-            let cap = scroll_capacity(fw as u32, fh as u32);
+            let cap = scroll::scroll_capacity(fw as u32, fh as u32);
             match Dib::new(fw as u32, cap as u32) {
                 Ok(b) => (cap, b),
-                Err(_) => return,
+                Err(_) => return false,
             }
         } else {
-            let cap = scroll_capacity(fh as u32, fw as u32);
+            let cap = scroll::scroll_capacity(fh as u32, fw as u32);
             match Dib::new(cap as u32, fh as u32) {
                 Ok(b) => (cap, b),
-                Err(_) => return,
+                Err(_) => return false,
             }
         };
-        // 把首帧铺进画布：纵向铺满整高，横向铺满整宽
-        if let Some(first) = scroll.first.as_ref() {
+        if let Some(first) = sc.first.as_ref() {
             unsafe {
                 BitBlt(buf.dc, 0, 0, fw, fh, first.dc, 0, 0, SRCCOPY);
             }
         }
-        scroll.axis = axis;
-        scroll.cap = cap;
-        scroll.buf = Some(buf);
-        scroll.used = if axis == 1 { fh } else { fw };
+        sc.axis = axis;
+        sc.cap = cap;
+        sc.buf = Some(buf);
+        sc.used = if axis == 1 { fh } else { fw };
     }
 
-    let cap = scroll.cap;
-    let Some(buf) = scroll.buf.as_ref() else {
-        scroll.last = Some(fresh);
-        return;
+    let cap = sc.cap;
+    let Some(buf) = sc.buf.as_ref() else {
+        return false;
     };
 
-    if scroll.axis == 1 {
-        let shift = find_shift(prev.bits(), fresh.bits(), fh as usize, stride, footer);
+    let mut appended = false;
+    if sc.axis == 1 {
+        let shift = scroll::find_vertical_shift(
+            prev.bits(),
+            fresh.bits(),
+            fw as usize,
+            fh as usize,
+            stride,
+            header,
+            footer,
+        );
         scroll_dbg(format!(
-            "v fresh_h={fh} used={} footer={footer} shift={shift}",
-            scroll.used
+            "v fh={fh} used={} hdr={header} ftr={footer} shift={shift}",
+            sc.used
         ));
         if shift > 0 {
-            // 第一次确认在滚动：首帧是整屏拷进去的，把它的静态尾部从画布底边去掉
-            if !scroll.trimmed {
-                scroll.used = (scroll.used - footer as i32).max(1);
-                scroll.trimmed = true;
+            let eff_footer = if sc.trimmed {
+                sc.footer_px.min(footer as i32)
+            } else {
+                footer as i32
+            };
+            if !sc.trimmed && eff_footer > 0 {
+                sc.used = (sc.used - eff_footer).max(1);
+                sc.footer_px = eff_footer;
+                sc.trimmed = true;
             }
-            let new_rois = (shift as i32).min(fh - footer as i32);
-            let src_y = (fh - footer as i32 - new_rois).max(0);
-            let append = new_rois.min(cap - scroll.used);
+            let content_h = (fh - sc.footer_px).max(1);
+            let new_rows = (shift as i32).min(content_h);
+            let src_y = (content_h - new_rows).max(0);
+            let append = new_rows.min(cap - sc.used);
             if append > 0 {
                 unsafe {
                     BitBlt(
                         buf.dc,
                         0,
-                        scroll.used,
+                        sc.used,
                         fw,
                         append,
                         fresh.dc,
@@ -2679,11 +3127,14 @@ fn scroll_step(app: &mut App) {
                         SRCCOPY,
                     );
                 }
-                scroll.used += append;
+                sc.used += append;
+                sc.steps += 1;
+                appended = true;
             }
+            sc.last = Some(fresh);
         }
     } else {
-        let shift = find_shift_x(
+        let shift = scroll::find_horizontal_shift(
             prev.bits(),
             fresh.bits(),
             fw as usize,
@@ -2692,22 +3143,29 @@ fn scroll_step(app: &mut App) {
             right,
         );
         scroll_dbg(format!(
-            "h fresh_w={fw} used={} right={right} shift={shift}",
-            scroll.used
+            "h fw={fw} used={} right={right} shift={shift}",
+            sc.used
         ));
         if shift > 0 {
-            if !scroll.trimmed {
-                scroll.used = (scroll.used - right as i32).max(1);
-                scroll.trimmed = true;
+            let eff_right = if sc.trimmed {
+                sc.footer_px.min(right as i32)
+            } else {
+                right as i32
+            };
+            if !sc.trimmed && eff_right > 0 {
+                sc.used = (sc.used - eff_right).max(1);
+                sc.footer_px = eff_right;
+                sc.trimmed = true;
             }
-            let new_cols = (shift as i32).min(fw - right as i32);
-            let src_x = (fw - right as i32 - new_cols).max(0);
-            let append = new_cols.min(cap - scroll.used);
+            let content_w = (fw - sc.footer_px).max(1);
+            let new_cols = (shift as i32).min(content_w);
+            let src_x = (content_w - new_cols).max(0);
+            let append = new_cols.min(cap - sc.used);
             if append > 0 {
                 unsafe {
                     BitBlt(
                         buf.dc,
-                        scroll.used,
+                        sc.used,
                         0,
                         append,
                         fh,
@@ -2717,350 +3175,197 @@ fn scroll_step(app: &mut App) {
                         SRCCOPY,
                     );
                 }
-                scroll.used += append;
+                sc.used += append;
+                sc.steps += 1;
+                appended = true;
             }
+            sc.last = Some(fresh);
         }
     }
-    scroll.last = Some(fresh);
+    appended
 }
 
-/// 拼接容量：短边 × 12，最多 8192，总像素压在 4000 万以内（800×5000 约 16MB）。
-fn scroll_capacity(short_side: u32, long_side: u32) -> i32 {
-    let mut cap = long_side.saturating_mul(12).min(8192);
-    if short_side as u64 * cap as u64 > 40_000_000 {
-        cap = ((40_000_000 / short_side.max(1) as u64) as u32).max(long_side);
-    }
-    cap as i32
-}
-
-/// 两帧之间「右侧完全一样」的列数：横向滚动时这就是静态区。
-fn trailing_equal_cols(a: &[u8], b: &[u8], width: usize, height: usize, stride: usize) -> usize {
-    let mut n = 0;
-    while n < width / 2 {
-        let x = width - 1 - n;
-        if !col_equal(a, b, x, height, stride) {
-            break;
-        }
-        n += 1;
-    }
-    n
-}
-
-fn col_equal(a: &[u8], b: &[u8], x: usize, height: usize, stride: usize) -> bool {
-    let mut y = 0;
-    while y < height {
-        let off = y * stride + x * 4;
-        if off + 4 > a.len() || off + 4 > b.len() {
-            return false;
-        }
-        if a[off..off + 4] != b[off..off + 4] {
-            return false;
-        }
-        y += 1;
-    }
-    true
-}
-
-/// 在正文区里找「新帧相对上一帧整体左移了几列」。
-fn find_shift_x(
-    prev: &[u8],
-    next: &[u8],
-    width: usize,
-    height: usize,
-    stride: usize,
-    right: usize,
-) -> usize {
-    let content = width.saturating_sub(right);
-    if content < 24 {
-        return 0;
-    }
-    let hprev: Vec<u64> = (0..content)
-        .map(|x| col_hash(prev, stride, x, height))
-        .collect();
-    let hnext: Vec<u64> = (0..content)
-        .map(|x| col_hash(next, stride, x, height))
-        .collect();
-
-    let mut best = 0;
-    for s in 1..=(content - 16) {
-        let compare = content - s;
-        let budget = 2.max(compare / 40);
-        let mut bad = 0usize;
-        for x in 0..compare {
-            if hprev[x + s] != hnext[x] {
-                bad += 1;
-                if bad > budget {
-                    break;
-                }
-            }
-        }
-        if bad <= budget {
-            best = s;
-            break;
-        }
-    }
-    best
-}
-
-/// 逐列指纹（每 4 像素取一个，够用且快）。
-fn col_hash(bytes: &[u8], stride: usize, x: usize, height: usize) -> u64 {
-    let mut hash: u64 = 0xcbf9_9ce4_8422_2325;
-    let mut y = 0;
-    while y < height {
-        let off = y * stride + x * 4;
-        if off + 4 > bytes.len() {
-            break;
-        }
-        hash = (hash
-            ^ u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
-                as u64)
-            .wrapping_mul(0x0000_0100_0000_01b3);
-        y += 4;
-    }
-    hash
-}
-
-/// 两帧之间「底部完全一样」的行数：那就是滚动窗口里的静态区。
-fn trailing_equal_rois(a: &[u8], b: &[u8], height: usize, stride: usize) -> usize {
-    let mut n = 0;
-    while n < height / 2 {
-        let y = height - 1 - n;
-        if a.len() < (y + 1) * stride || b.len() < (y + 1) * stride {
-            break;
-        }
-        if a[y * stride..(y + 1) * stride] != b[y * stride..(y + 1) * stride] {
-            break;
-        }
-        n += 1;
-    }
-    n
-}
-
-/// 在正文区里找「新帧相对上一帧整体上移了几行」。
-/// 只搜索 8 行以上、且剩余可比对的行数够多的位移，避免一两条相同的空行误判。
-fn find_shift(prev: &[u8], next: &[u8], height: usize, stride: usize, footer: usize) -> usize {
-    let content = height.saturating_sub(footer);
-    if content < 24 {
-        return 0;
-    }
-    let rois_prev: Vec<u64> = (0..content).map(|y| roi_hash(prev, stride, y)).collect();
-    let rois_next: Vec<u64> = (0..content).map(|y| roi_hash(next, stride, y)).collect();
-
-    let mut best = 0;
-    for s in 1..=(content - 16) {
-        let compare = content - s;
-        let budget = 2.max(compare / 40);
-        let mut bad = 0usize;
-        for y in 0..compare {
-            if rois_prev[y + s] != rois_next[y] {
-                bad += 1;
-                if bad > budget {
-                    break;
-                }
-            }
-        }
-        if bad <= budget {
-            best = s; // 取最小的可信位移：惯性动画常会滑过头，小步更稳
-            break;
-        }
-    }
-    best
-}
-
-/// 结束滚动：把缓冲裁到实际高度，交给标注阶段继续画。
+/// 结束滚动：恢复覆盖层交互，拼回唯一底栏，并进入「全长预览 + 自由拖拽剪裁 & 标注」模式。
 fn finish_scroll(app: &mut App, hwnd: HWND) {
     unsafe {
+        KillTimer(hwnd, TIMER_SCROLL_POLL);
         scroll_hook(false, hwnd);
         SetWindowDisplayAffinity(hwnd, 0);
-        // 焦点拿回来，后续标注快捷键（Ctrl+S / Ctrl+P / Del…）才收得到
-        SetForegroundWindow(hwnd);
+        // 去掉穿透与色键，恢复不透明可交互覆盖层
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        SetWindowLongW(
+            hwnd,
+            GWL_EXSTYLE,
+            ex & !(WS_EX_LAYERED as i32) & !(WS_EX_TRANSPARENT as i32),
+        );
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+        );
+        force_foreground(hwnd);
         SetFocus(hwnd);
     }
     let Some(scroll) = app.scroll.take() else {
-        return;
-    };
-    let used = scroll.used.max(1);
-    // 没滚过（方向没判定出来、也没拼到东西）就把首帧原样交出去
-    let Some(buf) = scroll.buf.as_ref() else {
-        if let Some(first) = scroll.first {
-            let (x0, y0) = (scroll.rect.0, scroll.rect.1);
-            app.sel = Some((x0, y0, x0 + first.width as i32, y0 + first.height as i32));
-            app.scroll_result = Some(first);
-            app.phase = Phase::Annotating;
-            app.hint = None;
-            return;
-        }
         app.phase = Phase::Annotating;
         return;
     };
-    let (out_w, out_h) = if scroll.axis == 2 {
-        (used as u32, buf.height)
+    let final_dib = if let Some(buf) = scroll.buf.as_ref() {
+        let footer = scroll.footer_px.max(0);
+        let total_used = (scroll.used.max(1) + footer).min(scroll.cap.max(scroll.used));
+        let (out_w, out_h) = if scroll.axis == 2 {
+            (total_used as u32, buf.height)
+        } else {
+            (buf.width, total_used as u32)
+        };
+        if let Ok(cropped) = Dib::new(out_w, out_h) {
+            unsafe {
+                if scroll.axis == 2 {
+                    BitBlt(cropped.dc, 0, 0, scroll.used, buf.height as i32, buf.dc, 0, 0, SRCCOPY);
+                    if footer > 0 {
+                        if let Some(last) = scroll.last.as_ref() {
+                            let sx = (last.width as i32 - footer).max(0);
+                            BitBlt(
+                                cropped.dc,
+                                scroll.used,
+                                0,
+                                footer.min(out_w as i32 - scroll.used),
+                                buf.height as i32,
+                                last.dc,
+                                sx,
+                                0,
+                                SRCCOPY,
+                            );
+                        }
+                    }
+                } else {
+                    BitBlt(cropped.dc, 0, 0, buf.width as i32, scroll.used, buf.dc, 0, 0, SRCCOPY);
+                    if footer > 0 {
+                        if let Some(last) = scroll.last.as_ref() {
+                            let sy = (last.height as i32 - footer).max(0);
+                            BitBlt(
+                                cropped.dc,
+                                0,
+                                scroll.used,
+                                buf.width as i32,
+                                footer.min(out_h as i32 - scroll.used),
+                                last.dc,
+                                0,
+                                sy,
+                                SRCCOPY,
+                            );
+                        }
+                    }
+                }
+            }
+            Some(cropped)
+        } else {
+            scroll.first
+        }
     } else {
-        (buf.width, used as u32)
+        scroll.first
     };
-    let Ok(cropped) = Dib::new(out_w, out_h) else {
-        app.phase = Phase::Annotating;
-        return;
-    };
-    unsafe {
-        BitBlt(
-            cropped.dc,
-            0,
-            0,
-            cropped.width as i32,
-            cropped.height as i32,
-            buf.dc,
-            0,
-            0,
-            SRCCOPY,
+
+    if let Some(img) = final_dib {
+        let center = (
+            (scroll.rect.0 + scroll.rect.2) / 2,
+            (scroll.rect.1 + scroll.rect.3) / 2,
         );
-    }
-    let (x0, y0) = (scroll.rect.0, scroll.rect.1);
-    app.sel = Some((
-        x0,
-        y0,
-        x0 + cropped.width as i32,
-        y0 + cropped.height as i32,
-    ));
-    app.scroll_result = Some(cropped);
-    app.phase = Phase::Annotating;
-    app.hint = None;
-}
-
-/// 逐行指纹（每 4 字节取一个，够用且快）。
-fn roi_hash(bytes: &[u8], stride: usize, y: usize) -> u64 {
-    let start = y * stride;
-    let end = (start + stride).min(bytes.len());
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut i = start;
-    while i < end {
-        hash = (hash ^ bytes[i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
-        i += 4;
-    }
-    hash
-}
-
-#[allow(clippy::items_after_test_module)]
-#[cfg(test)]
-mod scroll_tests {
-    use super::{find_shift, find_shift_x, trailing_equal_cols, trailing_equal_rois};
-
-    /// 造一张「高 200、宽 4」的假图，每个像素就是行号，方便验证位移。
-    fn tall(height: usize, width: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(height * width * 4);
-        for y in 0..height {
-            for x in 0..width {
-                out.extend_from_slice(&[(y * 7 + x) as u8, x as u8, 0, 255]);
-            }
-        }
-        out
-    }
-
-    /// 造一张「宽 200、高 4」的假图，每个像素就是列号，方便验证横向位移。
-    fn wide(width: usize, height: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(height * width * 4);
-        for y in 0..height {
-            for x in 0..width {
-                out.extend_from_slice(&[x as u8, (x * 3 + y) as u8, 0, 255]);
-            }
-        }
-        out
-    }
-
-    /// 从整幅长图里裁出 [from, from+h) 行，模拟「窗口里看到的那一屏」。
-    fn window(scene: &[u8], stride: usize, from: usize, h: usize) -> Vec<u8> {
-        scene[from * stride..(from + h) * stride].to_vec()
-    }
-
-    #[test]
-    fn finds_scroll_shift() {
-        // 200 行的页面，前一屏是 0..120，滚了 37 行之后是 37..157
-        let scene = tall(200, 4);
-        let stride = 16;
-        let prev = window(&scene, stride, 0, 120);
-        let next = window(&scene, stride, 37, 120);
-        assert_eq!(find_shift(&prev, &next, 120, stride, 0), 37);
-    }
-
-    #[test]
-    fn static_footer_is_measured_and_ignored() {
-        // 正文 100 行 + 底部 20 行静态状态栏
-        let scene = tall(300, 4);
-        let stride = 16;
-        let footer = tall(20, 4);
-        let make = |from: usize| {
-            let mut v = window(&scene, stride, from, 100);
-            v.extend_from_slice(&footer);
-            v
-        };
-        let prev = make(0);
-        let next = make(60);
-        assert_eq!(trailing_equal_rois(&prev, &next, 120, stride), 20);
-        assert_eq!(find_shift(&prev, &next, 120, stride, 20), 60);
-    }
-
-    #[test]
-    fn no_scroll_returns_zero_shift() {
-        let scene = tall(200, 4);
-        let stride = 16;
-        let prev = window(&scene, stride, 0, 100);
-        let next = prev.clone();
-        assert_eq!(find_shift(&prev, &next, 100, stride, 0), 0);
-    }
-
-    /// 横向：从第 from 列起裁一块 120×40 的「视口」。
-    fn window_x(scene: &[u8], stride: usize, from: usize, w: usize, h: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(w * h * 4);
-        for y in 0..h {
-            let start = y * stride + from * 4;
-            out.extend_from_slice(&scene[start..start + w * 4]);
-        }
-        out
-    }
-
-    #[test]
-    fn finds_horizontal_shift() {
-        // 200 列宽的页面，先看 0..120，左滚 45 列后是 45..165
-        let scene = wide(200, 40);
-        let stride = 200 * 4;
-        let prev = window_x(&scene, stride, 0, 120, 40);
-        let next = window_x(&scene, stride, 45, 120, 40);
-        assert_eq!(find_shift_x(&prev, &next, 120, 40, 120 * 4, 0), 45);
-        // 反过来，纵向函数在横向场景里不该误报
-        assert_eq!(find_shift(&prev, &next, 40, 120 * 4, 0), 0);
-    }
-
-    #[test]
-    fn static_right_rail_is_measured_and_ignored() {
-        let scene = wide(300, 40);
-        let stride = 300 * 4;
-        // 静态右栏：16 列固定内容（每帧都一样）
-        let rail_row: Vec<u8> = wide(16, 1);
-        let make = |from: usize| {
-            let body = window_x(&scene, stride, from, 100, 40);
-            let mut v = Vec::with_capacity(116 * 40 * 4);
-            for y in 0..40 {
-                // 一行 100 列正文 + 16 列右栏 = 116 列
-                v.extend_from_slice(&body[y * 400..(y + 1) * 400]);
-                v.extend_from_slice(&rail_row);
-            }
-            v
-        };
-        let prev = make(0);
-        let next = make(30);
-        let w = 116;
-        assert_eq!(trailing_equal_cols(&prev, &next, w, 40, w * 4), 16);
-        assert_eq!(find_shift_x(&prev, &next, w, 40, w * 4, 16), 30);
+        let mon = current_monitor_rect(app, center);
+        let (view, _scale) = scroll::compute_scroll_view(img.width, img.height, mon);
+        let (rw, rh) = (img.width, img.height);
+        app.scroll_view = Some(view);
+        app.sel = Some(view);
+        app.scroll_result = Some(img);
+        app.phase = Phase::Annotating;
+        app.tool = Tool::Move;
+        app.toolbar_visible = true;
+        app.bar_offset = (0, 0);
+        app.hint = Some(format!(
+            "长截图已生成（{rw} × {rh} px）：拖动蓝框 8 个控制点可自由剪裁，支持标注后复制/保存/贴图"
+        ));
+    } else {
+        app.phase = Phase::Annotating;
     }
 }
 
-/// 把底图裁出来、把标注烧上去。
+/// 将预览坐标系下的标注等比映射到全分辨率长截图坐标，供最终烧录导出。
+fn scale_shape_to_full_res(
+    shape: &Shape,
+    view: (i32, i32, i32, i32),
+    img_w: u32,
+    img_h: u32,
+) -> Shape {
+    let vw = (view.2 - view.0).max(1) as f32;
+    let vh = (view.3 - view.1).max(1) as f32;
+    let sx = img_w.max(1) as f32 / vw;
+    let sy = img_h.max(1) as f32 / vh;
+    let s_avg = (sx + sy) * 0.5;
+    let map_pt = |p: (i32, i32)| {
+        (
+            ((p.0 - view.0) as f32 * sx).round() as i32,
+            ((p.1 - view.1) as f32 * sy).round() as i32,
+        )
+    };
+    let mut out = shape.clone();
+    out.a = map_pt(shape.a);
+    out.b = map_pt(shape.b);
+    out.points = shape.points.iter().map(|&p| map_pt(p)).collect();
+    out.width = ((shape.width as f32 * s_avg).round() as i32).clamp(1, 72);
+    out
+}
+
+/// 把底图裁出来、把标注烧上去（长截图模式下按预览剪裁框映射回全分辨率像素导出）。
 fn compose(app: &App) -> Result<Frame> {
-    let (x0, y0, x1, y1) = app.sel.context("还没有选区")?;
+    let sel = app.sel.context("还没有选区")?;
+    if let (Some(result), Some(view)) = (&app.scroll_result, app.scroll_view) {
+        let (sx0, sy0, sx1, sy1) =
+            scroll::map_crop_to_full_res(sel, view, result.width, result.height);
+        let w = (sx1 - sx0).max(1) as u32;
+        let h = (sy1 - sy0).max(1) as u32;
+        let out = Dib::new(w, h)?;
+        let scaled_shapes: Vec<Shape> = app
+            .shapes
+            .iter()
+            .map(|s| scale_shape_to_full_res(s, view, result.width, result.height))
+            .collect();
+        let scaled_draft = app
+            .draft
+            .as_ref()
+            .map(|s| scale_shape_to_full_res(s, view, result.width, result.height));
+        unsafe {
+            BitBlt(out.dc, 0, 0, w as i32, h as i32, result.dc, sx0, sy0, SRCCOPY);
+            let sample = |px: i32, py: i32| {
+                result.pixel(
+                    px.clamp(0, result.width as i32 - 1),
+                    py.clamp(0, result.height as i32 - 1),
+                )
+            };
+            annotate::draw_spotlights(
+                out.dc,
+                (sx0, sy0, sx1, sy1),
+                (sx0, sy0),
+                &scaled_shapes,
+                scaled_draft.as_ref(),
+            );
+            for shape in &scaled_shapes {
+                shape.draw(out.dc, (sx0, sy0), &sample);
+            }
+            if let Some(draft) = scaled_draft.as_ref() {
+                draft.draw(out.dc, (sx0, sy0), &sample);
+            }
+        }
+        return Ok(out.to_frame(app.origin.0 + sel.0, app.origin.1 + sel.1));
+    }
+
+    let (x0, y0, x1, y1) = sel;
     let i = (x1 - x0).max(1) as u32;
     let h = (y1 - y0).max(1) as u32;
     let out = Dib::new(i, h)?;
-    // 滚动长截图的底图已经是裁好的整张图，源点从 (0,0) 取
     let (base, bx, by) = match &app.scroll_result {
         Some(result) => (result, 0, 0),
         None => (&app.canvas, x0, y0),
@@ -3427,39 +3732,94 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
     let (w, h) = (app.width, app.height);
     let dim = (app.config.overlay_dim.clamp(0.0, 0.9) * 255.0) as u8;
 
-    // 滚动模式：把最新抓到的一帧贴在选区里，让用户看得见下方窗口正在滚
+    // 滚动模式：框内用色键完全镂空透出真实实时窗口，框外柔和压暗 + PixPin 风格侧边实时拼接缩略图预览
     if app.phase == Phase::Scrolling {
-        BitBlt(hdc, 0, 0, w, h, app.canvas.dc, 0, 0, SRCCOPY);
-        let scroll_info = app.scroll.as_ref().map(|scroll| {
-            let (x0, y0, x1, y1) = scroll.rect;
-            dim_rect(hdc, 0, 0, w, y0, dim);
-            dim_rect(hdc, 0, y1, w, h, dim);
-            dim_rect(hdc, 0, y0, x0, y1, dim);
-            dim_rect(hdc, x1, y0, w, y1, dim);
-            if let Some(last) = &scroll.last {
-                BitBlt(
-                    hdc,
-                    x0,
-                    y0,
-                    last.width as i32,
-                    last.height as i32,
-                    last.dc,
-                    0,
-                    0,
-                    SRCCOPY,
-                );
-            }
-            (scroll.rect, scroll.used)
+        fill_rect(hdc, (0, 0, w, h), [0x14, 0x18, 0x20]);
+        let scroll_meta = app.scroll.as_ref().map(|sc| {
+            let (x0, y0, x1, y1) = sc.rect;
+            // 框内填满色键，Windows 自动将其透明镂空，下方真实窗口零延迟可见
+            fill_rect(hdc, (x0, y0, x1, y1), SCROLL_COLORKEY_RGB);
+            // 紧贴选区外沿画 2px 亮蓝指示框（在色键外，不会被镂空）
+            outline(hdc, (x0 - 2, y0 - 2, x1 + 2, y1 + 2), [0x26, 0x7A, 0xFF], 2);
+            let total_w = if sc.axis == 2 {
+                sc.used + sc.footer_px
+            } else {
+                x1 - x0
+            };
+            let total_h = if sc.axis == 2 {
+                y1 - y0
+            } else {
+                sc.used + sc.footer_px
+            };
+            (sc.rect, sc.axis, sc.used, total_w, total_h, sc.steps)
         });
-        if let Some((rect, used)) = scroll_info {
-            let (x0, _, _, y1) = rect;
-            draw_selection_frame(hdc, rect, app);
+        if let Some(((x0, y0, x1, y1), axis, used, total_w, total_h, steps)) = scroll_meta {
+            // 侧边实时长截图预览卡片（右侧空间够放右侧，否则放左侧）
+            let right_space = w - x1 - 24;
+            let left_space = x0 - 24;
+            let pv_w = 180.min(right_space.max(left_space));
+            if pv_w >= 110 {
+                let pv_x = if right_space >= left_space {
+                    x1 + 12
+                } else {
+                    (x0 - 12 - pv_w).max(8)
+                };
+                let pv_y = y0.clamp(12, (h - 240).max(12));
+                let pv_max_h = (h - pv_y - 24).clamp(160, 560);
+                let header_h = 26;
+                fill_rect(
+                    hdc,
+                    (pv_x, pv_y, pv_x + pv_w, pv_y + pv_max_h),
+                    [0x1E, 0x24, 0x2E],
+                );
+                outline(
+                    hdc,
+                    (pv_x, pv_y, pv_x + pv_w, pv_y + pv_max_h),
+                    [0x3B, 0x48, 0x5C],
+                    1,
+                );
+                let title = format!("长图预览 · {total_w}×{total_h}");
+                glass::caption(
+                    hdc,
+                    (pv_x + 4, pv_y + 2, pv_x + pv_w - 4, pv_y + header_h),
+                    &title,
+                    11,
+                    [226, 232, 240],
+                );
+                if let Some(sc) = app.scroll.as_ref() {
+                    let (src_dc, sw, sh) = if let Some(buf) = sc.buf.as_ref() {
+                        if axis == 2 {
+                            (buf.dc, used.max(1), buf.height as i32)
+                        } else {
+                            (buf.dc, buf.width as i32, used.max(1))
+                        }
+                    } else if let Some(first) = sc.first.as_ref() {
+                        (first.dc, first.width as i32, first.height as i32)
+                    } else {
+                        (std::ptr::null_mut(), 0, 0)
+                    };
+                    if !src_dc.is_null() && sw > 0 && sh > 0 {
+                        let inner_w = (pv_w - 12).max(16) as f32;
+                        let inner_h = (pv_max_h - header_h - 10).max(16) as f32;
+                        let s = (inner_w / sw as f32).min(inner_h / sh as f32).min(1.0);
+                        let dw = ((sw as f32 * s).round() as i32).max(1);
+                        let dh = ((sh as f32 * s).round() as i32).max(1);
+                        let dx = pv_x + (pv_w - dw) / 2;
+                        let dy = pv_y + header_h + 4;
+                        SetStretchBltMode(hdc, HALFTONE);
+                        StretchBlt(hdc, dx, dy, dw, dh, src_dc, 0, 0, sw, sh, SRCCOPY);
+                        outline(hdc, (dx - 1, dy - 1, dx + dw + 1, dy + dh + 1), [0x58, 0x67, 0x7E], 1);
+                    }
+                }
+            }
+
+            // 底部浮动操作提示胶囊
             let tip = format!(
-                "滚动捕获中 · 已拼 {} px · 滚轮滚动下方内容 · Enter / Esc 结束",
-                used
+                "长截图捕获中 · {total_w} × {total_h} px（已拼 {steps} 次）· 滚动页面自动拼接 · Enter 完成并剪裁 · Esc 退出"
             );
-            let ty = (y1 + 10).min(h - 26);
-            annotate::label(hdc, x0 + 4, ty, &tip, 15, [235, 235, 235]);
+            let ty = if y1 + 36 <= h { y1 + 10 } else { (y0 - 30).max(8) };
+            let tx = x0.clamp(12, (w - 520).max(12));
+            annotate::label(hdc, tx, ty, &tip, 14, [240, 245, 252]);
         }
         return;
     }
@@ -3475,28 +3835,51 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
 
     match rect {
         Some((x0, y0, x1, y1)) if x1 - x0 > 1 && y1 - y0 > 1 => {
-            // 2. 选区外压暗
-            dim_rect(hdc, 0, 0, w, y0, dim);
-            dim_rect(hdc, 0, y1, w, h, dim);
-            dim_rect(hdc, 0, y0, x0, y1, dim);
-            dim_rect(hdc, x1, y0, w, y1, dim);
+            // 长截图完成后的交互剪裁模式：先画出完整长图缩略视图，再用选区外压暗清晰呈现剪裁边界
+            if app.phase == Phase::Annotating {
+                if let (Some(result), Some(view)) = (&app.scroll_result, app.scroll_view) {
+                    dim_rect(hdc, 0, 0, w, h, dim.max(165));
+                    SetStretchBltMode(hdc, HALFTONE);
+                    StretchBlt(
+                        hdc,
+                        view.0,
+                        view.1,
+                        (view.2 - view.0).max(1),
+                        (view.3 - view.1).max(1),
+                        result.dc,
+                        0,
+                        0,
+                        result.width as i32,
+                        result.height as i32,
+                        SRCCOPY,
+                    );
+                }
+            }
+
+            // 2. 选区外压暗（长截图剪裁模式下，拖窄选区会让裁掉的边缘自然压暗）
+            let outside_dim = if app.scroll_view.is_some() { 135 } else { dim };
+            dim_rect(hdc, 0, 0, w, y0, outside_dim);
+            dim_rect(hdc, 0, y1, w, h, outside_dim);
+            dim_rect(hdc, 0, y0, x0, y1, outside_dim);
+            dim_rect(hdc, x1, y0, w, y1, outside_dim);
             draw_selection_frame(hdc, (x0, y0, x1, y1), app);
 
             // 3. 标注
             if app.phase == Phase::Annotating {
-                // 滚动长截图的底图是拼出来的，先把它铺进选区
                 if let Some(result) = &app.scroll_result {
-                    BitBlt(
-                        hdc,
-                        x0,
-                        y0,
-                        result.width as i32,
-                        result.height as i32,
-                        result.dc,
-                        0,
-                        0,
-                        SRCCOPY,
-                    );
+                    if app.scroll_view.is_none() {
+                        BitBlt(
+                            hdc,
+                            x0,
+                            y0,
+                            result.width as i32,
+                            result.height as i32,
+                            result.dc,
+                            0,
+                            0,
+                            SRCCOPY,
+                        );
+                    }
                 }
                 annotate::draw_spotlights(
                     hdc,
@@ -3518,18 +3901,22 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                     } else {
                         app.text_buf.as_str()
                     };
-                    annotate::label(hdc, at.0, at.1, text, app.width_px + 12, app.color());
+                    annotate::label_styled(
+                        hdc,
+                        at.0,
+                        at.1,
+                        text,
+                        app.width_px + 12,
+                        app.color(),
+                        app.text_bold,
+                        app.text_italic,
+                        app.text_font_idx,
+                    );
                 }
-                // 选中的标注套一圈白框：Delete 就能删
+                // 选中的标注画出可交互拖拽控制点（框 8 点 / 箭头首尾 2 点 / Delete 删除）
                 if let Some(index) = app.selected {
                     if let Some(shape) = app.shapes.get(index) {
-                        let (bx0, by0, bx1, by1) = shape.bounds();
-                        outline(
-                            hdc,
-                            (bx0 - 4, by0 - 4, bx1 + 4, by1 + 4),
-                            [255, 255, 255],
-                            1,
-                        );
+                        shape.draw_edit_handles(hdc, (0, 0));
                     }
                 }
                 let over_bar = toolbar::layout(app).is_some_and(|bar| bar.contains(app.cursor));
@@ -3850,15 +4237,21 @@ unsafe fn draw_selection_frame(hdc: HDC, rect: (i32, i32, i32, i32), app: &mut A
     SelectObject(hdc, old_pen);
     DeleteObject(pen);
 
-    // 左上角 PixPin 风格圆角胶囊：`694,322  595 × 273 px`
-    let badge = format!(
-        "{},{}  {} × {} px",
-        x0 + app.origin.0,
-        y0 + app.origin.1,
-        x1 - x0,
-        y1 - y0
-    );
-    let pill_w = (badge.len() as i32 * 7 + 18).max(96);
+    // 左上角 PixPin 风格圆角胶囊：普通截图显示坐标与像素；长截图剪裁态显示真实导出分辨率
+    let badge = if let (Some(result), Some(view)) = (&app.scroll_result, app.scroll_view) {
+        let (sx0, sy0, sx1, sy1) =
+            scroll::map_crop_to_full_res(rect, view, result.width, result.height);
+        format!("长截图剪裁  {} × {} px", sx1 - sx0, sy1 - sy0)
+    } else {
+        format!(
+            "{},{}  {} × {} px",
+            x0 + app.origin.0,
+            y0 + app.origin.1,
+            x1 - x0,
+            y1 - y0
+        )
+    };
+    let pill_w = (badge.chars().count() as i32 * 9 + 22).max(110);
     let pill_h = 24;
     let pill_x = x0.clamp(6, (app.width - pill_w - 6).max(6));
     let pill_y = if y0 >= pill_h + 8 {

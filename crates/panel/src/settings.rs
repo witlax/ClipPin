@@ -523,6 +523,8 @@ fn reset_tab(state: &mut SettingsState, tab: Tab) {
             state.draft.notify_after_capture = d.notify_after_capture;
             state.draft.copy_path_after_save = d.copy_path_after_save;
             state.draft.include_cursor = d.include_cursor;
+            state.draft.allow_multi_capture = d.allow_multi_capture;
+            state.draft.shot_colors = d.shot_colors;
             state.draft.shot_toolbar_items = d.shot_toolbar_items;
             state.draft.overlay_dim = d.overlay_dim;
             state.draft.image_max_px = d.image_max_px;
@@ -545,6 +547,8 @@ fn reset_tab(state: &mut SettingsState, tab: Tab) {
             state.draft.privacy_strict = d.privacy_strict;
             state.draft.exclude_apps = d.exclude_apps;
             state.draft.panel_view = d.panel_view;
+            state.draft.preview_trigger = d.preview_trigger;
+            state.draft.image_title_style = d.image_title_style;
         }
         Tab::Hotkey => {
             state.draft.hotkey = d.hotkey;
@@ -1016,6 +1020,59 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
             "制作操作教程或问题反馈时连同当前光标一起捕获",
             &mut state.draft.include_cursor,
         );
+        row_divider(ui);
+        toggle_row(
+            ui,
+            "允许同时开启多个截图窗口（重叠截图）",
+            "默认关闭：只允许一个截图层，防止误按热键重叠；开启后支持多次连续重叠截图",
+            &mut state.draft.allow_multi_capture,
+        );
+    });
+
+    card_group(ui, icons::PALETTE, "标注常驻快捷色板（5 色）", |ui| {
+        hint(
+            ui,
+            "自定义截图二级工具栏中常驻显示的 5 枚快捷色块；更多颜色可在截图时点调色板图标展开 18 色盘。",
+        );
+        let mut pal = state.draft.shot_palette();
+        let mut pal_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            for (i, rgb) in pal.iter_mut().enumerate() {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    if egui::color_picker::color_edit_button_srgb(ui, rgb).changed() {
+                        pal_changed = true;
+                    }
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "色{} {}",
+                            i + 1,
+                            clippin_core::config::format_hex_rgb(*rgb)
+                        ))
+                        .size(10.5)
+                        .color(p.weak),
+                    );
+                });
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if subtle_pill_button(
+                    ui,
+                    &p,
+                    icons::UNDO,
+                    "恢复默认色板",
+                    "还原出厂的红 / 橙 / 绿 / 蓝 / 灰 5 色",
+                )
+                .clicked()
+                {
+                    pal = clippin_core::config::DEFAULT_SHOT_PALETTE;
+                    pal_changed = true;
+                }
+            });
+        });
+        if pal_changed {
+            state.draft.set_shot_palette(&pal);
+        }
     });
 
     card_group(ui, icons::HALF, "遮罩与画质", |ui| {
@@ -1357,6 +1414,47 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
 // ---------------------------------------------------------------- 剪贴板
 
 fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
+    let p = theme::current(ui);
+    card_group(ui, icons::IMAGE, "展示与悬浮放大预览", |ui| {
+        control_row(
+            ui,
+            "悬浮放大预览触发方式",
+            "支持高清放大图片与完整长文本，不抢焦点、不关闭剪贴板",
+            |ui| {
+                segmented_pills(
+                    ui,
+                    &p,
+                    &mut state.draft.preview_trigger,
+                    &[
+                        ("悬停+Alt", "alt", None),
+                        ("Space 开关", "space", None),
+                        ("悬停自动", "hover", None),
+                        ("关闭", "off", None),
+                    ],
+                );
+            },
+        );
+        row_divider(ui);
+        control_row(
+            ui,
+            "截图条目显示信息",
+            "在剪贴板列表里直观区分每张截图的时间、尺寸或来源应用",
+            |ui| {
+                segmented_pills(
+                    ui,
+                    &p,
+                    &mut state.draft.image_title_style,
+                    &[
+                        ("时间+尺寸", "time_size", None),
+                        ("来源+时间", "source_time", None),
+                        ("尺寸+比例", "size_ratio", None),
+                        ("简洁名称", "simple", None),
+                    ],
+                );
+            },
+        );
+    });
+
     card_group(ui, icons::DATABASE, "历史容量", |ui| {
         control_row(ui, "最多保留条数", "超出自动清理最早未置顶记录（置顶不受限制）", |ui| {
             ui.horizontal(|ui| {

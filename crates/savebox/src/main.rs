@@ -38,6 +38,9 @@ struct SaveColors {
     danger: egui::Color32,
     cancel_bg: egui::Color32,
     on_accent: egui::Color32,
+    field_bg: egui::Color32,
+    field_line: egui::Color32,
+    stage_bg: egui::Color32,
     dark: bool,
 }
 
@@ -59,12 +62,27 @@ impl SaveColors {
             cancel_bg: if dark {
                 egui::Color32::from_rgb(44, 52, 66)
             } else {
-                egui::Color32::from_rgb(226, 226, 229)
+                egui::Color32::from_rgb(241, 245, 249)
             },
             on_accent: if dark {
                 egui::Color32::from_rgb(16, 24, 36)
             } else {
                 egui::Color32::WHITE
+            },
+            field_bg: if dark {
+                egui::Color32::from_rgb(22, 30, 44)
+            } else {
+                egui::Color32::from_rgb(248, 250, 252)
+            },
+            field_line: if dark {
+                egui::Color32::from_rgb(56, 68, 88)
+            } else {
+                egui::Color32::from_rgb(203, 213, 225)
+            },
+            stage_bg: if dark {
+                egui::Color32::from_rgb(18, 24, 36)
+            } else {
+                egui::Color32::from_rgb(243, 246, 250)
             },
             dark,
         }
@@ -483,13 +501,24 @@ impl SaveApp {
 
     fn preview(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let c = self.colors;
-        let inner = rect.shrink(sc(12.0));
+        let stage = egui::Rect::from_min_max(
+            rect.left_top() + egui::vec2(sc(10.0), sc(10.0)),
+            rect.right_bottom() - egui::vec2(sc(10.0), sc(34.0)),
+        );
+        ui.painter()
+            .rect_filled(stage, egui::CornerRadius::same(sc(7.0) as u8), c.stage_bg);
+        ui.painter().rect_stroke(
+            stage,
+            egui::CornerRadius::same(sc(7.0) as u8),
+            egui::Stroke::new(1.0, c.line),
+            egui::StrokeKind::Inside,
+        );
+        let inner = stage.shrink(sc(10.0));
         let thumb = self.thumb.clone();
         let native = egui::vec2(self.frame.width as f32, self.frame.height as f32);
         if let Some(tex) = thumb {
-            // 自己算目标矩形再画：交给 Image 控件会把内容画出卡片外面
-            let k = (inner.width() / native.x)
-                .min(inner.height() / native.y)
+            let k = (inner.width() / native.x.max(1.0))
+                .min(inner.height() / native.y.max(1.0))
                 .min(1.0);
             let dst = egui::Rect::from_center_size(inner.center(), native * k);
             ui.painter().with_clip_rect(inner).image(
@@ -498,13 +527,31 @@ impl SaveApp {
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
+            ui.painter().rect_stroke(
+                dst,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.0, c.line),
+                egui::StrokeKind::Outside,
+            );
         }
         let (w0, h0) = (self.frame.width, self.frame.height);
+        let pill = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + sc(12.0), rect.bottom() - sc(27.0)),
+            egui::vec2(sc(128.0), sc(20.0)),
+        );
+        ui.painter()
+            .rect_filled(pill, egui::CornerRadius::same(sc(5.0) as u8), c.field_bg);
+        ui.painter().rect_stroke(
+            pill,
+            egui::CornerRadius::same(sc(5.0) as u8),
+            egui::Stroke::new(1.0, c.line),
+            egui::StrokeKind::Inside,
+        );
         ui.painter().text(
-            rect.left_bottom() + egui::vec2(sc(12.0), sc(-8.0)),
-            egui::Align2::LEFT_BOTTOM,
+            pill.center(),
+            egui::Align2::CENTER_CENTER,
             format!("原图 {w0} × {h0}"),
-            egui::FontId::proportional(sc(11.5)),
+            egui::FontId::proportional(sc(11.0)),
             c.dim,
         );
     }
@@ -790,11 +837,23 @@ fn style(ctx: &egui::Context, c: SaveColors) {
     };
     visuals.panel_fill = c.bg;
     visuals.window_fill = c.card;
+    visuals.extreme_bg_color = c.field_bg;
+    visuals.faint_bg_color = c.stage_bg;
     visuals.override_text_color = Some(c.text);
-    visuals.selection.bg_fill = c.accent.gamma_multiply(0.35);
-    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
-    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
-    visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
+    visuals.selection.bg_fill = c.accent.gamma_multiply(0.22);
+    visuals.selection.stroke = egui::Stroke::new(1.5, c.accent);
+    visuals.widgets.inactive.bg_fill = c.field_bg;
+    visuals.widgets.inactive.weak_bg_fill = c.field_bg;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, c.field_line);
+    visuals.widgets.hovered.bg_fill = c.card;
+    visuals.widgets.hovered.weak_bg_fill = c.card;
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, c.accent.gamma_multiply(0.65));
+    visuals.widgets.active.bg_fill = c.card;
+    visuals.widgets.active.weak_bg_fill = c.card;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, c.accent);
+    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(7);
+    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(7);
+    visuals.widgets.active.corner_radius = egui::CornerRadius::same(7);
     ctx.set_visuals(visuals);
     ctx.all_styles_mut(|s| {
         for font in s.text_styles.values_mut() {

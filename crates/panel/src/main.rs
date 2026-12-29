@@ -678,6 +678,12 @@ struct PanelApp {
     grip_press: Option<egui::Pos2>,
     /// 软件图标（从 exe 资源里取 ID 1 的那张），顶栏和设置页都用它，不再用图标字体凑。
     app_icon: Option<egui::TextureHandle>,
+    /// 当前鼠标悬停的可见行下标（用于悬浮放大预览）。
+    hovered_pos: Option<usize>,
+    /// Space 键切换的悬浮预览固定状态。
+    quicklook_pinned: bool,
+    /// 悬浮预览专用高清纹理缓存：(item_id, texture)，避免放大缩略图发糊。
+    preview_tex: Option<(i64, egui::TextureHandle)>,
 }
 
 impl PanelApp {
@@ -734,6 +740,9 @@ impl PanelApp {
             grip_from: None,
             grip_press: None,
             app_icon: None,
+            hovered_pos: None,
+            quicklook_pinned: false,
+            preview_tex: None,
         };
         if emoji_mode {
             app.filter = Filter::Emoji;
@@ -1077,6 +1086,23 @@ impl PanelApp {
         texture
     }
 
+    /// 悬浮放大预览专用高清纹理（最长边 1280px，按单条缓存，切条目自动替换，不占常驻内存）。
+    fn preview_texture_for(
+        &mut self,
+        ctx: &egui::Context,
+        item: &ClipItem,
+    ) -> Option<egui::TextureHandle> {
+        if let Some((id, tex)) = &self.preview_tex {
+            if *id == item.id {
+                return Some(tex.clone());
+            }
+        }
+        let path = item.blob_path.as_deref()?;
+        let tex = load_preview_texture(ctx, path).or_else(|| self.texture_for(ctx, item))?;
+        self.preview_tex = Some((item.id, tex.clone()));
+        Some(tex)
+    }
+
     /// 写剪贴板、校验并恢复原窗口后粘贴；目标变化/恢复失败只复制并提示手动粘贴。
     fn paste(&mut self, index: usize, ctx: &egui::Context) {
         let Some(&item_index) = self.visible.get(index) else {
@@ -1378,7 +1404,9 @@ impl eframe::App for PanelApp {
         if !self.search_focused {
             let b_close = keys::parse(&self.config.key_close).or_else(|| keys::parse("Esc"));
             if b_close.is_some_and(|b| keys::pressed(&ctx, &b)) {
-                if self.menu_at.is_some() || self.row_menu.is_some() {
+                if self.quicklook_pinned {
+                    self.quicklook_pinned = false;
+                } else if self.menu_at.is_some() || self.row_menu.is_some() {
                     self.menu_at = None;
                     self.row_menu = None;
                 } else if self.search_open {
@@ -1390,6 +1418,12 @@ impl eframe::App for PanelApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             } else if self.filter != Filter::Emoji {
+                // Space 开关悬浮放大预览（当预览未设为关闭时可用）
+                if !self.config.preview_trigger.eq_ignore_ascii_case("off")
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+                {
+                    self.quicklook_pinned = !self.quicklook_pinned;
+                }
                 let b_paste = keys::parse(&self.config.key_paste).or_else(|| keys::parse("Enter"));
                 let b_copy = keys::parse(&self.config.key_copy).or_else(|| keys::parse("Ctrl+C"));
                 let b_pin = keys::parse(&self.config.key_pin).or_else(|| keys::parse("Ctrl+P"));
@@ -1829,10 +1863,16 @@ impl eframe::App for PanelApp {
                         hint_font.clone(),
                         p.weak,
                     );
+                    let right_txt = match self.config.preview_trigger.as_str() {
+                        "off" => format!("{paste_key} 粘贴 · 1-9 快贴"),
+                        "space" => format!("Space 预览 · {paste_key} 粘贴"),
+                        "hover" => format!("悬停预览 · {paste_key} 粘贴"),
+                        _ => format!("Alt/Space 预览 · {paste_key} 粘贴"),
+                    };
                     painter.text(
                         egui::pos2(rect.right(), cy),
                         egui::Align2::RIGHT_CENTER,
-                        format!("{paste_key} 粘贴 · 1-9 快贴"),
+                        right_txt,
                         hint_font,
                         p.weak,
                     );
@@ -1956,6 +1996,7 @@ impl eframe::App for PanelApp {
                 let row_h = if card { CARD_H } else { Metrics::LIST_ROW_H };
                 let mut hit: Option<(usize, RowOut)> = None;
                 let total = self.visible.len();
+                self.hovered_pos = None;
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -1966,6 +2007,9 @@ impl eframe::App for PanelApp {
                             } else {
                                 self.row(ui, pos, row_h, font, &p)
                             };
+                            if out.hovered {
+                                self.hovered_pos = Some(pos);
+                            }
                             if out.clicked
                                 || out.double
                                 || out.menu.is_some()
@@ -2238,6 +2282,9 @@ impl eframe::App for PanelApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
         }
+
+        // ---------------------------------------------------------------- 悬浮放大预览（QuickLook）
+        self.render_quicklook(&ctx);
 
         // ---------------------------------------------------------------- 清除对话框
         if self.clear_open {
@@ -2552,7 +2599,7 @@ impl PanelApp {
             rect.right() - 28.0
         };
         let text_x = thumb.right() + Metrics::SPACE_3;
-        let (title, meta) = row_texts(&item);
+        let (title, meta) = row_texts_with_style(&item, &self.config.image_title_style);
         let title_clip = egui::Rect::from_min_max(
             egui::pos2(text_x, rect.top() + 5.0),
             egui::pos2(right_limit.max(text_x), rect.center().y + 2.0),
@@ -2673,6 +2720,7 @@ impl PanelApp {
         RowOut {
             clicked: response.clicked(),
             double: response.double_clicked(),
+            hovered: response.hovered(),
             ctrl: mods.ctrl,
             shift: mods.shift,
             menu,
@@ -2907,6 +2955,7 @@ impl PanelApp {
         RowOut {
             clicked: response.clicked() && !row_menu && !pin_clicked,
             double: response.double_clicked(),
+            hovered: response.hovered(),
             ctrl: mods.ctrl,
             shift: mods.shift,
             menu,
@@ -2965,6 +3014,159 @@ impl PanelApp {
         self.size_dirty_at =
             Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    /// 悬浮放大预览窗口（QuickLook）：支持 Alt+悬停 / Space 开关 / 自动悬停，
+    /// 附着在剪贴板面板左或右侧且不抢焦点，图片高清放大、文本完整展示。
+    fn render_quicklook(&mut self, ctx: &egui::Context) {
+        if self.filter == Filter::Emoji
+            || self.clear_open
+            || self.menu_at.is_some()
+            || self.row_menu.is_some()
+        {
+            return;
+        }
+        let trigger = self.config.preview_trigger.to_ascii_lowercase();
+        if trigger == "off" {
+            return;
+        }
+        let alt_held = ctx.input(|i| i.modifiers.alt) || win_alt_down();
+        let target_pos = match trigger.as_str() {
+            "hover" => self.hovered_pos.or_else(|| self.quicklook_pinned.then_some(self.selected)),
+            "space" => self.quicklook_pinned.then_some(self.selected),
+            _ => {
+                // 默认 "alt"：按住 Alt（悬停条目或当前选中条目），或 Space 开关固定
+                if alt_held {
+                    self.hovered_pos.or(Some(self.selected))
+                } else if self.quicklook_pinned {
+                    Some(self.selected)
+                } else {
+                    None
+                }
+            }
+        };
+        let Some(pos) = target_pos else {
+            return;
+        };
+        let Some(&item_idx) = self.visible.get(pos) else {
+            return;
+        };
+        let item = self.items[item_idx].clone();
+        let is_image = item.kind == ItemKind::Image;
+        let tex = if is_image {
+            self.preview_texture_for(ctx, &item)
+        } else {
+            None
+        };
+        let p = theme::palette(self.dark());
+
+        // 计算预览窗口理想尺寸（图片按原比例缩放至最大 520×420；文本固定 440×340）
+        let header_h = 36.0;
+        let (pw, ph) = if let Some(t) = &tex {
+            let nat = t.resolution_vec2();
+            let max_w = 520.0_f32;
+            let max_h = 400.0_f32;
+            let s = (max_w / nat.x.max(1.0)).min(max_h / nat.y.max(1.0)).min(1.0);
+            let iw = (nat.x * s).clamp(240.0, max_w);
+            let ih = (nat.y * s).clamp(140.0, max_h);
+            (iw + 20.0, ih + header_h + 22.0)
+        } else {
+            (440.0, 340.0)
+        };
+
+        let outer = ctx
+            .input(|i| i.viewport().outer_rect)
+            .unwrap_or_else(|| egui::Rect::from_min_size(egui::pos2(200.0, 120.0), egui::vec2(380.0, 520.0)));
+        let (qx, qy) = place_quicklook_beside(outer, (pw, ph));
+        let (title, meta) = row_texts_with_style(&item, &self.config.image_title_style);
+        let full_text = item
+            .text
+            .clone()
+            .unwrap_or_else(|| item.preview.clone());
+
+        let builder = egui::ViewportBuilder::default()
+            .with_title("ClipPin 预览")
+            .with_decorations(false)
+            .with_always_on_top()
+            .with_active(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_mouse_passthrough(true)
+            .with_position(egui::pos2(qx, qy))
+            .with_inner_size(egui::vec2(pw, ph));
+
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("clippin-quicklook-preview"),
+            builder,
+            |qctx, _class| {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::new()
+                            .fill(p.card)
+                            .stroke(egui::Stroke::new(1.5, p.accent.gamma_multiply(0.55)))
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::same(10)),
+                    )
+                    .show(qctx, |ui| {
+                        // 顶部信息栏
+                        ui.horizontal(|ui| {
+                            ui.label(icons::bold_text(&title, 13.0, p.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(&meta).size(11.0).color(p.weak));
+                            });
+                        });
+                        ui.add_space(4.0);
+                        let (sep, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 1.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(sep, 0.0, p.line);
+                        ui.add_space(6.0);
+
+                        if let Some(t) = &tex {
+                            let avail = ui.available_size();
+                            let nat = t.resolution_vec2();
+                            let s = (avail.x / nat.x.max(1.0))
+                                .min(avail.y / nat.y.max(1.0))
+                                .min(1.0);
+                            let dst = nat * s;
+                            ui.centered_and_justified(|ui| {
+                                egui::Frame::new()
+                                    .fill(p.bg)
+                                    .stroke(egui::Stroke::new(1.0, p.line))
+                                    .corner_radius(6)
+                                    .inner_margin(egui::Margin::same(2))
+                                    .show(ui, |ui| {
+                                        ui.add(egui::Image::new(t).fit_to_exact_size(dst));
+                                    });
+                            });
+                        } else {
+                            let shown: String = full_text.chars().take(4000).collect();
+                            let truncated = full_text.chars().count() > 4000;
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(if truncated {
+                                                format!("{shown}\n\n…（共 {} 字符）", full_text.chars().count())
+                                            } else {
+                                                shown
+                                            })
+                                            .size(13.0)
+                                            .color(p.text),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        }
+                    });
+            },
+        );
+        // 按住 Alt 期间定时刷一帧，松开 Alt 后立刻收起预览
+        if alt_held {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
     }
 
     /// 清除对话框：照 Edge「清除浏览数据」的路子——先选时间段，再点两次确认。
@@ -3185,6 +3387,7 @@ fn send_config_patch(rev: &mut u64, patch: &str) -> Result<(), String> {
 struct RowOut {
     clicked: bool,
     double: bool,
+    hovered: bool,
     ctrl: bool,
     shift: bool,
     menu: Option<RowClick>,
@@ -3251,8 +3454,8 @@ fn format_thousands(n: u32) -> String {
     out
 }
 
-/// 从「图片 1280×720」里拆出宽高，生成参考图风格的「1,280 × 720 · PNG」。
-fn image_meta(preview: &str) -> Option<String> {
+/// 从「图片 1280×720」里拆出宽高数字对。
+fn image_dims(preview: &str) -> Option<(u32, u32)> {
     let idx = preview.find('×')?;
     let parse = |s: &str| -> Option<u32> {
         let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
@@ -3263,6 +3466,12 @@ fn image_meta(preview: &str) -> Option<String> {
     if w == 0 || h == 0 {
         return None;
     }
+    Some((w, h))
+}
+
+/// 从「图片 1280×720」里拆出宽高，生成参考图风格的「1,280 × 720 · PNG」。
+fn image_meta(preview: &str) -> Option<String> {
+    let (w, h) = image_dims(preview)?;
     Some(format!(
         "{} × {} · PNG",
         format_thousands(w),
@@ -3270,22 +3479,96 @@ fn image_meta(preview: &str) -> Option<String> {
     ))
 }
 
-/// 列表行的标题与副标题：图片显示「区域截图 + 尺寸·PNG」，其余显示预览 +「类型 · 来源 · 时间」。
-fn row_texts(item: &ClipItem) -> (String, String) {
+/// 截图精确时间戳：当天显示 `HH:MM:SS`，跨天显示 `MM-DD HH:MM`，方便区分连续多张截图。
+fn format_shot_clock(ts: i64) -> String {
+    let p = clippin_core::timefmt::from_unix(ts);
+    let now = clippin_core::timefmt::now();
+    if p.year == now.year && p.month == now.month && p.day == now.day {
+        format!("{:02}:{:02}:{:02}", p.hour, p.minute, p.second)
+    } else {
+        format!("{:02}-{:02} {:02}:{:02}", p.month, p.day, p.hour, p.minute)
+    }
+}
+
+/// 按设置项 `image_title_style` 生成列表行的标题与副标题。
+fn row_texts_with_style(item: &ClipItem, style: &str) -> (String, String) {
     let when = ago(item.created_at);
+    let src = item
+        .source_app
+        .as_deref()
+        .map(|s| s.trim().trim_end_matches(".exe").trim_end_matches(".EXE"))
+        .filter(|s| !s.is_empty());
     match item.kind {
         ItemKind::Image => {
-            let title = "区域截图".to_owned();
-            let meta = image_meta(&item.preview).unwrap_or_else(|| format!("图片 · {when}"));
-            (title, meta)
+            let clock = format_shot_clock(item.created_at);
+            let dims = image_dims(&item.preview);
+            let size_str = (item.size > 0).then(|| human_size(item.size));
+            match style.to_ascii_lowercase().as_str() {
+                "simple" => {
+                    let title = "区域截图".to_owned();
+                    let meta =
+                        image_meta(&item.preview).unwrap_or_else(|| format!("图片 · {when}"));
+                    (title, meta)
+                }
+                "source_time" => {
+                    let title = match src {
+                        Some(app) => format!("{app} 截图 · {clock}"),
+                        None => format!("区域截图 · {clock}"),
+                    };
+                    let mut parts = Vec::new();
+                    if let Some((w, h)) = dims {
+                        parts.push(format!("{} × {}", format_thousands(w), format_thousands(h)));
+                    }
+                    parts.push("PNG".to_owned());
+                    if let Some(sz) = size_str {
+                        parts.push(sz);
+                    }
+                    parts.push(when);
+                    (title, parts.join(" · "))
+                }
+                "size_ratio" => {
+                    let title = match (dims, ratio_of(&item.preview)) {
+                        (Some((w, h)), Some(r)) => {
+                            format!("截图 {}×{} ({r})", format_thousands(w), format_thousands(h))
+                        }
+                        (Some((w, h)), None) => {
+                            format!("截图 {}×{}", format_thousands(w), format_thousands(h))
+                        }
+                        _ => format!("区域截图 · {clock}"),
+                    };
+                    let mut parts = vec![clock, "PNG".to_owned()];
+                    if let Some(sz) = size_str {
+                        parts.push(sz);
+                    }
+                    parts.push(when);
+                    (title, parts.join(" · "))
+                }
+                // 默认 "time_size"：截图 20:18:05 · 1,920×1,080
+                _ => {
+                    let title = match dims {
+                        Some((w, h)) => format!(
+                            "截图 {clock} · {}×{}",
+                            format_thousands(w),
+                            format_thousands(h)
+                        ),
+                        None => format!("截图 {clock}"),
+                    };
+                    let mut parts = Vec::new();
+                    if let Some(app) = src {
+                        parts.push(app.to_owned());
+                    } else {
+                        parts.push("PNG".to_owned());
+                    }
+                    if let Some(sz) = size_str {
+                        parts.push(sz);
+                    }
+                    parts.push(when);
+                    (title, parts.join(" · "))
+                }
+            }
         }
         _ => {
             let title = item.preview.replace(['\n', '\r'], " ");
-            let src = item
-                .source_app
-                .as_deref()
-                .map(|s| s.trim().trim_end_matches(".exe").trim_end_matches(".EXE"))
-                .filter(|s| !s.is_empty());
             let meta = match src {
                 Some(app) => format!("{} · {app} · {when}", item.kind.label()),
                 None => format!("{} · {when}", item.kind.label()),
@@ -3293,6 +3576,12 @@ fn row_texts(item: &ClipItem) -> (String, String) {
             (title, meta)
         }
     }
+}
+
+/// 兼容默认「简洁名称」模式的列表行文案（单元测试直接引用）。
+#[cfg(test)]
+fn row_texts(item: &ClipItem) -> (String, String) {
+    row_texts_with_style(item, "simple")
 }
 
 /// 行菜单/右键菜单的共用内容。
@@ -3368,6 +3657,70 @@ fn load_texture(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> 
     let size = [rgba.width() as usize, rgba.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
     Some(ctx.load_texture(path, color, egui::TextureOptions::LINEAR))
+}
+
+/// 悬浮放大预览高清纹理（从原图加载并限幅至 1280px 以内，清晰无锯齿）。
+fn load_preview_texture(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let raw = std::fs::read(path).ok()?;
+    let img = image::load_from_memory(&raw).ok()?;
+    let scaled = if img.width() > 1280 || img.height() > 1280 {
+        img.thumbnail(1280, 1280)
+    } else {
+        img
+    };
+    let rgba = scaled.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    Some(ctx.load_texture(
+        format!("quicklook:{path}"),
+        color,
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+/// 检查 Alt 键是否按下（兼容窗口内无鼠标移动时的即时按住检测）。
+fn win_alt_down() -> bool {
+    unsafe {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
+        (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0
+    }
+}
+
+/// 计算悬浮预览窗口位置：优先紧贴剪贴板面板右侧，右侧不够放自动翻到左侧，绝不越出工作区。
+fn place_quicklook_beside(panel_outer: egui::Rect, size: (f32, f32)) -> (f32, f32) {
+    let gap = 10.0;
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let (wl, wt, wr, wb) = if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+        let scale = monitor_scale(monitor);
+        let w = info.rcWork;
+        (
+            w.left as f32 / scale,
+            w.top as f32 / scale,
+            w.right as f32 / scale,
+            w.bottom as f32 / scale,
+        )
+    } else {
+        (0.0, 0.0, 1920.0, 1040.0)
+    };
+    let right_x = panel_outer.right() + gap;
+    let left_x = panel_outer.left() - size.0 - gap;
+    let x = if right_x + size.0 <= wr - 8.0 {
+        right_x
+    } else if left_x >= wl + 8.0 {
+        left_x
+    } else {
+        (wr - size.0 - 8.0).max(wl + 8.0)
+    };
+    let y = panel_outer
+        .top()
+        .clamp(wt + 8.0, (wb - size.1 - 8.0).max(wt + 8.0));
+    (x, y)
 }
 
 /// 缩略图缓存：第一次见某张图就把 360px 的小图落到 `thumbs/`，
@@ -4031,6 +4384,20 @@ mod view_tests {
         let (title, meta) = row_texts(&item(ItemKind::Files, "产品设计规范.pdf"));
         assert_eq!(title, "产品设计规范.pdf");
         assert!(meta.starts_with("文件 · "), "meta={meta}");
+
+        // 4 种截图标题风格均正常区分内容
+        let mut shot = item(ItemKind::Image, "图片 1920×1080");
+        shot.size = 245_760;
+        let (t1, m1) = row_texts_with_style(&shot, "time_size");
+        assert!(t1.contains("截图") && t1.contains("1,920×1,080"), "t1={t1}");
+        assert!(m1.contains("WeChat") && m1.contains("240 KB"), "m1={m1}");
+
+        let (t2, m2) = row_texts_with_style(&shot, "source_time");
+        assert!(t2.starts_with("WeChat 截图"), "t2={t2}");
+        assert!(m2.contains("1,920 × 1,080"), "m2={m2}");
+
+        let (t3, _) = row_texts_with_style(&shot, "size_ratio");
+        assert!(t3.contains("1,920×1,080") && t3.contains("16:9"), "t3={t3}");
     }
 
     #[test]

@@ -106,6 +106,14 @@ pub struct Config {
     /// 截图工具栏按钮：逗号分隔的 key，顺序即显示顺序，未列出的按钮隐藏。
     /// 空 = 使用 `TOOLBAR_ITEM_DEFAULT`（全部按钮，按推荐顺序）。
     pub shot_toolbar_items: String,
+    /// 是否允许快捷键同时启动多个重叠截图窗口（默认 false：单实例防误触重叠）。
+    pub allow_multi_capture: bool,
+    /// 截图工具栏常驻 5 色快捷调色板（逗号分隔 #RRGGBB）。
+    pub shot_colors: String,
+    /// 剪贴板悬浮放大预览触发方式：`alt`（悬停+Alt / Space）、`space`（Space 开关）、`hover`（悬停自动）、`off`（关闭）。
+    pub preview_trigger: String,
+    /// 剪贴板图片条目标题显示样式：`time_size`（时间+尺寸）、`source_time`（来源+时间）、`size_ratio`（尺寸+比例）、`simple`（区域截图）。
+    pub image_title_style: String,
 }
 
 /// 截图工具栏可用的按钮 key（稳定标识，设置页与覆盖层共用）。
@@ -222,11 +230,58 @@ impl Default for Config {
             key_shot_screen: "Ctrl+A".to_string(),
             shot_bindings_prev: String::new(),
             shot_toolbar_items: TOOLBAR_ITEM_DEFAULT.to_string(),
+            allow_multi_capture: false,
+            shot_colors: "#D64750,#EFA93F,#27966B,#155BD7,#626B7C".to_string(),
+            preview_trigger: "alt".to_string(),
+            image_title_style: "time_size".to_string(),
         }
     }
 }
 
+pub const DEFAULT_SHOT_PALETTE: [[u8; 3]; 5] = [
+    [0xD6, 0x47, 0x50],
+    [0xEF, 0xA9, 0x3F],
+    [0x27, 0x96, 0x6B],
+    [0x15, 0x5B, 0xD7],
+    [0x62, 0x6B, 0x7C],
+];
+
+pub fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
+    let hex = s.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some([
+        u8::from_str_radix(&hex[0..2], 16).ok()?,
+        u8::from_str_radix(&hex[2..4], 16).ok()?,
+        u8::from_str_radix(&hex[4..6], 16).ok()?,
+    ])
+}
+
+pub fn format_hex_rgb(rgb: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+}
+
 impl Config {
+    /// 解析截图工具栏 5 枚常驻快捷色；缺失或非法条目自动回退默认色。
+    pub fn shot_palette(&self) -> [[u8; 3]; 5] {
+        let mut out = DEFAULT_SHOT_PALETTE;
+        for (i, part) in self.shot_colors.split([',', ';']).take(5).enumerate() {
+            if let Some(rgb) = parse_hex_rgb(part) {
+                out[i] = rgb;
+            }
+        }
+        out
+    }
+
+    pub fn set_shot_palette(&mut self, palette: &[[u8; 3]; 5]) {
+        self.shot_colors = palette
+            .iter()
+            .map(|c| format_hex_rgb(*c))
+            .collect::<Vec<_>>()
+            .join(",");
+    }
+
     /// 解析出要显示的工具栏按钮（按用户排序）；未知 key 忽略、重复去掉。
     /// 空字符串表示用默认顺序（全部按钮）。
     pub fn toolbar_items(&self) -> Vec<String> {

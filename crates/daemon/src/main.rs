@@ -577,13 +577,36 @@ fn spawn_panel(extra: &[&str]) {
     let _ = cmd.spawn();
 }
 
+static ACTIVE_OVERLAY: OnceLock<Mutex<Option<std::process::Child>>> = OnceLock::new();
+
 fn spawn_overlay() {
     let overlay = paths::sibling_exe("clippin-overlay");
     if !overlay.exists() {
         log_line("找不到 clippin-overlay.exe");
         return;
     }
-    // 复制面板之前先把焦点还回去时用不到它，覆盖层自己会抢前台。
+    let allow_multi = current_config().allow_multi_capture;
+    if !allow_multi {
+        let slot = ACTIVE_OVERLAY.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = slot.lock() {
+            if let Some(child) = guard.as_mut() {
+                match child.try_wait() {
+                    Ok(None) => {
+                        // 已有截图窗口正在运行，单实例模式下跳过重复叠加
+                        log_line("已有截图窗口运行中，已阻止重复重叠截图（可在设置中开启连续多开）");
+                        return;
+                    }
+                    _ => {
+                        *guard = None;
+                    }
+                }
+            }
+            if let Ok(child) = std::process::Command::new(&overlay).spawn() {
+                *guard = Some(child);
+            }
+            return;
+        }
+    }
     let _ = std::process::Command::new(overlay).spawn();
 }
 

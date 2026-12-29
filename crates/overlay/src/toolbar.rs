@@ -7,7 +7,7 @@
 //! - 窄屏按优先级折叠次要项，复制、关闭、更多始终保留。
 //! - 布局为纯函数 `compute_layout`：绘制和命中用同一份几何，测试不需要真窗口。
 
-use crate::annotate::{Tool, PALETTE};
+use crate::annotate::{ArrowStyle, LineStyle, Tool, EXTENDED_PALETTE, PALETTE, TEXT_FONTS};
 use crate::glass;
 use crate::glass::ico;
 use crate::App;
@@ -42,9 +42,11 @@ pub enum Group {
     Collect,
     /// 表情贴纸选择：5×2 缩略图网格
     Sticker,
+    /// 扩展 18 色调色板（6×3 网格）
+    ColorPalette,
 }
 
-/// 次级设置行里的一项（颜色、粗细、直接输入数值）。
+/// 次级设置行里的一项（颜色、粗细、线型、文字样式、直接输入数值）。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opt {
@@ -52,12 +54,35 @@ pub enum Opt {
     Inc,
     /// 可点击直接键入字号/线宽/强度的数值框
     ValueEdit,
-    /// 调色板第 n 个；等于 `PALETTE.len()` 时是取色器抓到的自定义色
+    /// 调色板第 n 个；等于 `PALETTE.len()` 时是取色器/扩展调色板抓到的自定义色
     Color(usize),
+    /// 弹出扩展 18 色调色板
+    ColorPalette,
     /// 矩形 / 椭圆：空心描边
     ShapeHollow,
     /// 矩形 / 椭圆：实心填充
     ShapeFilled,
+    /// 矩形：圆角开关
+    RectRounded,
+    /// 线型循环切换（实线 / 虚线 / 点线）
+    LineStyleCycle,
+    /// 画笔线型：实线 / 虚线 / 点线
+    LineSolid,
+    LineDashed,
+    LineDotted,
+    /// 箭头样式：实心 / 折线 / 双向
+    ArrowSolid,
+    ArrowOpen,
+    ArrowDouble,
+    /// 文字字体循环切换（雅黑 / 黑体 / 宋体 / 楷体 / 等宽）
+    TextFont,
+    /// 文字加粗开关
+    TextBold,
+    /// 文字斜体开关
+    TextItalic,
+    /// 序号样式：实心 / 空心
+    NumberSolid,
+    NumberHollow,
     /// 马赛克工具：像素马赛克模式
     MosaicPixel,
     /// 马赛克工具：平滑高斯模糊模式
@@ -82,6 +107,8 @@ pub enum Btn {
     Group(Group),
     PopTool(usize),
     PopColor(usize),
+    /// 扩展 18 色调色板里的第 i 枚色块
+    PopExtColor(usize),
     Opt(Opt),
     /// 参数行里的粗细/字号滑杆（拖动或点击轨道）
     Slider,
@@ -113,9 +140,14 @@ impl Btn {
             Btn::Group(Group::More) => "更多（取色 / 贴纸 / 收藏）".into(),
             Btn::Group(Group::Sticker) => "表情贴纸".into(),
             Btn::Group(Group::Collect) => "收藏".into(),
+            Btn::Group(Group::ColorPalette) => "更多颜色调色板".into(),
             Btn::PopColor(i) => match PALETTE.get(i) {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
                 None => "取色器抓到的颜色".into(),
+            },
+            Btn::PopExtColor(i) => match EXTENDED_PALETTE.get(i) {
+                Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
+                None => "调色板颜色".into(),
             },
             Btn::Slider => "拖动调整粗细 / 字号".into(),
             Btn::Opt(Opt::Dec) => "变细 / 变小  [".into(),
@@ -123,10 +155,24 @@ impl Btn {
             Btn::Opt(Opt::ValueEdit) => "点击直接输入具体字号 / 线宽数值".into(),
             Btn::Opt(Opt::Color(i)) => match PALETTE.get(i) {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
-                None => "取色器抓到的颜色".into(),
+                None => "自定义颜色".into(),
             },
+            Btn::Opt(Opt::ColorPalette) => "更多颜色调色板（18 色）".into(),
             Btn::Opt(Opt::ShapeHollow) => "空心描边".into(),
             Btn::Opt(Opt::ShapeFilled) => "实心填充".into(),
+            Btn::Opt(Opt::RectRounded) => "圆角矩形开关".into(),
+            Btn::Opt(Opt::LineStyleCycle) => "切换线型（实线 / 虚线 / 点线）".into(),
+            Btn::Opt(Opt::LineSolid) => "实线".into(),
+            Btn::Opt(Opt::LineDashed) => "虚线".into(),
+            Btn::Opt(Opt::LineDotted) => "点线".into(),
+            Btn::Opt(Opt::ArrowSolid) => "实心箭头".into(),
+            Btn::Opt(Opt::ArrowOpen) => "空心折线箭头".into(),
+            Btn::Opt(Opt::ArrowDouble) => "双向箭头".into(),
+            Btn::Opt(Opt::TextFont) => "点击切换字体（雅黑 / 黑体 / 宋体 / 楷体 / 等宽）".into(),
+            Btn::Opt(Opt::TextBold) => "文字加粗".into(),
+            Btn::Opt(Opt::TextItalic) => "文字斜体".into(),
+            Btn::Opt(Opt::NumberSolid) => "实心圆序号".into(),
+            Btn::Opt(Opt::NumberHollow) => "空心圈序号".into(),
             Btn::Opt(Opt::MosaicPixel) => "像素马赛克".into(),
             Btn::Opt(Opt::MosaicBlur) => "平滑模糊".into(),
             Btn::Opt(Opt::SpotRect) => "矩形聚光灯".into(),
@@ -413,119 +459,18 @@ pub fn compute_layout(
         }
     }
 
-    // 二级弹出菜单：贴在触发按钮正上方（靠顶时自动翻到下方），PixPin 风格图标 + 中文标签列表
-    let pop = popup.map(|group| {
-        let row_h = m.px(32.0);
-        let row_gap = m.px(2.0);
-        let pop_pad = m.px(6.0);
-        let menu_w = m.px(144.0);
-        let anchor_x = items
-            .iter()
-            .find(|(b, _)| match group {
-                Group::Sticker => *b == Btn::Group(Group::More),
-                g => *b == Btn::Group(g),
-            })
-            .map(|(_, r)| r.0)
-            .unwrap_or(bx);
-
-        let (pw, ph, list_btns): (i32, i32, Vec<Btn>) = match group {
-            Group::Shapes => {
-                let btns = vec![
-                    Btn::PopTool(index_of(Tool::Rect)),
-                    Btn::PopTool(index_of(Tool::Ellipse)),
-                    Btn::PopTool(index_of(Tool::Spotlight)),
-                ];
-                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
-                (menu_w, h, btns)
-            }
-            Group::Brushes => {
-                let btns = vec![
-                    Btn::PopTool(index_of(Tool::Pen)),
-                    Btn::PopTool(index_of(Tool::Highlight)),
-                ];
-                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
-                (menu_w, h, btns)
-            }
-            Group::Mosaic => {
-                let btns = vec![Btn::Opt(Opt::MosaicPixel), Btn::Opt(Opt::MosaicBlur)];
-                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
-                (menu_w, h, btns)
-            }
-            Group::More => {
-                let btns = vec![
-                    Btn::PopTool(index_of(Tool::Move)),
-                    Btn::PopTool(index_of(Tool::Picker)),
-                    Btn::PopTool(index_of(Tool::Sticker)),
-                    Btn::CollectEmoji,
-                    Btn::CollectFolder,
-                ];
-                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
-                (menu_w, h, btns)
-            }
-            Group::Collect => {
-                let btns = vec![Btn::CollectEmoji, Btn::CollectFolder];
-                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
-                (menu_w, h, btns)
-            }
-            Group::Sticker => {
-                let c = m.px(40.0);
-                let g = m.px(6.0);
-                (5 * c + 6 * g, 2 * c + 3 * g + row_h, Vec::new())
-            }
-        };
-
-        let mut py = by - ph - m.px(8.0);
-        if py < wt + safe {
-            py = by + bar_h + m.px(8.0);
-        }
-        py = py.clamp(wt + safe, (wb - ph - safe).max(wt + safe));
-        let px = anchor_x.clamp(wl + safe, (wr - pw - safe).max(wl + safe));
-        let prect = (px, py, px + pw, py + ph);
-
-        let mut citems = Vec::with_capacity(12);
-        if group == Group::Sticker {
-            let c = m.px(40.0);
-            let g = m.px(6.0);
-            let top_y = py + pop_pad;
-            let half = (prect.2 - prect.0 - 2 * pop_pad) / 2;
-            citems.push((
-                Btn::StickerPrev,
-                (prect.0 + pop_pad, top_y, prect.0 + pop_pad + half, top_y + row_h),
-            ));
-            citems.push((
-                Btn::StickerNext,
-                (prect.2 - pop_pad - half, top_y, prect.2 - pop_pad, top_y + row_h),
-            ));
-            let grid_y = top_y + row_h + g;
-            for r in 0..2 {
-                for col in 0..5 {
-                    let idx = (r * 5 + col) as usize;
-                    let cx = prect.0 + g + col * (c + g);
-                    let cy = grid_y + r * (c + g);
-                    citems.push((Btn::StickerPick(idx), (cx, cy, cx + c, cy + c)));
-                }
-            }
-        } else {
-            for (i, b) in list_btns.into_iter().enumerate() {
-                let cy = py + pop_pad + i as i32 * (row_h + row_gap);
-                citems.push((b, (prect.0 + pop_pad, cy, prect.2 - pop_pad, cy + row_h)));
-            }
-        }
-        (group, prect, citems)
-    });
-
-    // 次级设置行：只在无弹出菜单且当前工具确有参数时出现，彻底杜绝残留/重叠。
-    let opt = if popup.is_some() {
-        None
-    } else {
+    // 次级设置行：无主栏弹层时（或仅打开扩展调色板时）显示，彻底杜绝残留/重叠。
+    let opt = if popup.is_none() || popup == Some(Group::ColorPalette) {
         opt_slots(tool)
+    } else {
+        None
     }
     .map(|slot_defs| {
         let label = opt_label(tool, width_px);
         let group_of = |b: Btn| -> u8 {
             match b {
                 Btn::Slider | Btn::Opt(Opt::Dec | Opt::Inc | Opt::ValueEdit) => 2,
-                Btn::Opt(Opt::Color(_)) => 3,
+                Btn::Opt(Opt::Color(_) | Opt::ColorPalette) => 3,
                 _ => 1,
             }
         };
@@ -571,6 +516,149 @@ pub fn compute_layout(
         }
     });
 
+    // 二级弹出菜单：贴在触发按钮正上方（靠顶时自动翻到下方），PixPin 风格图标 + 中文标签列表
+    let pop = popup.map(|group| {
+        let row_h = m.px(32.0);
+        let row_gap = m.px(2.0);
+        let pop_pad = m.px(6.0);
+        let menu_w = m.px(144.0);
+        let anchor_x = if group == Group::ColorPalette {
+            opt.as_ref()
+                .and_then(|row| {
+                    row.items
+                        .iter()
+                        .find(|(b, _)| *b == Btn::Opt(Opt::ColorPalette))
+                        .map(|(_, r)| r.2 - m.px(210.0))
+                })
+                .unwrap_or(bx)
+        } else {
+            items
+                .iter()
+                .find(|(b, _)| match group {
+                    Group::Sticker => *b == Btn::Group(Group::More),
+                    g => *b == Btn::Group(g),
+                })
+                .map(|(_, r)| r.0)
+                .unwrap_or(bx)
+        };
+
+        let (pw, ph, list_btns): (i32, i32, Vec<Btn>) = match group {
+            Group::Shapes => {
+                let btns = vec![
+                    Btn::PopTool(index_of(Tool::Rect)),
+                    Btn::PopTool(index_of(Tool::Ellipse)),
+                    Btn::PopTool(index_of(Tool::Spotlight)),
+                ];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
+            }
+            Group::Brushes => {
+                let btns = vec![
+                    Btn::PopTool(index_of(Tool::Pen)),
+                    Btn::PopTool(index_of(Tool::Highlight)),
+                ];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
+            }
+            Group::Mosaic => {
+                let btns = vec![Btn::Opt(Opt::MosaicPixel), Btn::Opt(Opt::MosaicBlur)];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
+            }
+            Group::More => {
+                let btns = vec![
+                    Btn::PopTool(index_of(Tool::Move)),
+                    Btn::PopTool(index_of(Tool::Picker)),
+                    Btn::PopTool(index_of(Tool::Sticker)),
+                    Btn::CollectEmoji,
+                    Btn::CollectFolder,
+                ];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
+            }
+            Group::Collect => {
+                let btns = vec![Btn::CollectEmoji, Btn::CollectFolder];
+                let h = pop_pad * 2 + btns.len() as i32 * row_h + (btns.len() as i32 - 1) * row_gap;
+                (menu_w, h, btns)
+            }
+            Group::Sticker => {
+                let c = m.px(40.0);
+                let g = m.px(6.0);
+                (5 * c + 6 * g, 2 * c + 3 * g + row_h, Vec::new())
+            }
+            Group::ColorPalette => {
+                let c = m.px(28.0);
+                let g = m.px(6.0);
+                let p = m.px(10.0);
+                (6 * c + 5 * g + p * 2, 3 * c + 2 * g + p * 2, Vec::new())
+            }
+        };
+
+        let mut py = if group == Group::ColorPalette {
+            if let Some(row) = &opt {
+                let below_opt = row.outer.3 + m.px(6.0);
+                if below_opt + ph <= wb - safe {
+                    below_opt
+                } else {
+                    row.outer.1 - ph - m.px(6.0)
+                }
+            } else {
+                by - ph - m.px(8.0)
+            }
+        } else {
+            by - ph - m.px(8.0)
+        };
+        if py < wt + safe {
+            py = by + bar_h + m.px(8.0);
+        }
+        py = py.clamp(wt + safe, (wb - ph - safe).max(wt + safe));
+        let px = anchor_x.clamp(wl + safe, (wr - pw - safe).max(wl + safe));
+        let prect = (px, py, px + pw, py + ph);
+
+        let mut citems = Vec::with_capacity(18);
+        if group == Group::Sticker {
+            let c = m.px(40.0);
+            let g = m.px(6.0);
+            let top_y = py + pop_pad;
+            let half = (prect.2 - prect.0 - 2 * pop_pad) / 2;
+            citems.push((
+                Btn::StickerPrev,
+                (prect.0 + pop_pad, top_y, prect.0 + pop_pad + half, top_y + row_h),
+            ));
+            citems.push((
+                Btn::StickerNext,
+                (prect.2 - pop_pad - half, top_y, prect.2 - pop_pad, top_y + row_h),
+            ));
+            let grid_y = top_y + row_h + g;
+            for r in 0..2 {
+                for col in 0..5 {
+                    let idx = (r * 5 + col) as usize;
+                    let cx = prect.0 + g + col * (c + g);
+                    let cy = grid_y + r * (c + g);
+                    citems.push((Btn::StickerPick(idx), (cx, cy, cx + c, cy + c)));
+                }
+            }
+        } else if group == Group::ColorPalette {
+            let c = m.px(28.0);
+            let g = m.px(6.0);
+            let p = m.px(10.0);
+            for r in 0..3 {
+                for col in 0..6 {
+                    let idx = (r * 6 + col) as usize;
+                    let cx = prect.0 + p + col * (c + g);
+                    let cy = prect.1 + p + r * (c + g);
+                    citems.push((Btn::PopExtColor(idx), (cx, cy, cx + c, cy + c)));
+                }
+            }
+        } else {
+            for (i, b) in list_btns.into_iter().enumerate() {
+                let cy = py + pop_pad + i as i32 * (row_h + row_gap);
+                citems.push((b, (prect.0 + pop_pad, cy, prect.2 - pop_pad, cy + row_h)));
+            }
+        }
+        (group, prect, citems)
+    });
+
     Some(Bar {
         outer,
         items,
@@ -581,32 +669,102 @@ pub fn compute_layout(
     })
 }
 
+fn push_color_slots(slots: &mut Vec<(Btn, f32)>) {
+    for i in 0..PALETTE.len() {
+        slots.push((Btn::Opt(Opt::Color(i)), 32.0));
+    }
+    slots.push((Btn::Opt(Opt::ColorPalette), 32.0));
+}
+
 fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
     match tool {
-        Tool::Rect | Tool::Ellipse => {
+        Tool::Rect => {
             let mut slots = vec![
-                (Btn::Opt(Opt::ShapeHollow), 44.0),
-                (Btn::Opt(Opt::ShapeFilled), 44.0),
+                (Btn::Opt(Opt::ShapeHollow), 40.0),
+                (Btn::Opt(Opt::ShapeFilled), 40.0),
+                (Btn::Opt(Opt::RectRounded), 40.0),
+                (Btn::Opt(Opt::LineStyleCycle), 40.0),
+                (Btn::Opt(Opt::Dec), 32.0),
+                (Btn::Opt(Opt::ValueEdit), 52.0),
+                (Btn::Opt(Opt::Inc), 32.0),
+                (Btn::Slider, 52.0),
+            ];
+            push_color_slots(&mut slots);
+            Some(slots)
+        }
+        Tool::Ellipse => {
+            let mut slots = vec![
+                (Btn::Opt(Opt::ShapeHollow), 40.0),
+                (Btn::Opt(Opt::ShapeFilled), 40.0),
+                (Btn::Opt(Opt::LineStyleCycle), 40.0),
+                (Btn::Opt(Opt::Dec), 32.0),
+                (Btn::Opt(Opt::ValueEdit), 52.0),
+                (Btn::Opt(Opt::Inc), 32.0),
+                (Btn::Slider, 52.0),
+            ];
+            push_color_slots(&mut slots);
+            Some(slots)
+        }
+        Tool::Arrow => {
+            let mut slots = vec![
+                (Btn::Opt(Opt::ArrowSolid), 40.0),
+                (Btn::Opt(Opt::ArrowOpen), 40.0),
+                (Btn::Opt(Opt::ArrowDouble), 40.0),
+                (Btn::Opt(Opt::LineStyleCycle), 40.0),
+                (Btn::Opt(Opt::Dec), 32.0),
+                (Btn::Opt(Opt::ValueEdit), 52.0),
+                (Btn::Opt(Opt::Inc), 32.0),
+                (Btn::Slider, 52.0),
+            ];
+            push_color_slots(&mut slots);
+            Some(slots)
+        }
+        Tool::Pen => {
+            let mut slots = vec![
+                (Btn::Opt(Opt::LineSolid), 40.0),
+                (Btn::Opt(Opt::LineDashed), 40.0),
+                (Btn::Opt(Opt::LineDotted), 40.0),
+                (Btn::Opt(Opt::Dec), 32.0),
+                (Btn::Opt(Opt::ValueEdit), 52.0),
+                (Btn::Opt(Opt::Inc), 32.0),
+                (Btn::Slider, 52.0),
+            ];
+            push_color_slots(&mut slots);
+            Some(slots)
+        }
+        Tool::Highlight => {
+            let mut slots = vec![
                 (Btn::Opt(Opt::Dec), 32.0),
                 (Btn::Opt(Opt::ValueEdit), 54.0),
                 (Btn::Opt(Opt::Inc), 32.0),
                 (Btn::Slider, 52.0),
             ];
-            for i in 0..PALETTE.len() {
-                slots.push((Btn::Opt(Opt::Color(i)), 32.0));
-            }
+            push_color_slots(&mut slots);
             Some(slots)
         }
-        Tool::Arrow | Tool::Pen | Tool::Highlight | Tool::Text | Tool::Number => {
+        Tool::Text => {
             let mut slots = vec![
+                (Btn::Opt(Opt::TextFont), 46.0),
+                (Btn::Opt(Opt::TextBold), 32.0),
+                (Btn::Opt(Opt::TextItalic), 32.0),
                 (Btn::Opt(Opt::Dec), 32.0),
-                (Btn::Opt(Opt::ValueEdit), 60.0),
+                (Btn::Opt(Opt::ValueEdit), 56.0),
                 (Btn::Opt(Opt::Inc), 32.0),
                 (Btn::Slider, 52.0),
             ];
-            for i in 0..PALETTE.len() {
-                slots.push((Btn::Opt(Opt::Color(i)), 32.0));
-            }
+            push_color_slots(&mut slots);
+            Some(slots)
+        }
+        Tool::Number => {
+            let mut slots = vec![
+                (Btn::Opt(Opt::NumberSolid), 40.0),
+                (Btn::Opt(Opt::NumberHollow), 40.0),
+                (Btn::Opt(Opt::Dec), 32.0),
+                (Btn::Opt(Opt::ValueEdit), 56.0),
+                (Btn::Opt(Opt::Inc), 32.0),
+                (Btn::Slider, 52.0),
+            ];
+            push_color_slots(&mut slots);
             Some(slots)
         }
         // 马赛克 / 模糊：只提供模式切换、步进/直接输入与强度滑杆，绝不显示颜色选择器
@@ -694,6 +852,7 @@ fn group_icon(group: Group) -> char {
         Group::More => ico::THREE_DOTS,
         Group::Collect => ico::PALETTE,
         Group::Sticker => ico::SMILE,
+        Group::ColorPalette => ico::PALETTE,
     }
 }
 
@@ -713,6 +872,7 @@ fn group_active(app: &App, group: Group) -> bool {
         }
         Group::Collect => app.popup == Some(Group::Collect),
         Group::Sticker => app.tool == Tool::Sticker || app.popup == Some(Group::Sticker),
+        Group::ColorPalette => app.popup == Some(Group::ColorPalette),
     }
 }
 
@@ -847,6 +1007,43 @@ pub fn build(app: &App) -> Option<Draw> {
         for (btn, r) in citems {
             let hovered = app.hover == Some(*btn);
             match btn {
+                Btn::PopExtColor(idx) => {
+                    let rgb = EXTENDED_PALETTE.get(*idx).copied().unwrap_or(app.custom);
+                    let picked = app.color_index >= PALETTE.len() && app.custom == rgb;
+                    let c = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
+                    let rad = m.px(10.0);
+                    if hovered || picked {
+                        d.tint(
+                            (c.0 - rad - m.px(2.0), c.1 - rad - m.px(2.0), c.0 + rad + m.px(2.0), c.1 + rad + m.px(2.0)),
+                            rad + m.px(2.0),
+                            if picked { ACCENT } else { BORDER },
+                            255,
+                        );
+                    }
+                    // 浅色加一圈细描边避免融进白底
+                    if rgb[0] > 215 && rgb[1] > 215 && rgb[2] > 215 {
+                        d.tint((c.0 - rad, c.1 - rad, c.0 + rad, c.1 + rad), rad, BORDER, 255);
+                        d.tint(
+                            (c.0 - rad + 1, c.1 - rad + 1, c.0 + rad - 1, c.1 + rad - 1),
+                            (rad - 1).max(1),
+                            rgb,
+                            255,
+                        );
+                    } else {
+                        d.tint((c.0 - rad, c.1 - rad, c.0 + rad, c.1 + rad), rad, rgb, 255);
+                    }
+                    if picked {
+                        let lum = rgb[0] as u32 * 3 + rgb[1] as u32 * 6 + rgb[2] as u32;
+                        let ck_col = if lum > 1800 { FG } else { [255, 255, 255] };
+                        let ck = m.px(7.0);
+                        d.glyph(
+                            clippin_ui_kit::IconId::Check.code(),
+                            (c.0 - ck, c.1 - ck, c.0 + ck, c.1 + ck),
+                            m.px(11.0),
+                            ck_col,
+                        );
+                    }
+                }
                 Btn::StickerPick(_) => {
                     if hovered {
                         d.tint(shrink(*r, 1), radius_btn, ACCENT, 30);
@@ -989,6 +1186,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     Group::More => group_icon(Group::More),
                     Group::Collect => group_icon(Group::Collect),
                     Group::Sticker => group_icon(Group::Sticker),
+                    Group::ColorPalette => group_icon(Group::ColorPalette),
                 };
                 if matches!(g, Group::Shapes | Group::Brushes | Group::Mosaic) {
                     // 图标靠左 + 右侧精致小向下箭头（对齐 PixPin 分组按钮）
@@ -1039,7 +1237,7 @@ pub fn build(app: &App) -> Option<Draw> {
                 let tool = tool_of(*btn).unwrap_or(Tool::Rect);
                 d.glyph(tool_icon(tool), *r, glyph_size, fg);
             }
-            Btn::PopColor(i) => {
+            Btn::PopColor(i) | Btn::PopExtColor(i) => {
                 let rgb = PALETTE.get(*i).copied().unwrap_or(app.custom);
                 let d2 = m.px(9.0);
                 let center = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
@@ -1070,13 +1268,14 @@ pub fn build(app: &App) -> Option<Draw> {
 
     if let Some(row) = &bar.opts {
         let r_o = row.outer;
+        let palette = app.config.shot_palette();
         widget_box(&mut d, r_o, radius_surface - 1, 12);
         // 模式按钮、数值/滑杆、色点之间的分隔竖线
         let mut prev_group = 0u8;
         for (btn, r) in &row.items {
             let group = match btn {
                 Btn::Slider | Btn::Opt(Opt::Dec | Opt::Inc | Opt::ValueEdit) => 2,
-                Btn::Opt(Opt::Color(_)) => 3,
+                Btn::Opt(Opt::Color(_) | Opt::ColorPalette) => 3,
                 _ => 1,
             };
             if prev_group != 0 && group != prev_group {
@@ -1135,14 +1334,50 @@ pub fn build(app: &App) -> Option<Draw> {
                 Btn::Opt(
                     mode @ (Opt::ShapeHollow
                     | Opt::ShapeFilled
+                    | Opt::RectRounded
+                    | Opt::LineStyleCycle
+                    | Opt::LineSolid
+                    | Opt::LineDashed
+                    | Opt::LineDotted
+                    | Opt::ArrowSolid
+                    | Opt::ArrowOpen
+                    | Opt::ArrowDouble
+                    | Opt::TextFont
+                    | Opt::TextBold
+                    | Opt::TextItalic
+                    | Opt::NumberSolid
+                    | Opt::NumberHollow
                     | Opt::MosaicPixel
                     | Opt::MosaicBlur
                     | Opt::SpotRect
                     | Opt::SpotEllipse),
                 ) => {
-                    let (active, text) = match mode {
+                    let (active, text): (bool, &str) = match mode {
                         Opt::ShapeHollow => (!app.shape_filled, "空心"),
                         Opt::ShapeFilled => (app.shape_filled, "实心"),
+                        Opt::RectRounded => (app.rect_rounded, "圆角"),
+                        Opt::LineStyleCycle => match app.line_style {
+                            LineStyle::Solid => (false, "实线"),
+                            LineStyle::Dashed => (true, "虚线"),
+                            LineStyle::Dotted => (true, "点线"),
+                        },
+                        Opt::LineSolid => (app.line_style == LineStyle::Solid, "实线"),
+                        Opt::LineDashed => (app.line_style == LineStyle::Dashed, "虚线"),
+                        Opt::LineDotted => (app.line_style == LineStyle::Dotted, "点线"),
+                        Opt::ArrowSolid => (app.arrow_style == ArrowStyle::Solid, "实心"),
+                        Opt::ArrowOpen => (app.arrow_style == ArrowStyle::Open, "折线"),
+                        Opt::ArrowDouble => (app.arrow_style == ArrowStyle::Double, "双向"),
+                        Opt::TextFont => {
+                            let name = TEXT_FONTS
+                                .get(app.text_font_idx % TEXT_FONTS.len())
+                                .map(|(n, _)| *n)
+                                .unwrap_or("雅黑");
+                            (false, name)
+                        }
+                        Opt::TextBold => (app.text_bold, "B"),
+                        Opt::TextItalic => (app.text_italic, "I"),
+                        Opt::NumberSolid => (!app.number_hollow, "实心"),
+                        Opt::NumberHollow => (app.number_hollow, "空心"),
                         Opt::MosaicPixel => (!app.mosaic_blur, "马赛克"),
                         Opt::MosaicBlur => (app.mosaic_blur, "模糊"),
                         Opt::SpotRect => (!app.spotlight_round, "矩形"),
@@ -1180,7 +1415,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     d.tint((kx - knob, cy - knob, kx + knob, cy + knob), knob, ACCENT, 255);
                 }
                 Btn::Opt(Opt::Color(i)) => {
-                    let rgb = PALETTE.get(*i).copied().unwrap_or(app.custom);
+                    let rgb = palette.get(*i).copied().unwrap_or(app.custom);
                     let picked = *i == app.color_index;
                     let radius = m.px(8.0);
                     let dot = m.px(8.0);
@@ -1193,17 +1428,46 @@ pub fn build(app: &App) -> Option<Draw> {
                             18,
                         );
                     }
-                    d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, rgb, 255);
+                    if rgb[0] > 220 && rgb[1] > 220 && rgb[2] > 220 {
+                        d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, BORDER, 255);
+                        d.tint(
+                            (c.0 - dot + 1, c.1 - dot + 1, c.0 + dot - 1, c.1 + dot - 1),
+                            (dot - 1).max(1),
+                            rgb,
+                            255,
+                        );
+                    } else {
+                        d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, rgb, 255);
+                    }
                     if picked {
-                        // 选中色点：白色对勾（参考图蓝点里的 ✓）
+                        let lum = rgb[0] as u32 * 3 + rgb[1] as u32 * 6 + rgb[2] as u32;
+                        let ck_col = if lum > 1800 { FG } else { [255, 255, 255] };
                         let ck = m.px(8.0);
                         d.glyph(
                             clippin_ui_kit::IconId::Check.code(),
                             (c.0 - ck, c.1 - ck, c.0 + ck, c.1 + ck),
                             m.px(12.0),
-                            [255, 255, 255],
+                            ck_col,
                         );
                     }
+                }
+                Btn::Opt(Opt::ColorPalette) => {
+                    let open = app.popup == Some(Group::ColorPalette);
+                    let custom_active = app.color_index >= PALETTE.len();
+                    let pill = (r.0 + m.px(2.0), r.1 + m.px(4.0), r.2 - m.px(2.0), r.3 - m.px(4.0));
+                    if open {
+                        d.tint(pill, m.px(6.0), SELECTED_FILL, 255);
+                    } else if hovered {
+                        d.tint(pill, m.px(6.0), [0, 0, 0], 14);
+                    }
+                    let fg = if open || hovered {
+                        ACCENT
+                    } else if custom_active {
+                        app.custom
+                    } else {
+                        FG
+                    };
+                    d.glyph(ico::PALETTE, pill, m.px(16.0), fg);
                 }
                 _ => {}
             }
