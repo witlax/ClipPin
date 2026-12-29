@@ -23,9 +23,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-/// 历史面板默认尺寸（设计稿 480 宽 × 520 起，可继续拖大）。
-const PANEL_W: f32 = Metrics::PANEL_MIN_W;
-const PANEL_H: f32 = Metrics::PANEL_MIN_H;
+/// 历史面板默认尺寸（窄巧紧凑，可继续拉小到 320×380 或拖大）。
+const PANEL_W: f32 = Metrics::PANEL_DEFAULT_W;
+const PANEL_H: f32 = Metrics::PANEL_DEFAULT_H;
 /// 用户手动调过尺寸就记住，但仍然夹在这个范围里，避免下次开成一条缝。
 const PANEL_MIN_W: f32 = Metrics::PANEL_MIN_W;
 const PANEL_MIN_H: f32 = Metrics::PANEL_MIN_H;

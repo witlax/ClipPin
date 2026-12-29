@@ -109,14 +109,34 @@ pub struct Config {
 }
 
 /// 截图工具栏可用的按钮 key（稳定标识，设置页与覆盖层共用）。
-pub const TOOLBAR_ITEM_KEYS: [&str; 21] = [
-    "move", "rect", "ellipse", "arrow", "pen", "highlight", "mosaic", "text", "number",
-    "picker", "sticker", "undo", "redo", "ocr", "scroll", "pin", "save", "copy", "close",
-    "collect_emoji", "collect_folder",
+pub const TOOLBAR_ITEM_KEYS: [&str; 23] = [
+    "move",
+    "rect",
+    "ellipse",
+    "spotlight",
+    "arrow",
+    "pen",
+    "highlight",
+    "mosaic",
+    "eraser",
+    "text",
+    "number",
+    "picker",
+    "sticker",
+    "undo",
+    "redo",
+    "ocr",
+    "scroll",
+    "pin",
+    "save",
+    "copy",
+    "close",
+    "collect_emoji",
+    "collect_folder",
 ];
 
 /// 默认按钮顺序：全部显示（开发构建与首次运行都用它）。
-pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,arrow,pen,highlight,mosaic,text,number,picker,sticker,undo,redo,ocr,scroll,pin,save,copy,close,collect_emoji,collect_folder";
+pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,spotlight,arrow,pen,highlight,mosaic,eraser,text,number,picker,sticker,undo,redo,ocr,scroll,pin,save,copy,close,collect_emoji,collect_folder";
 
 /// 工具栏按钮的中文名（设置页用；core 不依赖任何 UI crate）。
 pub fn toolbar_item_label(key: &str) -> &'static str {
@@ -124,10 +144,12 @@ pub fn toolbar_item_label(key: &str) -> &'static str {
         "move" => "移动选区",
         "rect" => "矩形",
         "ellipse" => "椭圆",
+        "spotlight" => "聚光灯",
         "arrow" => "箭头",
         "pen" => "画笔",
         "highlight" => "高亮",
-        "mosaic" => "马赛克",
+        "mosaic" => "马赛克 / 模糊",
+        "eraser" => "橡皮擦",
         "text" => "文字",
         "number" => "序号",
         "picker" => "取色",

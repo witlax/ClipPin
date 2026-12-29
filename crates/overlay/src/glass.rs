@@ -53,6 +53,8 @@ pub mod ico {
     pub const BRUSH: char = IconId::Pen.code();
     pub const SAVE: char = IconId::Save.code();
     pub const SMILE: char = IconId::Smile.code();
+    pub const SUN: char = IconId::Sun.code();
+    pub const HALF: char = IconId::Half.code();
     pub const ARROW_LEFT: char = IconId::ArrowLeft.code();
     pub const CHEVRON_RIGHT: char = IconId::ChevronRight.code();
 }

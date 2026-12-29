@@ -33,8 +33,8 @@ use interaction::{
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
-    AlphaBlend, BeginPaint, BitBlt, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, GetDC,
-    GetStockObject, InvalidateRect, LineTo, MoveToEx, Rectangle, ReleaseDC, SelectObject,
+    AlphaBlend, BeginPaint, BitBlt, CreatePen, CreateSolidBrush, DeleteObject, Ellipse, EndPaint,
+    GetDC, GetStockObject, InvalidateRect, LineTo, MoveToEx, Rectangle, ReleaseDC, SelectObject,
     SetStretchBltMode, StretchBlt, UpdateWindow, BLENDFUNCTION, COLORONCOLOR, HDC, HOLLOW_BRUSH,
     PAINTSTRUCT, PS_SOLID, SRCCOPY,
 };
@@ -178,6 +178,12 @@ struct App {
     custom: [u8; 3],
     /// 放大镜色值显示与复制格式：false = HEX (`#RRGGBB`)，true = RGB (`rgb(r, g, b)`)。
     picker_rgb_mode: bool,
+    /// 矩形 / 椭圆是否实心填充。
+    shape_filled: bool,
+    /// 马赛克模式：false = 像素马赛克，true = 平滑模糊。
+    mosaic_blur: bool,
+    /// 聚光灯形状：false = 矩形，true = 椭圆。
+    spotlight_round: bool,
     /// 滚动长截图的累积状态。
     scroll: Option<Scroll>,
     /// 滚动长截图拼好的结果，标注和导出都拿它当底图。
@@ -420,8 +426,8 @@ fn ui_phase(p: Phase) -> UiPhase {
 fn tool_kind(tool: Tool) -> ToolKindExt {
     match tool {
         Tool::Move => ToolKindExt::Move,
-        Tool::Rect | Tool::Ellipse | Tool::Arrow => ToolKindExt::Shape,
-        Tool::Pen | Tool::Highlight | Tool::Mosaic => ToolKindExt::Brush,
+        Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Spotlight => ToolKindExt::Shape,
+        Tool::Pen | Tool::Highlight | Tool::Mosaic | Tool::Eraser => ToolKindExt::Brush,
         Tool::Text => ToolKindExt::Text,
         Tool::Number => ToolKindExt::Number,
         Tool::Picker => ToolKindExt::Picker,
@@ -622,6 +628,9 @@ fn main() -> Result<()> {
         selected: None,
         custom: PALETTE[0],
         picker_rgb_mode: false,
+        shape_filled: false,
+        mosaic_blur: false,
+        spotlight_round: false,
         scroll: None,
         scroll_result: None,
         next_number: 1,
@@ -921,7 +930,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         match app.phase {
                             Phase::Selecting | Phase::Scrolling => {}
                             Phase::Annotating => {
-                                if let Some(draft) = app.draft.as_mut() {
+                                if app.tool == Tool::Eraser {
+                                    erase_at(&mut app, pt);
+                                } else if let Some(draft) = app.draft.as_mut() {
                                     draft.b = pt;
                                     // 画笔/高亮靠轨迹，点要密才不断线；小于 2px 的位移不记
                                     if matches!(draft.tool, Tool::Pen | Tool::Highlight) {
@@ -991,99 +1002,126 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 app.dragging = true;
                                 SetCapture(hwnd);
                             }
-                            Phase::Annotating => match app.tool {
-                                Tool::Move => {
-                                    // 先判贴纸：点中贴纸就拖动它（优先于整图移动）。
-                                    let hit_sticker = app.hit_shape(pt).filter(|i| {
-                                        app.shapes[*i].tool == Tool::Sticker
-                                    });
-                                    if let Some(index) = hit_sticker {
-                                        commit_text(&mut app);
-                                        app.selected = Some(index);
-                                        app.sticker_drag = Some((index, pt));
-                                        app.dragging = true;
-                                        SetCapture(hwnd);
-                                    } else if let Some(sel) = app.sel {
-                                        // 选区内按下 = 整体挪；贴近边/角 = 缩放；选外面不动
-                                        if let Some(drag) = selection::begin_move_drag(sel, pt, 8) {
-                                            if matches!(drag.kind, selection::DragKind::Move { .. })
-                                            {
+                            Phase::Annotating => {
+                                // 任何工具下点中选区边缘/角手柄都能直接拖拽调整截图框大小（对齐 PixPin）
+                                let on_edge = app.sel.and_then(|sel| {
+                                    let h = selection::hit_handle(sel, pt, 8);
+                                    if matches!(h, selection::Handle::Inside | selection::Handle::None) {
+                                        None
+                                    } else {
+                                        selection::begin_move_drag(sel, pt, 8)
+                                    }
+                                });
+                                if let Some(drag) = on_edge {
+                                    commit_text(&mut app);
+                                    app.drag = Some(drag);
+                                    app.dragging = true;
+                                    SetCapture(hwnd);
+                                } else {
+                                    match app.tool {
+                                        Tool::Move => {
+                                            // 先判贴纸：点中贴纸就拖动它（优先于整图移动）。
+                                            let hit_sticker = app.hit_shape(pt).filter(|i| {
+                                                app.shapes[*i].tool == Tool::Sticker
+                                            });
+                                            if let Some(index) = hit_sticker {
                                                 commit_text(&mut app);
-                                                app.selected = None;
+                                                app.selected = Some(index);
+                                                app.sticker_drag = Some((index, pt));
+                                                app.dragging = true;
+                                                SetCapture(hwnd);
+                                            } else if let Some(sel) = app.sel {
+                                                // 选区内按下 = 整体挪；贴近边/角 = 缩放；选外面不动
+                                                if let Some(drag) = selection::begin_move_drag(sel, pt, 8) {
+                                                    if matches!(drag.kind, selection::DragKind::Move { .. })
+                                                    {
+                                                        commit_text(&mut app);
+                                                        app.selected = None;
+                                                    }
+                                                    app.drag = Some(drag);
+                                                    app.dragging = true;
+                                                    SetCapture(hwnd);
+                                                }
                                             }
-                                            app.drag = Some(drag);
+                                        }
+                                        Tool::Eraser => {
+                                            commit_text(&mut app);
+                                            erase_at(&mut app, pt);
+                                            app.dragging = true;
+                                            SetCapture(hwnd);
+                                        }
+                                        Tool::Text => {
+                                            // 点到已有文字就接着改，空白处新建
+                                            let hit = app.hit_text(pt);
+                                            commit_text(&mut app);
+                                            if let Some(index) = hit {
+                                                let at = app.shapes[index].a;
+                                                let text = app.shapes[index].text.clone();
+                                                app.selected = Some(index);
+                                                app.text_edit = Some(index);
+                                                app.text_at = Some(at);
+                                                app.text_buf = text;
+                                            } else {
+                                                app.selected = None;
+                                                app.text_edit = None;
+                                                app.text_at = Some(pt);
+                                                app.text_buf.clear();
+                                            }
+                                        }
+                                        Tool::Number => {
+                                            // 序号是「点一下放一个」，不需要拖
+                                            commit_text(&mut app);
+                                            let mut shape =
+                                                Shape::new(Tool::Number, pt, app.color(), app.width_px);
+                                            shape.text = app.next_number.to_string();
+                                            app.next_number += 1;
+                                            push_shape(&mut app, shape);
+                                            app.selected = None;
+                                        }
+                                        Tool::Sticker => {
+                                            commit_text(&mut app);
+                                            if let Some(s) = app.pending_sticker.take() {
+                                                // 一次性放置：放完就回到移动工具，不再每点一下冒一个。
+                                                let mut shape =
+                                                    Shape::new(Tool::Sticker, pt, app.color(), app.width_px);
+                                                shape.sticker = Some(s);
+                                                push_shape(&mut app, shape);
+                                                app.selected = Some(app.shapes.len() - 1);
+                                                app.tool = Tool::Move;
+                                                app.hint =
+                                                    Some("贴纸已放下：拖动可调整位置，Delete 可删除".to_owned());
+                                            } else {
+                                                // 手上没贴纸：重新打开选择面板
+                                                app.ensure_stickers();
+                                                app.popup = Some(Group::Sticker);
+                                            }
+                                        }
+                                        Tool::Picker => {
+                                            commit_text(&mut app);
+                                            let rgb = app.sample(pt.0, pt.1);
+                                            app.custom = rgb;
+                                            app.color_index = PALETTE.len();
+                                            let text = format_color(rgb, app.picker_rgb_mode);
+                                            let _ = clipboard::write_text(&text);
+                                            app.hint = Some(format!("已取色 {text}（已复制到剪贴板）"));
+                                            app.selected = None;
+                                        }
+                                        _ => {
+                                            commit_text(&mut app);
+                                            app.selected = None;
+                                            let mut shape =
+                                                Shape::new(app.tool, pt, app.color(), app.width_px);
+                                            shape.b = pt;
+                                            shape.filled = app.shape_filled;
+                                            shape.blur = app.mosaic_blur;
+                                            shape.round_spotlight = app.spotlight_round;
+                                            app.draft = Some(shape);
                                             app.dragging = true;
                                             SetCapture(hwnd);
                                         }
                                     }
                                 }
-                                Tool::Text => {
-                                    // 点到已有文字就接着改，空白处新建
-                                    let hit = app.hit_text(pt);
-                                    commit_text(&mut app);
-                                    if let Some(index) = hit {
-                                        let at = app.shapes[index].a;
-                                        let text = app.shapes[index].text.clone();
-                                        app.selected = Some(index);
-                                        app.text_edit = Some(index);
-                                        app.text_at = Some(at);
-                                        app.text_buf = text;
-                                    } else {
-                                        app.selected = None;
-                                        app.text_edit = None;
-                                        app.text_at = Some(pt);
-                                        app.text_buf.clear();
-                                    }
-                                }
-                                Tool::Number => {
-                                    // 序号是「点一下放一个」，不需要拖
-                                    commit_text(&mut app);
-                                    let mut shape =
-                                        Shape::new(Tool::Number, pt, app.color(), app.width_px);
-                                    shape.text = app.next_number.to_string();
-                                    app.next_number += 1;
-                                    push_shape(&mut app, shape);
-                                    app.selected = None;
-                                }
-                                Tool::Sticker => {
-                                    commit_text(&mut app);
-                                    if let Some(s) = app.pending_sticker.take() {
-                                        // 一次性放置：放完就回到移动工具，不再每点一下冒一个。
-                                        let mut shape =
-                                            Shape::new(Tool::Sticker, pt, app.color(), app.width_px);
-                                        shape.sticker = Some(s);
-                                        push_shape(&mut app, shape);
-                                        app.selected = Some(app.shapes.len() - 1);
-                                        app.tool = Tool::Move;
-                                        app.hint =
-                                            Some("贴纸已放下：拖动可调整位置，Delete 可删除".to_owned());
-                                    } else {
-                                        // 手上没贴纸：重新打开选择面板
-                                        app.ensure_stickers();
-                                        app.popup = Some(Group::Sticker);
-                                    }
-                                }
-                                Tool::Picker => {
-                                    commit_text(&mut app);
-                                    let rgb = app.sample(pt.0, pt.1);
-                                    app.custom = rgb;
-                                    app.color_index = PALETTE.len();
-                                    let text = format_color(rgb, app.picker_rgb_mode);
-                                    let _ = clipboard::write_text(&text);
-                                    app.hint = Some(format!("已取色 {text}（已复制到剪贴板）"));
-                                    app.selected = None;
-                                }
-                                _ => {
-                                    commit_text(&mut app);
-                                    app.selected = None;
-                                    let mut shape =
-                                        Shape::new(app.tool, pt, app.color(), app.width_px);
-                                    shape.b = pt;
-                                    app.draft = Some(shape);
-                                    app.dragging = true;
-                                    SetCapture(hwnd);
-                                }
-                            },
+                            }
                             Phase::Scrolling => {}
                         }
                     }
@@ -1698,24 +1736,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                 p.y = 0;
             }
             let mut over_bar = false;
-            let mut over_sel = false;
-            let mut moving_tool = false;
+            let mut handle = selection::Handle::None;
+            let mut tool = Tool::Move;
+            let mut annotating = false;
             if let Some(m) = APP.get() {
                 if let Ok(app) = m.lock() {
                     let inside = (p.x - app.origin.0, p.y - app.origin.1);
                     over_bar = toolbar::layout(&app).is_some_and(|bar| bar.contains(inside));
-                    over_sel = app.sel.is_some_and(|s| {
-                        inside.0 > s.0 && inside.0 < s.2 && inside.1 > s.1 && inside.1 < s.3
-                    });
-                    moving_tool = app.phase == Phase::Annotating && app.tool == Tool::Move;
+                    annotating = app.phase == Phase::Annotating;
+                    tool = app.tool;
+                    if annotating {
+                        if let Some(sel) = app.sel {
+                            handle = selection::hit_handle(sel, inside, 8);
+                        }
+                    }
                 }
             }
-            // 工具栏上给箭头，选区里给四向移动，其余给细十字。
-            // 全部在 WM_SETCURSOR 里定，窗口一显示就把系统那个转圈顶掉。
+            // 工具栏用箭头；选区四角与四边显示对应方向的拖拽缩放光标（↖↘ / ↗↙ / ↕ / ↔）；
+            // 选区内移动工具给四向移动，文字工具给 I 形光标，其余给细十字。
             let cur = if over_bar {
                 LoadCursorW(std::ptr::null_mut(), IDC_ARROW)
-            } else if over_sel && moving_tool {
-                LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL)
+            } else if annotating {
+                match handle {
+                    selection::Handle::TopLeft | selection::Handle::BottomRight => {
+                        LoadCursorW(std::ptr::null_mut(), IDC_SIZENWSE)
+                    }
+                    selection::Handle::TopRight | selection::Handle::BottomLeft => {
+                        LoadCursorW(std::ptr::null_mut(), IDC_SIZENESW)
+                    }
+                    selection::Handle::Top | selection::Handle::Bottom => {
+                        LoadCursorW(std::ptr::null_mut(), IDC_SIZENS)
+                    }
+                    selection::Handle::Left | selection::Handle::Right => {
+                        LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE)
+                    }
+                    selection::Handle::Inside if tool == Tool::Move => {
+                        LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL)
+                    }
+                    selection::Handle::Inside if tool == Tool::Text => {
+                        LoadCursorW(std::ptr::null_mut(), IDC_IBEAM)
+                    }
+                    _ => small_cross(),
+                }
             } else {
                 small_cross()
             };
@@ -1990,6 +2052,24 @@ fn apply_btn(app: &mut App, btn: Btn) {
         Btn::PopColor(i) | Btn::Opt(toolbar::Opt::Color(i)) => {
             app.color_index = i.min(PALETTE.len());
             app.popup = None;
+        }
+        Btn::Opt(toolbar::Opt::ShapeHollow) => {
+            app.shape_filled = false;
+        }
+        Btn::Opt(toolbar::Opt::ShapeFilled) => {
+            app.shape_filled = true;
+        }
+        Btn::Opt(toolbar::Opt::MosaicPixel) => {
+            app.mosaic_blur = false;
+        }
+        Btn::Opt(toolbar::Opt::MosaicBlur) => {
+            app.mosaic_blur = true;
+        }
+        Btn::Opt(toolbar::Opt::SpotRect) => {
+            app.spotlight_round = false;
+        }
+        Btn::Opt(toolbar::Opt::SpotEllipse) => {
+            app.spotlight_round = true;
         }
         Btn::Opt(toolbar::Opt::Dec) => {
             app.width_px = (app.width_px - 1).max(1);
@@ -2797,6 +2877,7 @@ fn compose(app: &App) -> Result<Frame> {
     unsafe {
         BitBlt(out.dc, 0, 0, i as i32, h as i32, base.dc, bx, by, SRCCOPY);
         let sample = |sx: i32, sy: i32| app.sample(sx, sy);
+        annotate::draw_spotlights(out.dc, (x0, y0, x1, y1), (x0, y0), &app.shapes, app.draft.as_ref());
         for shape in &app.shapes {
             shape.draw(out.dc, (x0, y0), &sample);
         }
@@ -3158,7 +3239,7 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
     // 滚动模式：把最新抓到的一帧贴在选区里，让用户看得见下方窗口正在滚
     if app.phase == Phase::Scrolling {
         BitBlt(hdc, 0, 0, w, h, app.canvas.dc, 0, 0, SRCCOPY);
-        if let Some(scroll) = &app.scroll {
+        let scroll_info = app.scroll.as_ref().map(|scroll| {
             let (x0, y0, x1, y1) = scroll.rect;
             dim_rect(hdc, 0, 0, w, y0, dim);
             dim_rect(hdc, 0, y1, w, h, dim);
@@ -3177,10 +3258,14 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                     SRCCOPY,
                 );
             }
-            draw_selection_frame(hdc, scroll.rect, app);
+            (scroll.rect, scroll.used)
+        });
+        if let Some((rect, used)) = scroll_info {
+            let (x0, _, _, y1) = rect;
+            draw_selection_frame(hdc, rect, app);
             let tip = format!(
                 "滚动捕获中 · 已拼 {} px · 滚轮滚动下方内容 · Enter / Esc 结束",
-                scroll.used
+                used
             );
             let ty = (y1 + 10).min(h - 26);
             annotate::label(hdc, x0 + 4, ty, &tip, 15, [235, 235, 235]);
@@ -3222,6 +3307,13 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                         SRCCOPY,
                     );
                 }
+                annotate::draw_spotlights(
+                    hdc,
+                    (x0, y0, x1, y1),
+                    (0, 0),
+                    &app.shapes,
+                    app.draft.as_ref(),
+                );
                 let sample = |sx: i32, sy: i32| app.sample(sx, sy);
                 for shape in &app.shapes {
                     shape.draw(hdc, (0, 0), &sample);
@@ -3249,7 +3341,8 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                         );
                     }
                 }
-                if app.tool == Tool::Picker {
+                let over_bar = toolbar::layout(app).is_some_and(|bar| bar.contains(app.cursor));
+                if app.tool == Tool::Picker && !over_bar {
                     magnifier(hdc, app);
                 }
             }
@@ -3368,46 +3461,106 @@ fn y0_or_0(h: i32) -> i32 {
     h
 }
 
-/// 放大镜（对齐 PixPin）：光标处 11×11 像素 8 倍放大 + 中心十字准星 + HEX/RGB 切换 + 坐标。
-unsafe fn magnifier(hdc: HDC, app: &App) {
-    const N: i32 = 11;
-    const Z: i32 = 8;
-    let box_side = N * Z;
-    let card_w = 188;
-    let card_h = box_side + 56;
+/// 橡皮擦：擦除命中的最顶层标注并压进 redo（Ctrl+Z 可还原）。
+fn erase_at(app: &mut App, pt: (i32, i32)) {
+    if let Some(idx) = app.hit_shape(pt) {
+        let removed = app.shapes.remove(idx);
+        app.redo.push(removed);
+        app.renumber();
+        app.selected = None;
+    }
+}
+
+/// 紧凑型 PixPin 风格取色放大镜：无嵌套黑底，圆角半透明深色卡片 + 9×9 放大网格 + 透明文字。
+unsafe fn magnifier(hdc: HDC, app: &mut App) {
+    const N: i32 = 9;
+    const Z: i32 = 12;
+    let grid = N * Z; // 108px
+    let pad = 6;
+    let card_w = grid + pad * 2; // 120px
+    let card_h = grid + pad * 2 + 34; // 154px
     let (cx, cy) = app.cursor;
-    let ox = if cx + 26 + card_w <= app.width - 8 {
-        cx + 26
+    let ox = if cx + 22 + card_w <= app.width - 8 {
+        cx + 22
     } else {
-        (cx - 26 - card_w).max(8)
+        (cx - 22 - card_w).max(8)
     };
-    let oy = if cy + 26 + card_h <= app.height - 8 {
-        cy + 26
+    let oy = if cy + 22 + card_h <= app.height - 8 {
+        cy + 22
     } else {
-        (cy - 26 - card_h).max(8)
+        (cy - 22 - card_h).max(8)
     };
 
-    fill_rect(
-        hdc,
-        (ox - 4, oy - 4, ox + card_w, oy + card_h),
-        [0x18, 0x1C, 0x22],
-    );
-    outline(
-        hdc,
-        (ox - 4, oy - 4, ox + card_w, oy + card_h),
-        [0x38, 0x44, 0x54],
-        1,
-    );
+    let (w, h, stride) = (app.width, app.height, app.back.stride);
+    let rgb = app.sample(cx, cy);
+    {
+        let bits = app.back.bits_mut();
+        // 柔和阴影 + 细边 + 圆角深灰底
+        glass::blend_round(
+            bits,
+            stride,
+            w,
+            h,
+            (ox - 2, oy + 2, ox + card_w + 2, oy + card_h + 4),
+            10,
+            [0, 0, 0],
+            60,
+        );
+        glass::blend_round(
+            bits,
+            stride,
+            w,
+            h,
+            (ox, oy, ox + card_w, oy + card_h),
+            8,
+            [0x3E, 0x48, 0x56],
+            245,
+        );
+        glass::blend_round(
+            bits,
+            stride,
+            w,
+            h,
+            (ox + 1, oy + 1, ox + card_w - 1, oy + card_h - 1),
+            7,
+            [0x1A, 0x1E, 0x24],
+            236,
+        );
+        // 底部色块小圆角方块
+        let sw_x = ox + pad;
+        let sw_y = oy + pad + grid + 6;
+        glass::blend_round(
+            bits,
+            stride,
+            w,
+            h,
+            (sw_x, sw_y, sw_x + 12, sw_y + 12),
+            3,
+            [255, 255, 255],
+            220,
+        );
+        glass::blend_round(
+            bits,
+            stride,
+            w,
+            h,
+            (sw_x + 1, sw_y + 1, sw_x + 11, sw_y + 11),
+            2,
+            rgb,
+            255,
+        );
+    }
 
-    let gx = ox + (card_w - 4 - box_side) / 2;
-    fill_rect(hdc, (gx, oy, gx + box_side, oy + box_side), [0, 0, 0]);
+    let gx = ox + pad;
+    let gy = oy + pad;
+    fill_rect(hdc, (gx, gy, gx + grid, gy + grid), [0, 0, 0]);
     SetStretchBltMode(hdc, COLORONCOLOR);
     StretchBlt(
         hdc,
         gx,
-        oy,
-        box_side,
-        box_side,
+        gy,
+        grid,
+        grid,
         app.canvas.dc,
         cx - N / 2,
         cy - N / 2,
@@ -3415,44 +3568,45 @@ unsafe fn magnifier(hdc: HDC, app: &App) {
         N,
         SRCCOPY,
     );
+    outline(hdc, (gx, gy, gx + grid, gy + grid), [0x38, 0x44, 0x54], 1);
 
-    // 中心十字准星与中心像素框
-    let cell = (gx + (N / 2) * Z, oy + (N / 2) * Z);
+    // 中心细十字 + 中心像素白黑双框（深浅底都清晰）
+    let cell_x = gx + (N / 2) * Z;
+    let cell_y = gy + (N / 2) * Z;
     outline(
         hdc,
-        (cell.0, cell.1, cell.0 + Z, cell.1 + Z),
+        (cell_x - 1, cell_y - 1, cell_x + Z + 1, cell_y + Z + 1),
+        [0x15, 0x5B, 0xD7],
+        1,
+    );
+    outline(
+        hdc,
+        (cell_x, cell_y, cell_x + Z, cell_y + Z),
         [255, 255, 255],
         1,
     );
 
-    let rgb = app.sample(cx, cy);
-    let info_y = oy + box_side + 6;
-    fill_rect(hdc, (ox + 2, info_y, ox + 18, info_y + 16), rgb);
-    outline(hdc, (ox + 2, info_y, ox + 18, info_y + 16), [255, 255, 255], 1);
-    let col_txt = format_color(rgb, app.picker_rgb_mode);
-    annotate::label(hdc, ox + 24, info_y + 1, &col_txt, 13, [241, 245, 250]);
-
-    let (sw, sh) = app
-        .sel
-        .or_else(|| app.anchor.map(|a| normalize(a, app.cursor)))
-        .or(app.win_hover)
-        .map(|s| (s.2 - s.0, s.3 - s.1))
-        .unwrap_or((0, 0));
-    let meta = format!(
-        "({},{})  {}×{}",
-        cx + app.origin.0,
-        cy + app.origin.1,
-        sw,
-        sh
-    );
-    annotate::label(hdc, ox + 2, info_y + 20, &meta, 12, [169, 183, 202]);
-    annotate::label(
+    // 底部两行透明文字：第一行色值，第二行坐标 + 快捷提示
+    let col_txt = if app.picker_rgb_mode {
+        format!("{},{},{}", rgb[0], rgb[1], rgb[2])
+    } else {
+        format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+    };
+    let row1_y = gy + grid + 4;
+    glass::caption(
         hdc,
-        ox + 2,
-        info_y + 35,
-        "C 复制色值 · Shift 切换",
+        (ox + pad + 16, row1_y, ox + card_w - pad, row1_y + 16),
+        &col_txt,
+        12,
+        [241, 245, 250],
+    );
+    let meta = format!("{},{} · C", cx + app.origin.0, cy + app.origin.1);
+    glass::caption(
+        hdc,
+        (ox + pad, row1_y + 16, ox + card_w - pad, row1_y + 30),
+        &meta,
         11,
-        [138, 182, 255],
+        [156, 170, 190],
     );
 }
 unsafe fn dim_rect(hdc: HDC, x0: i32, y0: i32, x1: i32, y1: i32, alpha: u8) {
@@ -3470,9 +3624,10 @@ unsafe fn dim_rect(hdc: HDC, x0: i32, y0: i32, x1: i32, y1: i32, alpha: u8) {
     AlphaBlend(hdc, x0, y0, x1 - x0, y1 - y0, src.dc, 0, 0, 1, 1, blend);
 }
 
-unsafe fn draw_selection_frame(hdc: HDC, rect: (i32, i32, i32, i32), app: &App) {
+unsafe fn draw_selection_frame(hdc: HDC, rect: (i32, i32, i32, i32), app: &mut App) {
     let (x0, y0, x1, y1) = rect;
-    let pen = CreatePen(PS_SOLID, 2, annotate::colorref(PALETTE[4]));
+    let blue = [0x26, 0x7A, 0xFF];
+    let pen = CreatePen(PS_SOLID, 2, annotate::colorref(blue));
     let old_pen = SelectObject(hdc, pen);
     let old_brush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
     Rectangle(hdc, x0, y0, x1, y1);
@@ -3480,16 +3635,53 @@ unsafe fn draw_selection_frame(hdc: HDC, rect: (i32, i32, i32, i32), app: &App) 
     SelectObject(hdc, old_pen);
     DeleteObject(pen);
 
-    let size = format!("{} × {}", x1 - x0, y1 - y0);
-    let label_y = if y0 >= 24 { y0 - 22 } else { y0 + 4 };
-    annotate::label(hdc, x0 + 2, label_y, &size, 14, [255, 255, 255]);
-
-    if app.phase == Phase::Selecting || (app.phase == Phase::Annotating && app.tool == Tool::Move)
+    // 左上角 PixPin 风格圆角胶囊：`694,322  595 × 273 px`
+    let badge = format!(
+        "{},{}  {} × {} px",
+        x0 + app.origin.0,
+        y0 + app.origin.1,
+        x1 - x0,
+        y1 - y0
+    );
+    let pill_w = (badge.len() as i32 * 7 + 18).max(96);
+    let pill_h = 24;
+    let pill_x = x0.clamp(6, (app.width - pill_w - 6).max(6));
+    let pill_y = if y0 >= pill_h + 8 {
+        y0 - pill_h - 6
+    } else {
+        (y0 + 6).min(app.height - pill_h - 6)
+    };
+    let (w, h, stride) = (app.width, app.height, app.back.stride);
     {
-        let brush = CreateSolidBrush(0x00FF_FFFF);
-        let old = SelectObject(hdc, brush);
+        let bits = app.back.bits_mut();
+        glass::blend_round(
+            bits,
+            stride,
+            w,
+            h,
+            (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
+            12,
+            [0x1E, 0x22, 0x28],
+            218,
+        );
+    }
+    glass::caption(
+        hdc,
+        (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
+        &badge,
+        12,
+        [242, 245, 250],
+    );
+
+    // 8 个 PixPin 风格圆形拖拽手柄（白描边 + 蓝色实心），任何工具下悬停边角都可直接缩放
+    if app.phase == Phase::Selecting || app.phase == Phase::Annotating {
+        let h_pen = CreatePen(PS_SOLID, 2, annotate::colorref([255, 255, 255]));
+        let h_brush = CreateSolidBrush(annotate::colorref(blue));
+        let old_p = SelectObject(hdc, h_pen);
+        let old_b = SelectObject(hdc, h_brush);
         let mx = (x0 + x1) / 2;
         let my = (y0 + y1) / 2;
+        let r = 4;
         for (cx, cy) in [
             (x0, y0),
             (mx, y0),
@@ -3500,10 +3692,12 @@ unsafe fn draw_selection_frame(hdc: HDC, rect: (i32, i32, i32, i32), app: &App) 
             (x0, y1),
             (x0, my),
         ] {
-            Rectangle(hdc, cx - 3, cy - 3, cx + 3, cy + 3);
+            Ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1);
         }
-        SelectObject(hdc, old);
-        DeleteObject(brush);
+        SelectObject(hdc, old_b);
+        SelectObject(hdc, old_p);
+        DeleteObject(h_brush);
+        DeleteObject(h_pen);
     }
 }
 

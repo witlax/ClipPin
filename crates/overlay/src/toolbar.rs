@@ -48,6 +48,18 @@ pub enum Opt {
     Inc,
     /// 调色板第 n 个；等于 `PALETTE.len()` 时是取色器抓到的自定义色
     Color(usize),
+    /// 矩形 / 椭圆：空心描边
+    ShapeHollow,
+    /// 矩形 / 椭圆：实心填充
+    ShapeFilled,
+    /// 马赛克工具：像素马赛克模式
+    MosaicPixel,
+    /// 马赛克工具：平滑高斯模糊模式
+    MosaicBlur,
+    /// 聚光灯：矩形高亮区域
+    SpotRect,
+    /// 聚光灯：椭圆高亮区域
+    SpotEllipse,
 }
 
 pub struct OptRow {
@@ -104,6 +116,12 @@ impl Btn {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
                 None => "取色器抓到的颜色".into(),
             },
+            Btn::Opt(Opt::ShapeHollow) => "空心描边".into(),
+            Btn::Opt(Opt::ShapeFilled) => "实心填充".into(),
+            Btn::Opt(Opt::MosaicPixel) => "像素马赛克".into(),
+            Btn::Opt(Opt::MosaicBlur) => "平滑模糊".into(),
+            Btn::Opt(Opt::SpotRect) => "矩形聚光灯".into(),
+            Btn::Opt(Opt::SpotEllipse) => "椭圆聚光灯".into(),
             Btn::Width(w) => {
                 if w > 0 {
                     "加粗  ]".into()
@@ -195,10 +213,12 @@ fn btn_of_key(key: &str) -> Option<Btn> {
         "move" => Some(tool(Tool::Move)),
         "rect" => Some(tool(Tool::Rect)),
         "ellipse" => Some(tool(Tool::Ellipse)),
+        "spotlight" => Some(tool(Tool::Spotlight)),
         "arrow" => Some(tool(Tool::Arrow)),
         "pen" => Some(tool(Tool::Pen)),
         "highlight" => Some(tool(Tool::Highlight)),
         "mosaic" => Some(tool(Tool::Mosaic)),
+        "eraser" => Some(tool(Tool::Eraser)),
         "text" => Some(tool(Tool::Text)),
         "number" => Some(tool(Tool::Number)),
         "picker" => Some(tool(Tool::Picker)),
@@ -217,21 +237,15 @@ fn btn_of_key(key: &str) -> Option<Btn> {
     }
 }
 
-/// 按配置顺序生成主栏按钮；开发构建（`debug_assertions`）强制显示全部功能。
+/// 按配置顺序生成主栏按钮；配置为空时回退到全部默认按钮。
 fn full_slots(keys: &[String]) -> Vec<Slot> {
-    let list: Vec<String> = if cfg!(debug_assertions) {
+    let list: Vec<String> = if keys.is_empty() {
         myco_core::config::TOOLBAR_ITEM_KEYS
             .iter()
             .map(|s| (*s).to_string())
             .collect()
     } else {
-        let mut v = keys.to_vec();
-        for key in myco_core::config::TOOLBAR_ITEM_KEYS {
-            if !v.iter().any(|k| k == key) {
-                v.push(key.to_string());
-            }
-        }
-        v
+        keys.to_vec()
     };
     let mut v: Vec<Slot> = list
         .iter()
@@ -250,7 +264,7 @@ fn full_slots(keys: &[String]) -> Vec<Slot> {
 }
 
 /// 窄屏折叠顺序：次要功能先收起；移动/复制/关闭永不移除。
-const FOLD_ORDER: [Btn; 16] = [
+const FOLD_ORDER: [Btn; 18] = [
     Btn::CollectFolder,
     Btn::CollectEmoji,
     Btn::Pin,
@@ -259,14 +273,16 @@ const FOLD_ORDER: [Btn; 16] = [
     Btn::Scroll,
     Btn::Redo,
     Btn::Undo,
+    Btn::Tool(12), // eraser
+    Btn::Tool(11), // spotlight
     Btn::Tool(9),  // picker
     Btn::Tool(8),  // number
     Btn::Tool(6),  // mosaic
     Btn::Tool(5),  // highlight
     Btn::Tool(4),  // pen
-    Btn::Tool(3),  // text
-    Btn::Tool(2),  // arrow
-    Btn::Tool(1),  // ellipse
+    Btn::Tool(3),  // arrow
+    Btn::Tool(7),  // text
+    Btn::Tool(2),  // ellipse
 ];
 
 fn required(btn: Btn) -> bool {
@@ -472,13 +488,20 @@ pub fn compute_layout(
         (group, prect, citems)
     });
 
-    // 次级设置行：标注工具选中才出现，胶囊条在主条下方居中。
+    // 次级设置行：标注工具选中才出现，胶囊条按当前工具动态决定控件（例如马赛克/聚光灯绝不显示颜色）。
     let opt = opt_slots(tool).map(|slot_defs| {
         let label = opt_label(tool, width_px);
-        let char_w = m.px(7.0);
-        let label_w = label.chars().count() as i32 * char_w + m.px(4.0);
+        let char_w = m.px(8.0);
+        let label_w = label.chars().count() as i32 * char_w + m.px(8.0);
+        let has_mode = slot_defs
+            .iter()
+            .any(|(b, _)| !matches!(b, Btn::Slider | Btn::Opt(Opt::Color(_))));
+        let has_color = slot_defs
+            .iter()
+            .any(|(b, _)| matches!(b, Btn::Opt(Opt::Color(_))));
+        let seps_count = (if has_mode { 1 } else { 0 }) + (if has_color { 1 } else { 0 });
         let content: i32 = slot_defs.iter().map(|(_, w)| m.px(*w)).sum();
-        let ow = pad + label_w + content + sep_w + pad;
+        let ow = pad + label_w + content + seps_count * sep_w + pad;
         let opt_h = m.px(OPT_H);
         let mut oy = by + bar_h + m.px(8.0);
         if oy + opt_h > wb - safe {
@@ -496,13 +519,19 @@ pub fn compute_layout(
         let mut label_rect = (x, oy, x + label_w, oy + opt_h);
         let _ = &mut label_rect;
         x += label_w;
-        for (i, (btn, w)) in slot_defs.iter().enumerate() {
-            if i == 1 {
-                // 滑杆与色点之间一条竖分隔线
+        let mut prev_group = 0u8; // 1=mode, 2=slider, 3=color
+        for (btn, w) in slot_defs {
+            let group = match btn {
+                Btn::Slider => 2,
+                Btn::Opt(Opt::Color(_)) => 3,
+                _ => 1,
+            };
+            if prev_group != 0 && group != prev_group {
                 x += sep_w;
             }
-            let wpx = m.px(*w);
-            items.push((*btn, (x, oy, x + wpx, oy + opt_h)));
+            prev_group = group;
+            let wpx = m.px(w);
+            items.push((btn, (x, oy, x + wpx, oy + opt_h)));
             x += wpx;
         }
         OptRow {
@@ -523,31 +552,46 @@ pub fn compute_layout(
 }
 
 fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
-    let on = matches!(
-        tool,
-        Tool::Rect
-            | Tool::Ellipse
-            | Tool::Arrow
-            | Tool::Pen
-            | Tool::Highlight
-            | Tool::Mosaic
-            | Tool::Text
-            | Tool::Number
-    );
-    if !on {
-        return None;
+    match tool {
+        Tool::Rect | Tool::Ellipse => {
+            let mut slots = vec![
+                (Btn::Opt(Opt::ShapeHollow), 44.0),
+                (Btn::Opt(Opt::ShapeFilled), 44.0),
+                (Btn::Slider, 52.0),
+            ];
+            for i in 0..PALETTE.len() {
+                slots.push((Btn::Opt(Opt::Color(i)), 32.0));
+            }
+            Some(slots)
+        }
+        Tool::Arrow | Tool::Pen | Tool::Highlight | Tool::Text | Tool::Number => {
+            let mut slots = vec![(Btn::Slider, 52.0)];
+            for i in 0..PALETTE.len() {
+                slots.push((Btn::Opt(Opt::Color(i)), 32.0));
+            }
+            Some(slots)
+        }
+        // 马赛克 / 模糊：只提供模式切换与强度滑杆，绝不显示颜色选择器
+        Tool::Mosaic => Some(vec![
+            (Btn::Opt(Opt::MosaicPixel), 50.0),
+            (Btn::Opt(Opt::MosaicBlur), 46.0),
+            (Btn::Slider, 64.0),
+        ]),
+        // 聚光灯：只提供形状切换与压暗强度滑杆，不显示颜色选择器
+        Tool::Spotlight => Some(vec![
+            (Btn::Opt(Opt::SpotRect), 46.0),
+            (Btn::Opt(Opt::SpotEllipse), 46.0),
+            (Btn::Slider, 64.0),
+        ]),
+        Tool::Move | Tool::Picker | Tool::Sticker | Tool::Eraser => None,
     }
-    // 滑杆占 44 DIP，后面 5 个色点各 32 DIP 命中区（视觉 16 DIP 圆点）。
-    let mut slots = vec![(Btn::Slider, 44.0)];
-    for i in 0..PALETTE.len() {
-        slots.push((Btn::Opt(Opt::Color(i)), 32.0));
-    }
-    Some(slots)
 }
 
 fn opt_label(tool: Tool, width_px: i32) -> String {
     match tool {
-        Tool::Text | Tool::Number => format!("字号 {} px", width_px + 12),
+        Tool::Text | Tool::Number => format!("字号 {}", width_px + 12),
+        Tool::Mosaic => format!("强度 {}", width_px),
+        Tool::Spotlight => format!("压暗 {}", width_px),
         _ => format!("{} px", width_px),
     }
 }
@@ -593,6 +637,8 @@ fn tool_icon(tool: Tool) -> char {
         Tool::Number => ico::NUMBER_1,
         Tool::Picker => ico::EYEDROPPER,
         Tool::Sticker => ico::SMILE,
+        Tool::Spotlight => ico::SUN,
+        Tool::Eraser => ico::TRASH,
     }
 }
 
@@ -970,24 +1016,59 @@ pub fn build(app: &App) -> Option<Draw> {
                 rgb: FG_DIM,
             });
         }
-        // 滑杆与色点之间一条竖线（Border 色）
-        if let Some((_, first_color)) = row
-            .items
-            .iter()
-            .find(|(b, _)| matches!(b, Btn::Opt(Opt::Color(_))))
-        {
-            let sx = first_color.0 - m.px(SEP_DIP) / 2;
-            d.tint(
-                (sx, r_o.1 + m.px(8.0), sx + 1, r_o.3 - m.px(8.0)),
-                0,
-                BORDER,
-                255,
-            );
+        // 模式按钮、滑杆、色点之间的分隔竖线
+        let mut prev_group = 0u8;
+        for (btn, r) in &row.items {
+            let group = match btn {
+                Btn::Slider => 2,
+                Btn::Opt(Opt::Color(_)) => 3,
+                _ => 1,
+            };
+            if prev_group != 0 && group != prev_group {
+                let sx = r.0 - m.px(SEP_DIP) / 2;
+                d.tint(
+                    (sx, r_o.1 + m.px(8.0), sx + 1, r_o.3 - m.px(8.0)),
+                    0,
+                    BORDER,
+                    255,
+                );
+            }
+            prev_group = group;
         }
         for (btn, r) in &row.items {
             let hovered = app.hover == Some(*btn);
             let c = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
             match btn {
+                Btn::Opt(
+                    mode @ (Opt::ShapeHollow
+                    | Opt::ShapeFilled
+                    | Opt::MosaicPixel
+                    | Opt::MosaicBlur
+                    | Opt::SpotRect
+                    | Opt::SpotEllipse),
+                ) => {
+                    let (active, text) = match mode {
+                        Opt::ShapeHollow => (!app.shape_filled, "空心"),
+                        Opt::ShapeFilled => (app.shape_filled, "实心"),
+                        Opt::MosaicPixel => (!app.mosaic_blur, "马赛克"),
+                        Opt::MosaicBlur => (app.mosaic_blur, "模糊"),
+                        Opt::SpotRect => (!app.spotlight_round, "矩形"),
+                        Opt::SpotEllipse => (app.spotlight_round, "椭圆"),
+                        _ => (false, ""),
+                    };
+                    let pill = (r.0 + m.px(2.0), r.1 + m.px(5.0), r.2 - m.px(2.0), r.3 - m.px(5.0));
+                    if active {
+                        d.tint(pill, m.px(6.0), SELECTED_FILL, 255);
+                    } else if hovered {
+                        d.tint(pill, m.px(6.0), [0, 0, 0], 14);
+                    }
+                    d.texts.push(Text {
+                        rect: pill,
+                        body: text.to_owned(),
+                        size: m.px(12.0),
+                        rgb: if active || hovered { ACCENT } else { FG },
+                    });
+                }
                 Btn::Slider => {
                     // 浅色轨道 + 已填充段 + 主色圆形滑块
                     let margin = m.px(6.0);
@@ -1513,5 +1594,41 @@ mod tests {
                 "GDI face mismatch: {got:?}"
             );
         }
+    }
+
+    #[test]
+    fn toolbar_opt_row_hides_colors_for_mosaic_spotlight_and_eraser() {
+        let rect_opts = opt_slots(Tool::Rect).expect("矩形应显示参数行");
+        assert!(
+            rect_opts.iter().any(|(b, _)| matches!(b, Btn::Opt(Opt::Color(_)))),
+            "矩形应包含颜色选择"
+        );
+        assert!(rect_opts.iter().any(|(b, _)| *b == Btn::Opt(Opt::ShapeHollow)));
+        assert!(rect_opts.iter().any(|(b, _)| *b == Btn::Opt(Opt::ShapeFilled)));
+
+        let mosaic_opts = opt_slots(Tool::Mosaic).expect("马赛克应显示模式与强度行");
+        assert!(
+            !mosaic_opts
+                .iter()
+                .any(|(b, _)| matches!(b, Btn::Opt(Opt::Color(_)))),
+            "切换到马赛克后绝不能显示颜色选择"
+        );
+        assert!(mosaic_opts.iter().any(|(b, _)| *b == Btn::Opt(Opt::MosaicPixel)));
+        assert!(mosaic_opts.iter().any(|(b, _)| *b == Btn::Opt(Opt::MosaicBlur)));
+        assert!(mosaic_opts.iter().any(|(b, _)| *b == Btn::Slider));
+
+        let spot_opts = opt_slots(Tool::Spotlight).expect("聚光灯应显示形状与压暗行");
+        assert!(
+            !spot_opts
+                .iter()
+                .any(|(b, _)| matches!(b, Btn::Opt(Opt::Color(_)))),
+            "聚光灯不显示颜色选择"
+        );
+        assert!(spot_opts.iter().any(|(b, _)| *b == Btn::Opt(Opt::SpotRect)));
+        assert!(spot_opts.iter().any(|(b, _)| *b == Btn::Opt(Opt::SpotEllipse)));
+
+        assert!(opt_slots(Tool::Eraser).is_none(), "橡皮擦不显示参数行");
+        assert!(opt_slots(Tool::Move).is_none(), "移动选区不显示参数行");
+        assert!(opt_slots(Tool::Picker).is_none(), "取色器不显示参数行");
     }
 }

@@ -6,11 +6,11 @@
 use myco_capture::dib::Dib;
 use windows_sys::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    AlphaBlend, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
+    AlphaBlend, BitBlt, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
     GetStockObject, LineTo, MoveToEx, Polygon, Polyline, Rectangle, SelectObject, SetBkMode,
     SetTextColor, TextOutW, AC_SRC_ALPHA, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_TOP, DT_WORDBREAK, FW_BOLD, HDC,
-    HOLLOW_BRUSH, OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+    HOLLOW_BRUSH, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,10 +29,14 @@ pub enum Tool {
     Picker,
     /// 表情贴纸：把表情包里的 PNG 贴到截图上。
     Sticker,
+    /// 聚光灯（PixPin 特色）：高亮框选区域，压暗选区内其余部分。
+    Spotlight,
+    /// 橡皮擦：点击或划过已有标注直接擦除。
+    Eraser,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 13] = [
         Tool::Move,
         Tool::Rect,
         Tool::Ellipse,
@@ -44,6 +48,8 @@ impl Tool {
         Tool::Number,
         Tool::Picker,
         Tool::Sticker,
+        Tool::Spotlight,
+        Tool::Eraser,
     ];
 
     pub fn label(self) -> &'static str {
@@ -54,11 +60,13 @@ impl Tool {
             Tool::Arrow => "箭头",
             Tool::Pen => "画笔",
             Tool::Highlight => "高亮",
-            Tool::Mosaic => "马赛克",
+            Tool::Mosaic => "马赛克 / 模糊",
             Tool::Text => "文字",
             Tool::Number => "序号",
             Tool::Picker => "取色",
             Tool::Sticker => "表情贴纸",
+            Tool::Spotlight => "聚光灯",
+            Tool::Eraser => "橡皮擦",
         }
     }
 }
@@ -99,6 +107,12 @@ pub struct Shape {
     pub text: String,
     /// 贴纸像素（仅 `Tool::Sticker` 有值）。
     pub sticker: Option<Sticker>,
+    /// 矩形/椭圆是否实心填充。
+    pub filled: bool,
+    /// 马赛克工具：false = 像素马赛克，true = 平滑高斯模糊。
+    pub blur: bool,
+    /// 聚光灯工具：false = 矩形，true = 椭圆。
+    pub round_spotlight: bool,
 }
 
 impl Shape {
@@ -112,6 +126,9 @@ impl Shape {
             width,
             text: String::new(),
             sticker: None,
+            filled: false,
+            blur: false,
+            round_spotlight: false,
         }
     }
 
@@ -167,8 +184,8 @@ impl Shape {
             Tool::Text => self.draw_text(hdc, offset),
             Tool::Number => self.draw_number(hdc, offset),
             Tool::Sticker => self.draw_sticker(hdc, offset),
-            // 取色器不留痕
-            Tool::Picker | Tool::Move => {}
+            // 聚光灯统一在 draw_spotlights 层渲染；取色器/移动/橡皮擦不直接落图形
+            Tool::Picker | Tool::Move | Tool::Spotlight | Tool::Eraser => {}
         }
     }
 
@@ -197,14 +214,43 @@ impl Shape {
     unsafe fn draw_box(&self, hdc: HDC, offset: (i32, i32)) {
         let pen = CreatePen(PS_SOLID, self.width, colorref(self.color));
         let old_pen = SelectObject(hdc, pen);
-        let old_brush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
-        let (x0, y0, x1, y1) = (self.a.0.min(self.b.0), self.a.1.min(self.b.1), self.a.0.max(self.b.0), self.a.1.max(self.b.1));
-        if self.tool == Tool::Rect {
-            Rectangle(hdc, x0 - offset.0, y0 - offset.1, x1 - offset.0, y1 - offset.1);
+        let fill_brush = if self.filled {
+            CreateSolidBrush(colorref(self.color))
         } else {
-            Ellipse(hdc, x0 - offset.0, y0 - offset.1, x1 - offset.0, y1 - offset.1);
+            std::ptr::null_mut()
+        };
+        let old_brush = if self.filled {
+            SelectObject(hdc, fill_brush)
+        } else {
+            SelectObject(hdc, GetStockObject(HOLLOW_BRUSH))
+        };
+        let (x0, y0, x1, y1) = (
+            self.a.0.min(self.b.0),
+            self.a.1.min(self.b.1),
+            self.a.0.max(self.b.0),
+            self.a.1.max(self.b.1),
+        );
+        if self.tool == Tool::Rect {
+            Rectangle(
+                hdc,
+                x0 - offset.0,
+                y0 - offset.1,
+                x1 - offset.0,
+                y1 - offset.1,
+            );
+        } else {
+            Ellipse(
+                hdc,
+                x0 - offset.0,
+                y0 - offset.1,
+                x1 - offset.0,
+                y1 - offset.1,
+            );
         }
         SelectObject(hdc, old_brush);
+        if !fill_brush.is_null() {
+            DeleteObject(fill_brush);
+        }
         SelectObject(hdc, old_pen);
         DeleteObject(pen);
     }
@@ -256,13 +302,17 @@ impl Shape {
     }
 
     unsafe fn draw_mosaic(&self, hdc: HDC, offset: (i32, i32), sample: &dyn Fn(i32, i32) -> [u8; 3]) {
+        if self.blur {
+            self.draw_blur(hdc, offset, sample);
+            return;
+        }
         let (x0, y0, x1, y1) = (
             self.a.0.min(self.b.0),
             self.a.1.min(self.b.1),
             self.a.0.max(self.b.0),
             self.a.1.max(self.b.1),
         );
-        let block = (self.width * 4).clamp(8, 24);
+        let block = (self.width * 3 + 4).clamp(6, 36);
         let mut y = y0;
         while y < y1 {
             let mut x = x0;
@@ -275,7 +325,13 @@ impl Shape {
                 // 画笔同色，避免块之间有 1px 缝
                 let pen = CreatePen(PS_SOLID, 1, colorref(rgb));
                 let old_pen = SelectObject(hdc, pen);
-                Rectangle(hdc, x - offset.0, y - offset.1, x - offset.0 + w, y - offset.1 + h);
+                Rectangle(
+                    hdc,
+                    x - offset.0,
+                    y - offset.1,
+                    x - offset.0 + w,
+                    y - offset.1 + h,
+                );
                 SelectObject(hdc, old_pen);
                 DeleteObject(pen);
                 SelectObject(hdc, old);
@@ -284,6 +340,69 @@ impl Shape {
             }
             y += block;
         }
+    }
+
+    /// 平滑模糊（两遍可分离盒式滤波，近似高斯模糊）。
+    unsafe fn draw_blur(&self, hdc: HDC, offset: (i32, i32), sample: &dyn Fn(i32, i32) -> [u8; 3]) {
+        let (x0, y0, x1, y1) = (
+            self.a.0.min(self.b.0),
+            self.a.1.min(self.b.1),
+            self.a.0.max(self.b.0),
+            self.a.1.max(self.b.1),
+        );
+        let w = (x1 - x0) as usize;
+        let h = (y1 - y0) as usize;
+        if w < 2 || h < 2 {
+            return;
+        }
+        // 大区域降采样后再模糊，拖框时保持流畅
+        let step = ((w.max(h) / 480) + 1).min(4);
+        let sw = w.div_ceil(step);
+        let sh = h.div_ceil(step);
+        let mut rgb = vec![0u8; sw * sh * 3];
+        for sy in 0..sh {
+            let py = y0 + (sy * step).min(h - 1) as i32;
+            for sx in 0..sw {
+                let px = x0 + (sx * step).min(w - 1) as i32;
+                let c = sample(px, py);
+                let o = (sy * sw + sx) * 3;
+                rgb[o] = c[0];
+                rgb[o + 1] = c[1];
+                rgb[o + 2] = c[2];
+            }
+        }
+        let radius = ((self.width * 2) as usize / step).clamp(2, 22);
+        box_blur_rgb(&mut rgb, sw, sh, radius);
+        box_blur_rgb(&mut rgb, sw, sh, radius);
+
+        let Ok(mut dib) = Dib::new(w as u32, h as u32) else {
+            return;
+        };
+        let stride = dib.stride;
+        let bits = dib.bits_mut();
+        for y in 0..h {
+            let sy = (y / step).min(sh - 1);
+            for x in 0..w {
+                let sx = (x / step).min(sw - 1);
+                let so = (sy * sw + sx) * 3;
+                let doff = y * stride + x * 4;
+                bits[doff] = rgb[so + 2];
+                bits[doff + 1] = rgb[so + 1];
+                bits[doff + 2] = rgb[so];
+                bits[doff + 3] = 255;
+            }
+        }
+        BitBlt(
+            hdc,
+            x0 - offset.0,
+            y0 - offset.1,
+            w as i32,
+            h as i32,
+            dib.dc,
+            0,
+            0,
+            SRCCOPY,
+        );
     }
 
     unsafe fn draw_text(&self, hdc: HDC, offset: (i32, i32)) {
@@ -466,9 +585,206 @@ pub fn text_in_rect(hdc: HDC, rect: RECT, text: &str, size: i32, color: [u8; 3])
     }
 }
 
+/// 可分离盒式模糊（水平 + 垂直两遍），用于马赛克工具的「平滑模糊」模式。
+fn box_blur_rgb(rgb: &mut [u8], w: usize, h: usize, radius: usize) {
+    if w == 0 || h == 0 || radius == 0 {
+        return;
+    }
+    let mut tmp = vec![0u8; rgb.len()];
+    // 水平一遍
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius + 1).min(w);
+            let count = (x1 - x0) as u32;
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for ix in x0..x1 {
+                let o = (row + ix) * 3;
+                r += rgb[o] as u32;
+                g += rgb[o + 1] as u32;
+                b += rgb[o + 2] as u32;
+            }
+            let dst = (row + x) * 3;
+            tmp[dst] = (r / count) as u8;
+            tmp[dst + 1] = (g / count) as u8;
+            tmp[dst + 2] = (b / count) as u8;
+        }
+    }
+    // 垂直一遍
+    for y in 0..h {
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius + 1).min(h);
+        let count = (y1 - y0) as u32;
+        for x in 0..w {
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for iy in y0..y1 {
+                let o = (iy * w + x) * 3;
+                r += tmp[o] as u32;
+                g += tmp[o + 1] as u32;
+                b += tmp[o + 2] as u32;
+            }
+            let dst = (y * w + x) * 3;
+            rgb[dst] = (r / count) as u8;
+            rgb[dst + 1] = (g / count) as u8;
+            rgb[dst + 2] = (b / count) as u8;
+        }
+    }
+}
+
+/// 屏幕点 `(px, py)` 是否落在某个聚光灯高亮窗口内部。
+pub fn spotlight_contains(shape: &Shape, px: i32, py: i32) -> bool {
+    let x0 = shape.a.0.min(shape.b.0);
+    let y0 = shape.a.1.min(shape.b.1);
+    let x1 = shape.a.0.max(shape.b.0);
+    let y1 = shape.a.1.max(shape.b.1);
+    if x1 <= x0 || y1 <= y0 || px < x0 || px >= x1 || py < y0 || py >= y1 {
+        return false;
+    }
+    if !shape.round_spotlight {
+        return true;
+    }
+    let rx = (x1 - x0) as f32 * 0.5;
+    let ry = (y1 - y0) as f32 * 0.5;
+    let cx = x0 as f32 + rx;
+    let cy = y0 as f32 + ry;
+    let nx = (px as f32 + 0.5 - cx) / rx.max(0.5);
+    let ny = (py as f32 + 0.5 - cy) / ry.max(0.5);
+    nx * nx + ny * ny <= 1.0
+}
+
+/// 聚光灯层：只要存在任意 `Tool::Spotlight` 图元，就把选区里聚光灯外的像素压暗，
+/// 并在每个聚光灯区域外描一圈柔和亮边（实时预览与最终导出共用同一函数）。
+pub unsafe fn draw_spotlights(
+    hdc: HDC,
+    sel: (i32, i32, i32, i32),
+    offset: (i32, i32),
+    shapes: &[Shape],
+    draft: Option<&Shape>,
+) {
+    let spots: Vec<&Shape> = shapes
+        .iter()
+        .chain(draft)
+        .filter(|s| {
+            s.tool == Tool::Spotlight
+                && (s.b.0 - s.a.0).abs() > 1
+                && (s.b.1 - s.a.1).abs() > 1
+        })
+        .collect();
+    if spots.is_empty() {
+        return;
+    }
+    let (sx0, sy0, sx1, sy1) = sel;
+    let w = (sx1 - sx0).max(1) as u32;
+    let h = (sy1 - sy0).max(1) as u32;
+    // 用最后一个聚光灯的强度（width 1..12 → alpha 60..210）控制遮罩浓度
+    let strength = spots.last().map(|s| s.width).unwrap_or(5).clamp(1, 12);
+    let dim_alpha = (60 + strength * 12).min(210) as u8;
+
+    if let Ok(mut mask) = Dib::new(w, h) {
+        let stride = mask.stride;
+        let bits = mask.bits_mut();
+        for ly in 0..h as i32 {
+            let py = sy0 + ly;
+            let row = ly as usize * stride;
+            for lx in 0..w as i32 {
+                let px = sx0 + lx;
+                let lit = spots.iter().any(|s| spotlight_contains(s, px, py));
+                let o = row + lx as usize * 4;
+                if lit {
+                    bits[o] = 0;
+                    bits[o + 1] = 0;
+                    bits[o + 2] = 0;
+                    bits[o + 3] = 0;
+                } else {
+                    // 预乘纯黑遮罩：RGB=0, A=dim_alpha
+                    bits[o] = 0;
+                    bits[o + 1] = 0;
+                    bits[o + 2] = 0;
+                    bits[o + 3] = dim_alpha;
+                }
+            }
+        }
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        AlphaBlend(
+            hdc,
+            sx0 - offset.0,
+            sy0 - offset.1,
+            w as i32,
+            h as i32,
+            mask.dc,
+            0,
+            0,
+            w as i32,
+            h as i32,
+            blend,
+        );
+    }
+
+    // 给每个聚光灯区域画一圈精致的 1px 亮白边
+    let pen = CreatePen(PS_SOLID, 1, colorref([255, 255, 255]));
+    let old_pen = SelectObject(hdc, pen);
+    let old_brush = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+    for s in spots {
+        let (x0, y0, x1, y1) = (
+            s.a.0.min(s.b.0) - offset.0,
+            s.a.1.min(s.b.1) - offset.1,
+            s.a.0.max(s.b.0) - offset.0,
+            s.a.1.max(s.b.1) - offset.1,
+        );
+        if s.round_spotlight {
+            Ellipse(hdc, x0, y0, x1, y1);
+        } else {
+            Rectangle(hdc, x0, y0, x1, y1);
+        }
+    }
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotate_box_blur_smooths_sharp_edge() {
+        let (w, h) = (16, 8);
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in (w / 2)..w {
+                let o = (y * w + x) * 3;
+                rgb[o] = 240;
+                rgb[o + 1] = 240;
+                rgb[o + 2] = 240;
+            }
+        }
+        box_blur_rgb(&mut rgb, w, h, 3);
+        let mid_left = rgb[(4 * w + 7) * 3];
+        let mid_right = rgb[(4 * w + 8) * 3];
+        assert!(mid_left > 20 && mid_left < 220, "左边缘应平滑过渡: {mid_left}");
+        assert!(mid_right > 20 && mid_right < 220, "右边缘应平滑过渡: {mid_right}");
+    }
+
+    #[test]
+    fn annotate_spotlight_cutout_excludes_rect_and_ellipse() {
+        let mut r = Shape::new(Tool::Spotlight, (10, 10), [0, 0, 0], 5);
+        r.b = (30, 30);
+        r.round_spotlight = false;
+        assert!(spotlight_contains(&r, 20, 20));
+        assert!(!spotlight_contains(&r, 5, 20));
+
+        let mut e = Shape::new(Tool::Spotlight, (10, 10), [0, 0, 0], 5);
+        e.b = (30, 30);
+        e.round_spotlight = true;
+        assert!(spotlight_contains(&e, 20, 20));
+        assert!(!spotlight_contains(&e, 11, 11), "椭圆四角应在遮罩内");
+    }
 
     fn sticker(w: u32, h: u32) -> Shape {
         let mut s = Shape::new(Tool::Sticker, (100, 100), [0, 0, 0], 3);
@@ -499,8 +815,12 @@ mod tests {
 
     #[test]
     fn tool_all_contains_sticker() {
-        assert_eq!(Tool::ALL.len(), 11);
+        assert_eq!(Tool::ALL.len(), 13);
         assert!(Tool::ALL.contains(&Tool::Sticker));
+        assert!(Tool::ALL.contains(&Tool::Spotlight));
+        assert!(Tool::ALL.contains(&Tool::Eraser));
         assert_eq!(Tool::Sticker.label(), "表情贴纸");
+        assert_eq!(Tool::Spotlight.label(), "聚光灯");
+        assert_eq!(Tool::Eraser.label(), "橡皮擦");
     }
 }

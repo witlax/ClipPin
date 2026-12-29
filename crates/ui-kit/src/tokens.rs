@@ -144,8 +144,10 @@ impl Metrics {
     pub const FONT_SECONDARY: f32 = 12.0;
     pub const FONT_TITLE: f32 = 16.0;
 
-    pub const PANEL_MIN_W: f32 = 480.0;
-    pub const PANEL_MIN_H: f32 = 520.0;
+    pub const PANEL_MIN_W: f32 = 320.0;
+    pub const PANEL_MIN_H: f32 = 380.0;
+    pub const PANEL_DEFAULT_W: f32 = 400.0;
+    pub const PANEL_DEFAULT_H: f32 = 500.0;
 
     pub const TOOLBAR_H: f32 = 44.0;
     pub const TOOLBAR_OPT_H: f32 = 36.0;
@@ -259,7 +261,11 @@ mod tokens_tests {
             ),
             (16.0, 14.0, 12.0)
         );
-        assert_eq!((Metrics::PANEL_MIN_W, Metrics::PANEL_MIN_H), (480.0, 520.0));
+        assert_eq!((Metrics::PANEL_MIN_W, Metrics::PANEL_MIN_H), (320.0, 380.0));
+        assert_eq!(
+            (Metrics::PANEL_DEFAULT_W, Metrics::PANEL_DEFAULT_H),
+            (400.0, 500.0)
+        );
     }
 
     #[test]
