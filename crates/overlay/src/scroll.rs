@@ -1,29 +1,30 @@
-//! 滚动长截图核心算法：抗 ClearType / 留白 / 粘性顶栏与底栏的 SAD 模板匹配拼接，
-//! 以及长截图完成后的交互式剪裁坐标映射。
+//! 滚动长截图核心算法：抗 ClearType / 稀疏白底文档 / 滚动条干扰 / 粘性顶底栏的
+//! 活跃行加权 SAD 模板匹配拼接，以及长截图完成后的交互式剪裁坐标映射。
 
 /// 像素行比较时屏蔽右侧滚动条的宽度（像素）。
 fn match_width(width: usize) -> usize {
     if width > 96 {
-        width - 20
+        width - 22
     } else {
         width
     }
 }
 
-/// 计算单行在 `[0..mw)` 内的水平边缘能量（区分真实文字/图像行与纯白留白行）。
+/// 计算单行在 `[0..mw)` 内的水平边缘能量（区分真实文字/图像行与纯色留白行）。
 fn row_energy(buf: &[u8], y: usize, mw: usize, stride: usize) -> u32 {
     let base = y * stride;
-    if base + mw * 4 > buf.len() || mw < 8 {
+    if base + mw * 4 > buf.len() || mw < 6 {
         return 0;
     }
+    let step = if mw > 160 { 2 } else { 1 };
     let mut sum = 0u32;
     let mut prev_luma = luma(buf, base);
-    let mut x = 4;
+    let mut x = step;
     while x < mw {
         let cur = luma(buf, base + x * 4);
         sum += cur.abs_diff(prev_luma) as u32;
         prev_luma = cur;
-        x += 4;
+        x += step;
     }
     sum
 }
@@ -37,34 +38,104 @@ fn luma(buf: &[u8], off: usize) -> u8 {
     ((r * 77 + g * 150 + b * 29) >> 8) as u8
 }
 
-/// 判断两行是否几乎相同（允许 ±3 以内的 ClearType / 轻微抗锯齿波动）。
+/// 统计两帧在内容区（排除右侧滚动条）中变化超过阈值的像素比例（0.0..=1.0）。
+/// 即使页面 95% 是纯白底色、只有几行短文字滚动，也能稳定检出变化，同时过滤闪烁光标。
+pub fn frame_diff_ratio(
+    a: &[u8],
+    b: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+) -> f32 {
+    let mw = match_width(width);
+    if mw == 0 || height == 0 {
+        return 0.0;
+    }
+    let step_x = if mw > 200 { 4 } else { 1 };
+    let step_y = if height > 200 { 2 } else { 1 };
+    let mut changed = 0u32;
+    let mut total = 0u32;
+    let mut y = 0;
+    while y < height {
+        let base = y * stride;
+        if base + mw * 4 > a.len() || base + mw * 4 > b.len() {
+            break;
+        }
+        let mut x = 0;
+        while x < mw {
+            let o = base + x * 4;
+            let d = a[o].abs_diff(b[o]) as u32
+                + a[o + 1].abs_diff(b[o + 1]) as u32
+                + a[o + 2].abs_diff(b[o + 2]) as u32;
+            if d > 20 {
+                changed += 1;
+            }
+            total += 1;
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if total == 0 {
+        0.0
+    } else {
+        changed as f32 / total as f32
+    }
+}
+
+/// 判断两行是否几乎相同（同时校验平均差 <= 2.5 且显著差异像素比例 <= 1%，
+/// 防止宽白底页面上一两个短词被平均差稀释成“相同行”）。
 fn rows_similar(a: &[u8], b: &[u8], y: usize, mw: usize, stride: usize) -> bool {
     let base = y * stride;
     if base + mw * 4 > a.len() || base + mw * 4 > b.len() || mw == 0 {
         return false;
     }
-    let step = if mw > 160 { 4 } else { 1 };
-    let mut diff = 0u32;
-    let mut count = 0u32;
+    let step = if mw > 640 { 2 } else { 1 };
+    let mut sum = 0u32;
+    let mut diff_px = 0u32;
+    let mut px_cnt = 0u32;
     let mut x = 0;
     while x < mw {
         let o = base + x * 4;
-        diff += a[o].abs_diff(b[o]) as u32
+        let d = a[o].abs_diff(b[o]) as u32
             + a[o + 1].abs_diff(b[o + 1]) as u32
             + a[o + 2].abs_diff(b[o + 2]) as u32;
-        count += 3;
+        sum += d;
+        if d > 24 {
+            diff_px += 1;
+        }
+        px_cnt += 1;
         x += step;
     }
-    count > 0 && (diff as f32 / count as f32) <= 2.5
+    if px_cnt == 0 {
+        return false;
+    }
+    let mad = sum as f32 / (px_cnt * 3) as f32;
+    let max_bad = (px_cnt / 120).max(2);
+    mad <= 2.5 && diff_px <= max_bad
+}
+
+/// 判断区间 `[y0..y1)` 是否真的包含视觉细节（非纯白留白带），防止误把空白页边距当成粘性顶/底栏。
+fn band_has_detail(buf: &[u8], y0: usize, y1: usize, mw: usize, stride: usize) -> bool {
+    let thresh = (mw / 12).max(8) as u32;
+    for y in y0..y1 {
+        if row_energy(buf, y, mw, stride) >= thresh {
+            return true;
+        }
+    }
+    false
 }
 
 /// 两帧顶部固定不动的粘性顶栏行数（例如浏览器地址栏/应用标题栏）。
+/// 若顶部相同区域只是纯色留白（无视觉细节），返回 0，避免把文档上边距误判为固定顶栏。
 pub fn leading_equal_rows(a: &[u8], b: &[u8], width: usize, height: usize, stride: usize) -> usize {
     let mw = match_width(width);
     let cap = height / 2;
     let mut n = 0;
     while n < cap && rows_similar(a, b, n, mw, stride) {
         n += 1;
+    }
+    if n == 0 || !band_has_detail(a, 0, n, mw, stride) {
+        return 0;
     }
     n
 }
@@ -85,41 +156,22 @@ pub fn trailing_equal_rows(a: &[u8], b: &[u8], width: usize, height: usize, stri
     if n == 0 {
         return 0;
     }
-    // 检查该底栏区域内是否确实包含视觉细节（非纯白空白段落间距）
-    let samples = (mw / 4).max(1) as u32;
-    let mut has_detail = false;
-    for k in 0..n {
-        let y = height - 1 - k;
-        if row_energy(a, y, mw, stride) >= samples {
-            has_detail = true;
-            break;
-        }
+    let top_y = height - n;
+    if band_has_detail(a, top_y, height, mw, stride) {
+        n
+    } else {
+        0
     }
-    if !has_detail {
-        // 也检查底栏内部是否有明显的垂直色差（比如纯灰状态栏与白底正文交界）
-        let top_y = height - n;
-        if top_y > 0 && row_pair_mad(a, a, top_y - 1, top_y, mw, stride) >= 10.0 {
-            has_detail = true;
-        }
-    }
-    if has_detail { n } else { 0 }
 }
 
 /// 计算单行 `a[ya]` 与 `b[yb]` 之间的平均绝对 RGB 差（0..255）。
-fn row_pair_mad(
-    a: &[u8],
-    b: &[u8],
-    ya: usize,
-    yb: usize,
-    mw: usize,
-    stride: usize,
-) -> f32 {
+fn row_pair_mad(a: &[u8], b: &[u8], ya: usize, yb: usize, mw: usize, stride: usize) -> f32 {
     let ba = ya * stride;
     let bb = yb * stride;
     if ba + mw * 4 > a.len() || bb + mw * 4 > b.len() || mw == 0 {
         return 255.0;
     }
-    let step = if mw > 160 { 4 } else { 1 };
+    let step = if mw > 640 { 4 } else if mw > 240 { 2 } else { 1 };
     let mut sum = 0u32;
     let mut cnt = 0u32;
     let mut x = 0;
@@ -158,9 +210,10 @@ fn strip_mad(
     sum / rows.max(1) as f32
 }
 
-/// 基于「高纹理锚点条带 + 全重叠区校验」求纵向向下滚动的像素位移 `s`（`prev[y+s] ≈ next[y]`）。
+/// 基于「高纹理锚点条带 + 活跃行精验」求纵向向下滚动的像素位移 `s`（`prev[y+s] ≈ next[y]`）。
 ///
-/// 返回 `0` 表示未滚动或无法高置信对齐（绝不胡乱拼接导致断层/错行）。
+/// 在稀疏白底网页/聊天窗口上专门按非留白活跃行打分，杜绝被大面积纯白底色稀释误判。
+/// 返回 `0` 表示未滚动或无法高置信对齐。
 pub fn find_vertical_shift(
     prev: &[u8],
     next: &[u8],
@@ -178,26 +231,26 @@ pub fn find_vertical_shift(
     }
     let vh = bot - top;
 
-    // 先判断 shift=0：如果内容区几乎完全没变，直接返回 0
-    let zero_mad = full_overlap_mad(prev, next, top, bot, 0, mw, stride);
-    if zero_mad <= 2.2 {
+    // 像素级变化检测：真正几乎没动才提前返回（不会像全图平均 MAD 那样误杀稀疏文字页）
+    if frame_diff_ratio(prev, next, width, height, stride) < 0.0012 {
         return 0;
     }
 
-    // 预计算每行水平纹理能量，避开纯白留白带挑选最稳的锚点条带
+    // 计算每行水平纹理能量，挑选文字/图像最密集的锚点条带（避开纯白留白带）
     let energies: Vec<u32> = (0..height)
         .map(|y| row_energy(prev, y, mw, stride))
         .collect();
-    let strip_h = (vh / 5).clamp(20, 44).min(vh - 8);
+    let max_e = energies[top..bot].iter().copied().max().unwrap_or(0);
+    let active_thresh = (max_e / 8).max((mw / 16) as u32).max(4);
 
-    // 优先在 prev 下半区选高能量锚点（这样即使一次滚了 70% 屏高，锚点依然留在 next 上半区里）
+    let strip_h = (vh / 5).clamp(20, 44).min(vh - 10);
     let mut best_ay = bot - strip_h;
-    let mut best_score = 0.0f64;
+    let mut best_score = -1.0f64;
     let ay_min = top + 4;
     let ay_max = bot - strip_h;
     for ay in ay_min..=ay_max {
         let e_sum: u32 = energies[ay..ay + strip_h].iter().copied().sum();
-        // 靠下位置轻微加权，覆盖更大滚幅
+        // 靠下区域轻微加权，确保一次滚 60%~75% 屏高时锚点仍留在 next 上半区内
         let pos_weight = 0.65 + 0.35 * ((ay - ay_min) as f64 / (ay_max - ay_min).max(1) as f64);
         let score = e_sum as f64 * pos_weight;
         if score > best_score {
@@ -212,39 +265,106 @@ pub fn find_vertical_shift(
         return 0;
     }
     let step_y = if strip_h >= 24 { 2 } else { 1 };
-    let mut top_candidates: Vec<(usize, f32)> = Vec::with_capacity(8);
+    let mut top_candidates: Vec<(usize, f32)> = Vec::with_capacity(12);
     for s in 4..=max_shift {
         let ny = best_ay - s;
         let mad = strip_mad(prev, next, best_ay, ny, strip_h, mw, stride, step_y);
-        if top_candidates.len() < 8 {
+        if top_candidates.len() < 12 {
             top_candidates.push((s, mad));
             top_candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-        } else if mad < top_candidates[7].1 {
-            top_candidates[7] = (s, mad);
+        } else if mad < top_candidates[11].1 {
+            top_candidates[11] = (s, mad);
             top_candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
         }
     }
 
-    // 在整个重叠区域 [top+s .. bot) vs [top .. bot-s) 上精验 Top-8 候选，取全局最低误差
+    // 在整个重叠区域上同时评估「活跃行误差 + 全重叠行误差」，取最精确位移
     let mut best_s = 0usize;
+    let mut best_score_err = f32::MAX;
+    let mut best_active = f32::MAX;
     let mut best_full = f32::MAX;
     for (s, _) in top_candidates {
-        // 精微调 ±1px 防止步长误差
         for cand in s.saturating_sub(1).max(4)..=(s + 1).min(max_shift) {
             let full = full_overlap_mad(prev, next, top, bot, cand, mw, stride);
-            if full < best_full {
+            let active = active_overlap_mad(
+                prev,
+                next,
+                &energies,
+                active_thresh,
+                top,
+                bot,
+                cand,
+                mw,
+                stride,
+            );
+            let combined = active * 0.7 + full * 0.3;
+            if combined < best_score_err {
+                best_score_err = combined;
+                best_active = active;
                 best_full = full;
                 best_s = cand;
             }
         }
     }
 
-    // 额外校验：匹配到的位移必须明显优于未滚动误差，且误差在可信范围内
-    if best_s >= 4 && best_full <= 9.0 && best_full < zero_mad * 0.72 {
+    if best_s < 4 {
+        return 0;
+    }
+    // 和「未滚动 (shift=0)」的活跃行误差比对：真实滚动的对齐误差会断崖式下降
+    let zero_active = active_overlap_mad(
+        prev,
+        next,
+        &energies,
+        active_thresh,
+        top,
+        bot,
+        0,
+        mw,
+        stride,
+    );
+    if best_full <= 9.5 && best_active <= 14.0 && best_active < zero_active * 0.65 {
         best_s
     } else {
         0
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn active_overlap_mad(
+    prev: &[u8],
+    next: &[u8],
+    energies: &[u32],
+    thresh: u32,
+    top: usize,
+    bot: usize,
+    shift: usize,
+    mw: usize,
+    stride: usize,
+) -> f32 {
+    let overlap = bot.saturating_sub(top + shift);
+    if overlap < 12 {
+        return 255.0;
+    }
+    let mut active_rows = Vec::with_capacity(48);
+    for dy in 0..overlap {
+        if energies[top + shift + dy] >= thresh {
+            active_rows.push(dy);
+        }
+    }
+    if active_rows.len() < 4 {
+        return full_overlap_mad(prev, next, top, bot, shift, mw, stride);
+    }
+    let step = (active_rows.len() / 36).max(1);
+    let mut sum = 0.0f32;
+    let mut count = 0u32;
+    let mut i = 0;
+    while i < active_rows.len() {
+        let dy = active_rows[i];
+        sum += row_pair_mad(prev, next, top + shift + dy, top + dy, mw, stride);
+        count += 1;
+        i += step;
+    }
+    sum / count.max(1) as f32
 }
 
 fn full_overlap_mad(
@@ -324,10 +444,10 @@ pub fn find_horizontal_shift(
     if content < 28 {
         return 0;
     }
-    let zero_mad = full_overlap_mad_x(prev, next, content, 0, height, stride);
-    if zero_mad <= 2.2 {
+    if frame_diff_ratio(prev, next, width, height, stride) < 0.0012 {
         return 0;
     }
+    let zero_mad = full_overlap_mad_x(prev, next, content, 0, height, stride);
     let strip_w = (content / 5).clamp(16, 40).min(content - 8);
     let ax = content - strip_w;
     let max_shift = ax.min(content - 16);
@@ -383,7 +503,7 @@ fn full_overlap_mad_x(
     sum / samples as f32
 }
 
-/// 拼接容量：支持更长网页（最长 16384px，总像素压在 5000 万以内）。
+/// 拼接容量：支持超长网页（最长 16384px，总像素压在 5000 万以内）。
 pub fn scroll_capacity(short_side: u32, long_side: u32) -> i32 {
     let mut cap = long_side.saturating_mul(20).min(16_384);
     if short_side as u64 * cap as u64 > 50_000_000 {
@@ -401,7 +521,6 @@ pub fn compute_scroll_view(
     let (ml, mt, mr, mb) = monitor;
     let mw = (mr - ml).max(200);
     let mh = (mb - mt).max(200);
-    // 顶部留 48px 给尺寸胶囊，底部留 112px 给工具栏与次级栏
     let avail_w = (mw - 80).max(120) as f32;
     let avail_h = (mh - 168).max(120) as f32;
     let sx = avail_w / img_w.max(1) as f32;
@@ -443,7 +562,6 @@ mod tests {
     fn make_doc_scene(height: usize, width: usize) -> Vec<u8> {
         let mut out = vec![255u8; height * width * 4];
         for y in 0..height {
-            // 每 24 行放一段模拟文字条纹，中间留 10 行纯白段落间距
             let in_text = (y % 24) < 14;
             let para = y / 24;
             for x in 0..width {
@@ -469,7 +587,6 @@ mod tests {
         let stride = w * 4;
         let scene = make_doc_scene(600, w);
 
-        // 构造固定顶栏 28px + 滚动正文 220px + 固定底栏 24px（含深色文字细节）
         let header_bar = make_doc_scene(28, w);
         let mut footer_bar = make_doc_scene(24, w);
         for px in footer_bar.as_chunks_mut::<4>().0 {
@@ -482,7 +599,6 @@ mod tests {
             f.extend_from_slice(&slice_rows(&scene, stride, scroll_y, 220));
             f.extend_from_slice(&footer_bar);
             if add_noise {
-                // 模拟 ClearType ±3 通道微波动 + 右侧 14px 滚动条移动干扰
                 for y in 0..(28 + 220 + 24) {
                     for x in 0..w {
                         let o = y * stride + x * 4;
@@ -510,7 +626,37 @@ mod tests {
         assert!(ftr >= 24, "应识别粘性底栏: ftr={ftr}");
 
         let shift = find_vertical_shift(&prev, &next, w, h, stride, hdr, ftr);
-        assert_eq!(shift, 86, "即使存在 ClearType 抖动、留白段、滚动条与粘性顶底栏也应精确对齐");
+        assert_eq!(shift, 86);
+    }
+
+    #[test]
+    fn sparse_white_markdown_page_aligns_precisely() {
+        // 模拟 95% 纯白背景、仅有几条短文本行的聊天/文档窗口（旧 zero_mad<=2.2 会直接误拒）
+        let w = 600;
+        let h = 360;
+        let stride = w * 4;
+        let mut scene = vec![255u8; 900 * stride];
+        for &(line_y, seed) in &[(60usize, 11usize), (150, 29), (240, 47), (330, 71), (430, 97)] {
+            for dy in 0..10 {
+                let y = line_y + dy;
+                for x in 24..180 {
+                    if ((x * 3 + seed + dy * 7) % 9) < 3 {
+                        let o = y * stride + x * 4;
+                        scene[o] = 35;
+                        scene[o + 1] = 38;
+                        scene[o + 2] = 44;
+                    }
+                }
+            }
+        }
+        let prev = slice_rows(&scene, stride, 0, h);
+        let next = slice_rows(&scene, stride, 72, h);
+        let hdr = leading_equal_rows(&prev, &next, w, h, stride);
+        let ftr = trailing_equal_rows(&prev, &next, w, h, stride);
+        assert_eq!(hdr, 0, "顶部纯白留白不得误判为粘性顶栏");
+        assert_eq!(ftr, 0, "底部纯白留白不得误判为粘性底栏");
+        let shift = find_vertical_shift(&prev, &next, w, h, stride, hdr, ftr);
+        assert_eq!(shift, 72, "极稀疏白底文档也应精准算出 72px 滚动位移");
     }
 
     #[test]
@@ -570,7 +716,6 @@ mod tests {
         let (view, scale) = compute_scroll_view(800, 3200, (0, 0, 1920, 1080));
         assert!(scale < 0.35 && scale > 0.2);
         assert_eq!(view.2 - view.0, (800.0 * scale).round() as i32);
-        // 裁掉上下各 25%
         let vh = view.3 - view.1;
         let crop_sel = (view.0, view.1 + vh / 4, view.2, view.3 - vh / 4);
         let full = map_crop_to_full_res(crop_sel, view, 800, 3200);

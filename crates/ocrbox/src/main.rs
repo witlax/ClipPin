@@ -532,6 +532,7 @@ fn score_lines(lines: &[RecognizedLine]) -> usize {
 /// 查找高精度离线 PP-OCRv4 引擎目录（支持安装包同级 ocr\、数据目录 ocr\ 以及开发目录 vendor\ocr\）。
 fn find_rapidocr_dir() -> Option<PathBuf> {
     let mut candidates = Vec::new();
+    candidates.push(clippin_core::paths::app_root().join("ocr"));
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("ocr"));

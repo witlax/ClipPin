@@ -47,8 +47,8 @@ Write-Host '2/4 编译 release 二进制...'
 & cargo build --locked --release --workspace
 if ($LASTEXITCODE -ne 0) { throw "构建失败，退出码 $LASTEXITCODE" }
 
-$bins = @(
-    'clippin-daemon.exe',
+$mainExe = 'ClipPin.exe'
+$helperBins = @(
     'clippin-panel.exe',
     'clippin-overlay.exe',
     'clippin-pin.exe',
@@ -56,7 +56,7 @@ $bins = @(
     'clippin-save.exe'
 )
 $releaseDir = Join-Path $root 'target\release'
-foreach ($exe in $bins) {
+foreach ($exe in @($mainExe) + $helperBins) {
     $p = Join-Path $releaseDir $exe
     if (-not (Test-Path $p)) {
         throw "缺少产物: $p"
@@ -69,11 +69,14 @@ $stageStd = Join-Path $distDir "stage-std-$version"
 $stagePort = Join-Path $distDir "stage-portable-$version"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stageStd, $stagePort
-New-Item -ItemType Directory -Force -Path $stageStd, $stagePort | Out-Null
+New-Item -ItemType Directory -Force -Path $stageStd, $stagePort, (Join-Path $stageStd 'bin'), (Join-Path $stagePort 'bin') | Out-Null
 
-foreach ($exe in $bins) {
-    Copy-Item (Join-Path $releaseDir $exe) $stageStd
-    Copy-Item (Join-Path $releaseDir $exe) $stagePort
+# 根目录只放主程序 ClipPin.exe，辅助子进程统一收进 bin\，便携版打开一眼认出主入口
+Copy-Item (Join-Path $releaseDir $mainExe) $stageStd
+Copy-Item (Join-Path $releaseDir $mainExe) $stagePort
+foreach ($exe in $helperBins) {
+    Copy-Item (Join-Path $releaseDir $exe) (Join-Path $stageStd 'bin')
+    Copy-Item (Join-Path $releaseDir $exe) (Join-Path $stagePort 'bin')
 }
 foreach ($doc in @('README.md', 'THIRD-PARTY-NOTICES.md')) {
     $dp = Join-Path $root $doc
@@ -94,8 +97,8 @@ Set-Content -Path (Join-Path $stagePort 'portable.txt') -Value 'ClipPin 便携�
 $stdZip = Join-Path $distDir "ClipPin-$version-win64.zip"
 $portZip = Join-Path $distDir "ClipPin-$version-win64-portable.zip"
 Remove-Item -Force -ErrorAction SilentlyContinue $stdZip, $portZip
-Compress-Archive -Path (Join-Path $stageStd '*') -DestinationPath $stdZip -CompressionLevel Optimal
-Compress-Archive -Path (Join-Path $stagePort '*') -DestinationPath $portZip -CompressionLevel Optimal
+Compress-Archive -Path (Join-Path $stageStd '*') -DestinationPath $stdZip -CompressionLevel Optimal -Force
+Compress-Archive -Path (Join-Path $stagePort '*') -DestinationPath $portZip -CompressionLevel Optimal -Force
 Remove-Item -Recurse -Force $stageStd, $stagePort
 
 # 若本机装了 Inno Setup 6，同步打安装程序

@@ -34,6 +34,9 @@ const PANEL_MAX_H: f32 = 1100.0;
 /// 设置页走「左导航 + 右内容」，要的是横宽，不是纵高。
 const SETTINGS_W: f32 = 900.0;
 const SETTINGS_H: f32 = 690.0;
+/// 独立图片预览查看器默认尺寸。
+const VIEWER_W: f32 = 820.0;
+const VIEWER_H: f32 = 620.0;
 /// 卡片视图里一张卡的高度（缩略图 78 高 + 上下留白）。
 const CARD_H: f32 = 58.0;
 /// 列表右侧悬停次动作的间隔与右侧内缩（DIP）。
@@ -56,6 +59,7 @@ fn main() -> eframe::Result {
     }
     let focus = parse_focus();
     let settings_mode = std::env::args().any(|a| a == "--settings");
+    let view_image_path = parse_arg_value("--view");
     // 配置以 daemon 生效值为准（附带修订号）；daemon 不在时退回本地文件。
     let (config, config_rev) = fetch_config_snapshot().unwrap_or_else(|| (Config::load(), 0));
     let store = Store::open_readonly(&paths::db_path()).ok();
@@ -77,11 +81,17 @@ fn main() -> eframe::Result {
             height: img.height() as u32,
         }));
     }
-    // 设置页是普通窗口：不要置顶，也别贴光标。
+    // 设置页 / 独立看图窗都是普通窗口：不置顶、不贴光标、居中显示。
     if settings_mode {
         viewport = viewport
             .with_inner_size([SETTINGS_W, SETTINGS_H])
             .with_position(centered(SETTINGS_W, SETTINGS_H))
+            .with_resizable(true);
+    } else if view_image_path.is_some() {
+        viewport = viewport
+            .with_title("ClipPin 图片预览")
+            .with_inner_size([VIEWER_W, VIEWER_H])
+            .with_position(centered(VIEWER_W, VIEWER_H))
             .with_resizable(true);
     } else {
         // 上次拖过的尺寸优先，没拖过就用默认；位置仍然贴光标。
@@ -107,6 +117,8 @@ fn main() -> eframe::Result {
             let mut app = PanelApp::new(store, focus, config, config_rev);
             if settings_mode {
                 app.open_settings();
+            } else if let Some(path) = view_image_path {
+                app.open_image_viewer(path);
             }
             Ok(Box::new(app))
         }),
@@ -284,14 +296,18 @@ fn pick_save_path(src: &std::path::Path) -> Option<std::path::PathBuf> {
     }
 }
 
-fn parse_focus() -> Option<isize> {
+fn parse_arg_value(flag: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--focus" {
-            return args.next().and_then(|v| v.parse().ok());
+        if arg == flag {
+            return args.next();
         }
     }
     None
+}
+
+fn parse_focus() -> Option<isize> {
+    parse_arg_value("--focus").and_then(|v| v.parse().ok())
 }
 
 fn install_fonts(ctx: &egui::Context) {
@@ -429,6 +445,8 @@ enum Action {
     SaveAs(String),
     /// 图片条目：直接贴到桌面最上层（clippin-pin）。
     PinWindow(String),
+    /// 图片条目：在独立交互看图窗口里打开（支持缩放/拖动/复制/保存/贴图/OCR）。
+    ViewImage(String),
     /// 图片条目：收藏到表情包。
     CollectEmoji(String),
     /// 表情直达输入框：Unicode 文本表情。
@@ -527,6 +545,18 @@ impl ClearRange {
 enum View {
     History,
     Settings,
+    ImageViewer,
+}
+
+struct ImageViewerState {
+    path: String,
+    texture: Option<egui::TextureHandle>,
+    nat_size: (u32, u32),
+    file_bytes: u64,
+    zoom: f32,
+    fit: bool,
+    pan: egui::Vec2,
+    load_err: Option<String>,
 }
 
 /// 把 exe 里嵌入的图标（资源 ID 1，见 build_icon.rs）取出来转成 egui 纹理。
@@ -684,6 +714,8 @@ struct PanelApp {
     quicklook_pinned: bool,
     /// 悬浮预览专用高清纹理缓存：(item_id, texture)，避免放大缩略图发糊。
     preview_tex: Option<(i64, egui::TextureHandle)>,
+    /// 独立图片预览窗口状态（仅 `--view <path>` 模式使用）。
+    viewer: Option<ImageViewerState>,
 }
 
 impl PanelApp {
@@ -743,6 +775,7 @@ impl PanelApp {
             hovered_pos: None,
             quicklook_pinned: false,
             preview_tex: None,
+            viewer: None,
         };
         if emoji_mode {
             app.filter = Filter::Emoji;
@@ -755,6 +788,299 @@ impl PanelApp {
     fn open_settings(&mut self) {
         self.settings = Some(settings::SettingsState::new(&self.config, self.config_rev));
         self.view = View::Settings;
+    }
+
+    fn open_image_viewer(&mut self, path: String) {
+        let file_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        self.viewer = Some(ImageViewerState {
+            path,
+            texture: None,
+            nat_size: (0, 0),
+            file_bytes,
+            zoom: 1.0,
+            fit: true,
+            pan: egui::Vec2::ZERO,
+            load_err: None,
+        });
+        self.view = View::ImageViewer;
+    }
+
+    /// 独立交互式图片查看器窗口（支持滚轮缩放、拖拽平移、1:1 / 适应窗口、复制、保存、贴图、OCR）。
+    fn image_viewer_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.first_frame {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            theme::dress_window();
+            theme::clamp_window_to_cursor_work_area(false);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let p = theme::current(ui);
+        let root = ui.max_rect();
+        ui.painter().rect_filled(root, 0.0, p.bg);
+        ui.painter().rect_stroke(
+            root,
+            egui::CornerRadius::same(12),
+            egui::Stroke::new(1.0, p.line),
+            egui::StrokeKind::Inside,
+        );
+
+        let Some(mut st) = self.viewer.take() else {
+            return;
+        };
+
+        // 首次进入解码原图（最高保留 4096px 保证高清看图）
+        if st.texture.is_none() && st.load_err.is_none() {
+            match std::fs::read(&st.path)
+                .ok()
+                .and_then(|raw| image::load_from_memory(&raw).ok())
+            {
+                Some(img) => {
+                    st.nat_size = (img.width(), img.height());
+                    let shown = if img.width() > 4096 || img.height() > 4096 {
+                        img.thumbnail(4096, 4096)
+                    } else {
+                        img
+                    };
+                    let rgba = shown.to_rgba8();
+                    let ci = egui::ColorImage::from_rgba_unmultiplied(
+                        [rgba.width() as usize, rgba.height() as usize],
+                        rgba.as_raw(),
+                    );
+                    st.texture = Some(ctx.load_texture(
+                        format!("viewer:{}", st.path),
+                        ci,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                None => {
+                    st.load_err = Some("无法读取图片文件，可能已被删除或格式不受支持".to_owned());
+                }
+            }
+        }
+
+        let mut act: Option<Action> = None;
+        let path_clone = st.path.clone();
+
+        // 顶部工具栏
+        egui::Panel::top("viewer-top")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.card)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(ui, |ui| {
+                let drag = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with("viewer-drag"),
+                    egui::Sense::click_and_drag(),
+                );
+                if drag.drag_started() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                ui.horizontal(|ui| {
+                    ui.label(icons::bold_text("图片预览", 14.5, p.text));
+                    if st.nat_size.0 > 0 {
+                        let meta = format!(
+                            "{} × {} · {}",
+                            format_thousands(st.nat_size.0),
+                            format_thousands(st.nat_size.1),
+                            human_size(st.file_bytes as i64)
+                        );
+                        ui.label(egui::RichText::new(meta).size(12.0).color(p.weak));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::icon_button(ui, icons::X_LG, "关闭预览（Esc）").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if icons::text_button(
+                            ui,
+                            clippin_ui_kit::IconId::Ocr.code(),
+                            "OCR",
+                            "识别图中文字",
+                        )
+                        .clicked()
+                        {
+                            act = Some(Action::Ocr(path_clone.clone()));
+                        }
+                        if icons::text_button(
+                            ui,
+                            clippin_ui_kit::IconId::PinWindow.code(),
+                            "贴图",
+                            "贴到桌面最上层",
+                        )
+                        .clicked()
+                        {
+                            act = Some(Action::PinWindow(path_clone.clone()));
+                        }
+                        if icons::text_button(ui, icons::SAVE, "保存", "另存为图片文件").clicked()
+                        {
+                            act = Some(Action::SaveAs(path_clone.clone()));
+                        }
+                        if icons::text_button(ui, icons::COPY, "复制", "复制原图到剪贴板")
+                            .clicked()
+                        {
+                            if let Ok(raw) = std::fs::read(&path_clone) {
+                                if let Ok(img) = image::load_from_memory(&raw) {
+                                    let mut bgra = img.to_rgba8().into_raw();
+                                    for px in bgra.as_chunks_mut::<4>().0 {
+                                        px.swap(0, 2);
+                                    }
+                                    if clippin_core::clipboard::write_image_bgra(
+                                        &bgra,
+                                        img.width(),
+                                        img.height(),
+                                    )
+                                    .is_ok()
+                                    {
+                                        self.set_toast("已复制原图到剪贴板");
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+
+        // 底部缩放控制条
+        egui::Panel::bottom("viewer-bottom")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.card)
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if icons::text_button(ui, icons::RELOAD, "适应窗口", "缩放至完整适配窗口")
+                        .clicked()
+                    {
+                        st.fit = true;
+                        st.pan = egui::Vec2::ZERO;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("1:1 原尺寸").color(p.text))
+                                .fill(p.bg)
+                                .stroke(egui::Stroke::new(1.0, p.line))
+                                .corner_radius(6.0),
+                        )
+                        .clicked()
+                    {
+                        st.fit = false;
+                        st.zoom = 1.0;
+                        st.pan = egui::Vec2::ZERO;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("−").color(p.text))
+                                .fill(p.bg)
+                                .stroke(egui::Stroke::new(1.0, p.line))
+                                .min_size(egui::vec2(26.0, 24.0))
+                                .corner_radius(6.0),
+                        )
+                        .clicked()
+                    {
+                        st.fit = false;
+                        st.zoom = (st.zoom / 1.25).clamp(0.1, 8.0);
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("{:.0}%", st.zoom * 100.0))
+                            .size(12.0)
+                            .color(p.text),
+                    );
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("+").color(p.text))
+                                .fill(p.bg)
+                                .stroke(egui::Stroke::new(1.0, p.line))
+                                .min_size(egui::vec2(26.0, 24.0))
+                                .corner_radius(6.0),
+                        )
+                        .clicked()
+                    {
+                        st.fit = false;
+                        st.zoom = (st.zoom * 1.25).clamp(0.1, 8.0);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let msg = self
+                            .toast
+                            .as_ref()
+                            .filter(|(_, t)| std::time::Instant::now() < *t)
+                            .map(|(s, _)| format!("✓ {s}"))
+                            .unwrap_or_else(|| "滚轮缩放 · 拖拽平移 · 双击切换 1:1 / 适应".to_owned());
+                        ui.label(egui::RichText::new(msg).size(11.5).color(p.weak));
+                    });
+                });
+            });
+
+        // 中央图像舞台
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(10)))
+            .show(ui, |ui| {
+                let stage = ui.available_rect_before_wrap();
+                let resp = ui.allocate_rect(stage, egui::Sense::click_and_drag());
+                if let Some(err) = &st.load_err {
+                    ui.painter().text(
+                        stage.center(),
+                        egui::Align2::CENTER_CENTER,
+                        err,
+                        egui::FontId::proportional(14.0),
+                        p.danger,
+                    );
+                    return;
+                }
+                if let Some(tex) = &st.texture {
+                    let nat = tex.resolution_vec2();
+                    let fit_scale = ((stage.width() - 16.0).max(20.0) / nat.x.max(1.0))
+                        .min((stage.height() - 16.0).max(20.0) / nat.y.max(1.0))
+                        .min(1.0);
+                    if st.fit {
+                        st.zoom = fit_scale;
+                    }
+                    if resp.hovered() {
+                        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                        if scroll.abs() > 0.1 {
+                            st.fit = false;
+                            let factor = if scroll > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                            st.zoom = (st.zoom * factor).clamp(0.1, 8.0);
+                        }
+                    }
+                    if resp.dragged() {
+                        st.fit = false;
+                        st.pan += resp.drag_delta();
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    }
+                    if resp.double_clicked() {
+                        if st.fit {
+                            st.fit = false;
+                            st.zoom = 1.0;
+                            st.pan = egui::Vec2::ZERO;
+                        } else {
+                            st.fit = true;
+                            st.pan = egui::Vec2::ZERO;
+                        }
+                    }
+                    let dst = egui::Rect::from_center_size(stage.center() + st.pan, nat * st.zoom);
+                    ui.painter().with_clip_rect(stage).rect_filled(
+                        dst.expand(1.0),
+                        4.0,
+                        p.line,
+                    );
+                    ui.painter().with_clip_rect(stage).image(
+                        tex.id(),
+                        dst,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
+            });
+
+        self.viewer = Some(st);
+        if let Some(a) = act {
+            self.run_action(a, &ctx);
+        }
     }
 
     /// 发送字段级配置补丁（daemon 是唯一写入者）；冲突时带快照合并重试一次。
@@ -771,7 +1097,7 @@ impl PanelApp {
     fn toggle_view(&mut self) {
         match self.view {
             View::History => self.open_settings(),
-            View::Settings => {
+            View::Settings | View::ImageViewer => {
                 // 设置页是独立进程，返回历史就再拉一个面板出来
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = std::process::Command::new(exe).spawn();
@@ -1221,6 +1547,7 @@ impl PanelApp {
             Action::Ocr(path) => self.open_ocr(&path),
             Action::SaveAs(path) => self.save_image_as(&path),
             Action::PinWindow(path) => self.open_pin_window(&path, ctx),
+            Action::ViewImage(path) => self.spawn_image_viewer(&path),
             Action::CollectEmoji(path) => self.collect_emoji(&path),
             Action::PasteEmojiText(text) => self.paste_emoji_content(paste::EmojiContent::Text(&text)),
             Action::PasteEmojiImage(path) => {
@@ -1235,6 +1562,24 @@ impl PanelApp {
                     }
                     Err(err) => self.error = Some(format!("批量删除失败: {err}")),
                 }
+            }
+        }
+    }
+
+    /// 独立进程打开交互式图片预览窗口（不随剪贴板面板关闭，支持缩放/拖动/复制/保存/贴图/OCR）。
+    fn spawn_image_viewer(&mut self, path: &str) {
+        if path.trim().is_empty() {
+            self.error = Some("图片路径丢失".to_owned());
+            return;
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            match std::process::Command::new(exe)
+                .arg("--view")
+                .arg(path)
+                .spawn()
+            {
+                Ok(_) => self.set_toast("已打开图片预览窗口"),
+                Err(err) => self.error = Some(format!("打开看图窗口失败: {err}")),
             }
         }
     }
@@ -1298,6 +1643,11 @@ impl eframe::App for PanelApp {
 
         if self.view == View::Settings {
             self.settings_ui(ui);
+            self.first_frame = false;
+            return;
+        }
+        if self.view == View::ImageViewer {
+            self.image_viewer_ui(ui);
             self.first_frame = false;
             return;
         }
@@ -2033,6 +2383,7 @@ impl eframe::App for PanelApp {
                             RowClick::Ocr(path) => action = Some(Action::Ocr(path)),
                             RowClick::SaveAs(path) => action = Some(Action::SaveAs(path)),
                             RowClick::PinWindow(path) => action = Some(Action::PinWindow(path)),
+                            RowClick::ViewImage(path) => action = Some(Action::ViewImage(path)),
                             RowClick::CollectEmoji(path) => action = Some(Action::CollectEmoji(path)),
                             RowClick::Settings => open_settings = true,
                         }
@@ -2043,6 +2394,7 @@ impl eframe::App for PanelApp {
                             RowQuick::Paste => action = Some(Action::Paste(pos)),
                             RowQuick::Pin(id) => action = Some(Action::Pin(id)),
                             RowQuick::Ocr(path) => action = Some(Action::Ocr(path)),
+                            RowQuick::ViewImage(path) => action = Some(Action::ViewImage(path)),
                             RowQuick::More => {
                                 let at = ctx
                                     .input(|i| i.pointer.latest_pos())
@@ -2203,6 +2555,9 @@ impl eframe::App for PanelApp {
                                         }
                                         RowClick::PinWindow(path) => {
                                             self.run_action(Action::PinWindow(path), &ctx);
+                                        }
+                                        RowClick::ViewImage(path) => {
+                                            self.run_action(Action::ViewImage(path), &ctx);
                                         }
                                         RowClick::CollectEmoji(path) => {
                                             self.run_action(Action::CollectEmoji(path), &ctx);
@@ -2455,6 +2810,8 @@ enum RowClick {
     SaveAs(String),
     /// 图片：贴到屏幕。
     PinWindow(String),
+    /// 图片：打开独立大图预览界面。
+    ViewImage(String),
     /// 图片：收藏到表情包。
     CollectEmoji(String),
     Settings,
@@ -2628,6 +2985,7 @@ impl PanelApp {
         );
 
         let mut quick = None;
+        let mut any_action_hovered = false;
         if show_actions {
             let base_color = if selected || picked { p.accent } else { p.weak };
             for (i, (aid, act)) in actions_for.iter().enumerate() {
@@ -2636,11 +2994,13 @@ impl PanelApp {
                 let icon_id = match act {
                     RowAction::Pin if pinned => clippin_ui_kit::IconId::PinFilled,
                     RowAction::Pin => clippin_ui_kit::IconId::Pin,
+                    RowAction::ViewImage => clippin_ui_kit::IconId::Image,
                     _ => action(*aid).icon,
                 };
                 let tip = match act {
                     RowAction::Pin if pinned => "取消置顶（Ctrl+P）",
                     RowAction::Pin => "置顶条目（Ctrl+P）",
+                    RowAction::ViewImage => "查看大图（打开独立预览界面）",
                     RowAction::More => "更多操作",
                     RowAction::Ocr => "识别文字（Ctrl+O）",
                     RowAction::Copy => "复制（Ctrl+C）",
@@ -2655,6 +3015,7 @@ impl PanelApp {
                     .on_hover_text(tip);
                 let hot = resp.hovered();
                 if hot {
+                    any_action_hovered = true;
                     ui.painter().rect_filled(ar.shrink(3.0), 7.0, p.hover);
                 }
                 let color = if hot || (pinned && matches!(act, RowAction::Pin)) {
@@ -2673,6 +3034,9 @@ impl PanelApp {
                     quick = Some(match act {
                         RowAction::Ocr => {
                             RowQuick::Ocr(item.blob_path.clone().unwrap_or_default())
+                        }
+                        RowAction::ViewImage => {
+                            RowQuick::ViewImage(item.blob_path.clone().unwrap_or_default())
                         }
                         RowAction::Copy => RowQuick::Copy,
                         RowAction::Paste => RowQuick::Paste,
@@ -2709,6 +3073,31 @@ impl PanelApp {
         response.context_menu(|ui| {
             menu = row_menu_items(ui, pinned, id, item.kind, blob.as_deref());
         });
+
+        // 文字/文件条目：鼠标悬停自动弹出气泡显示大部分内容（无需按任何快捷键，类似按钮提示）
+        if !matches!(item.kind, ItemKind::Image)
+            && !any_action_hovered
+            && self.row_menu.is_none()
+            && self.menu_at.is_none()
+        {
+            let full = item.text.as_deref().unwrap_or(item.preview.as_str());
+            if !full.trim().is_empty() {
+                let total_chars = full.chars().count();
+                let snippet: String = full.chars().take(1000).collect();
+                let tip_body = if total_chars > 1000 {
+                    format!("{snippet}…\n（共 {total_chars} 字符）")
+                } else {
+                    snippet
+                };
+                response.clone().on_hover_ui(|ui| {
+                    ui.set_max_width(360.0);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&tip_body).size(12.5).color(p.text))
+                            .wrap(),
+                    );
+                });
+            }
+        }
 
         if (response.clicked() || self.scroll_to_selected) && pos == self.selected {
             response.scroll_to_me(Some(egui::Align::Center));
@@ -3400,6 +3789,7 @@ struct RowOut {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowQuick {
     Ocr(String),
+    ViewImage(String),
     Copy,
     Paste,
     Pin(i64),
@@ -3410,18 +3800,26 @@ enum RowQuick {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowAction {
     Ocr,
+    ViewImage,
     Copy,
     Paste,
     Pin,
     More,
 }
 
-/// 每一行右侧只保留「置顶 + 更多」两个按钮；按内容类型的操作都在「更多」菜单里。
-fn row_actions_for(_kind: ItemKind) -> &'static [(ActionId, RowAction)] {
-    &[
-        (ActionId::PinHistory, RowAction::Pin),
-        (ActionId::More, RowAction::More),
-    ]
+/// 图片行提供「查看大图 + 置顶 + 更多」；文字/文件行保持精简「置顶 + 更多」。
+fn row_actions_for(kind: ItemKind) -> &'static [(ActionId, RowAction)] {
+    match kind {
+        ItemKind::Image => &[
+            (ActionId::FilterImage, RowAction::ViewImage),
+            (ActionId::PinHistory, RowAction::Pin),
+            (ActionId::More, RowAction::More),
+        ],
+        _ => &[
+            (ActionId::PinHistory, RowAction::Pin),
+            (ActionId::More, RowAction::More),
+        ],
+    }
 }
 
 /// 次动作按钮的命中矩形：每个 32×32 DIP，右对齐、不压标题；只返回该行实际显示的个数。
@@ -3608,9 +4006,13 @@ fn row_menu_items(
         picked = Some(RowClick::CopyPath);
         ui.close();
     }
-    // 图片专属：贴到屏幕 / 另存为 / 识别文字 / 收藏到表情包
+    // 图片专属：查看大图 / 贴到屏幕 / 另存为 / 识别文字 / 收藏到表情包
     if kind == ItemKind::Image {
         if let Some(path) = blob_path.filter(|p| !p.is_empty()) {
+            if menu_row(ui, icons::IMAGE, "查看大图（预览窗口）") {
+                picked = Some(RowClick::ViewImage(path.to_owned()));
+                ui.close();
+            }
             if menu_row(
                 ui,
                 clippin_ui_kit::IconId::PinWindow.code(),
@@ -4329,13 +4731,20 @@ mod view_tests {
 
     #[test]
     fn view_row_secondary_actions_follow_reference_by_kind() {
-        // 所有内容类型右侧都只保留「置顶 + 更多」两个按钮
+        // 图片行带「查看大图 + 置顶 + 更多」，文字/文件行保持「置顶 + 更多」
+        assert_eq!(
+            row_actions_for(ItemKind::Image),
+            &[
+                (ActionId::FilterImage, RowAction::ViewImage),
+                (ActionId::PinHistory, RowAction::Pin),
+                (ActionId::More, RowAction::More),
+            ]
+        );
         let expected = &[
             (ActionId::PinHistory, RowAction::Pin),
             (ActionId::More, RowAction::More),
         ];
         for kind in [
-            ItemKind::Image,
             ItemKind::Text,
             ItemKind::Files,
             ItemKind::Html,
@@ -4347,7 +4756,8 @@ mod view_tests {
             .iter()
             .map(|(id, _)| action(*id).icon)
             .collect();
-        assert_ne!(icons[0], icons[1], "置顶与更多图标不同");
+        assert_ne!(icons[0], icons[1], "看图与置顶图标不同");
+        assert_ne!(icons[1], icons[2], "置顶与更多图标不同");
     }
 
     #[test]

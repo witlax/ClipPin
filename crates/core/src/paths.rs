@@ -1,20 +1,40 @@
 use std::path::PathBuf;
 
-/// 是否处于便携模式：exe 同级目录存在 `portable.txt` 标记文件时启用，
-/// 所有配置、数据库、原图与日志都放在 exe 同级 `data\` 目录，不写 `%APPDATA%`。
-pub fn is_portable() -> bool {
-    exe_dir().join("portable.txt").exists()
+/// 应用根目录：发行版/便携版布局中辅助进程位于 `<root>\bin\`，此时返回 `<root>`；
+/// 开发环境（如 `target\release\`）平铺布局时直接返回 `exe_dir()`。
+pub fn app_root() -> PathBuf {
+    let dir = exe_dir();
+    if dir
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+    {
+        if let Some(parent) = dir.parent() {
+            if parent.join("ClipPin.exe").exists()
+                || parent.join("portable.txt").exists()
+                || parent.join("ocr").exists()
+            {
+                return parent.to_path_buf();
+            }
+        }
+    }
+    dir
 }
 
-/// 数据目录：便携模式下用 `<exe>/data`，否则用 `%APPDATA%\ClipPin`（取不到时退回 `<exe>/data`）。
+/// 是否处于便携模式：应用根目录存在 `portable.txt` 标记文件时启用，
+/// 所有配置、数据库、原图与日志都放在 `<root>\data\` 目录，不写 `%APPDATA%`。
+pub fn is_portable() -> bool {
+    app_root().join("portable.txt").exists()
+}
+
+/// 数据目录：便携模式下用 `<root>/data`，否则用 `%APPDATA%\ClipPin`（取不到时退回 `<root>/data`）。
 pub fn data_dir() -> PathBuf {
     if is_portable() {
-        return exe_dir().join("data");
+        return app_root().join("data");
     }
     if let Ok(appdata) = std::env::var("APPDATA") {
         return PathBuf::from(appdata).join("ClipPin");
     }
-    exe_dir().join("data")
+    app_root().join("data")
 }
 
 pub fn exe_dir() -> PathBuf {
@@ -68,9 +88,30 @@ pub fn last_pin_path() -> PathBuf {
     data_dir().join("last_pin.txt")
 }
 
-/// 同级目录里的兄弟进程（clippin-daemon / clippin-panel / ...）。
+/// 查找同套件的兄弟进程：支持根目录主程序 `ClipPin.exe`、`<root>\bin\*.exe` 发行布局与平铺开发布局。
 pub fn sibling_exe(name: &str) -> PathBuf {
-    exe_dir().join(format!("{name}.exe"))
+    let root = app_root();
+    let dir = exe_dir();
+    if name.eq_ignore_ascii_case("ClipPin") || name.eq_ignore_ascii_case("clippin-daemon") {
+        for cand in [
+            root.join("ClipPin.exe"),
+            dir.join("ClipPin.exe"),
+            root.join("clippin-daemon.exe"),
+            dir.join("clippin-daemon.exe"),
+        ] {
+            if cand.exists() {
+                return cand;
+            }
+        }
+        return root.join("ClipPin.exe");
+    }
+    let file = format!("{name}.exe");
+    for cand in [dir.join(&file), root.join("bin").join(&file), root.join(&file)] {
+        if cand.exists() {
+            return cand;
+        }
+    }
+    root.join("bin").join(&file)
 }
 
 pub fn ensure_dirs() -> std::io::Result<()> {

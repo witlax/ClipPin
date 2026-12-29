@@ -114,11 +114,11 @@ pub fn set_enabled(enable: bool, exe: &Path) -> Result<()> {
 
 /// 让启动项与实际状态对齐（设置页保存时、daemon 启动时都调用一次）。
 pub fn sync(wanted: bool) -> Result<()> {
-    let exe = crate::paths::sibling_exe("clippin-daemon");
+    let exe = crate::paths::sibling_exe("ClipPin");
     if !exe.exists() {
-        anyhow::bail!("找不到 clippin-daemon.exe");
+        anyhow::bail!("找不到 ClipPin.exe");
     }
-    let exe = exe.canonicalize().context("解析 daemon 路径失败")?;
+    let exe = exe.canonicalize().context("解析 ClipPin.exe 路径失败")?;
     // canonicalize 在 Windows 上会给出 \\?\ 前缀的 verbatim 路径，
     // 直接塞进 Run 键有的环境拉不起来，这里去掉。
     let cleaned = exe.to_string_lossy();

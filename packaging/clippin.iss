@@ -7,7 +7,7 @@
 
 #define AppName "ClipPin"
 #define AppPublisher "ClipPin"
-#define AppExeName "clippin-daemon.exe"
+#define AppExeName "ClipPin.exe"
 
 [Setup]
 AppId={{7B2B92C4-3F4E-4B18-8E65-8C9A4C5E7D21}
@@ -43,19 +43,19 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "autostart"; Description: "登录 Windows 时自动启动 ClipPin"; GroupDescription: "附加选项:"
 
 [Files]
-Source: "..\target\release\clippin-daemon.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\clippin-panel.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\clippin-overlay.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\clippin-pin.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\clippin-ocr.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\clippin-save.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\ClipPin.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\clippin-panel.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "..\target\release\clippin-overlay.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "..\target\release\clippin-pin.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "..\target\release\clippin-ocr.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "..\target\release\clippin-save.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Comment: "剪贴板管理 + 截图贴图二合一"
-Name: "{group}\{#AppName} 设置"; Filename: "{app}\clippin-panel.exe"; Parameters: "--settings"
+Name: "{group}\{#AppName} 设置"; Filename: "{app}\bin\clippin-panel.exe"; Parameters: "--settings"
 Name: "{group}\卸载 {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
@@ -67,4 +67,4 @@ Filename: "{app}\{#AppExeName}"; Description: "立即启动 {#AppName}"; Flags: 
 
 [UninstallRun]
 ; 卸载前优雅退出后台常驻进程（用户数据 %APPDATA%\ClipPin 默认保留，不会误删历史）
-Filename: "{cmd}"; Parameters: "/C taskkill /IM clippin-daemon.exe /F >NUL 2>&1"; Flags: runhidden; RunOnceId: "StopClipPinDaemon"
+Filename: "{cmd}"; Parameters: "/C taskkill /IM ClipPin.exe /F >NUL 2>&1 & taskkill /IM clippin-daemon.exe /F >NUL 2>&1"; Flags: runhidden; RunOnceId: "StopClipPinDaemon"
