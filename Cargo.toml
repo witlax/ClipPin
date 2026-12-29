@@ -61,9 +61,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_Graphics_Dwm",
 ] }
 
-myco-core = { path = "crates/core" }
-pickboard-ui-kit = { path = "crates/ui-kit" }
-myco-capture = { path = "crates/capture" }
+clippin-core = { path = "crates/core" }
+clippin-ui-kit = { path = "crates/ui-kit" }
+clippin-capture = { path = "crates/capture" }
 
 [profile.release]
 lto = "fat"

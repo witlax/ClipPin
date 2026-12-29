@@ -6,13 +6,13 @@ pub fn is_portable() -> bool {
     exe_dir().join("portable.txt").exists()
 }
 
-/// 数据目录：便携模式下用 `<exe>/data`，否则用 `%APPDATA%\PickBoard`（取不到时退回 `<exe>/data`）。
+/// 数据目录：便携模式下用 `<exe>/data`，否则用 `%APPDATA%\ClipPin`（取不到时退回 `<exe>/data`）。
 pub fn data_dir() -> PathBuf {
     if is_portable() {
         return exe_dir().join("data");
     }
     if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata).join("PickBoard");
+        return PathBuf::from(appdata).join("ClipPin");
     }
     exe_dir().join("data")
 }
@@ -25,7 +25,7 @@ pub fn exe_dir() -> PathBuf {
 }
 
 pub fn db_path() -> PathBuf {
-    data_dir().join("myco.db")
+    data_dir().join("clippin.db")
 }
 
 pub fn config_path() -> PathBuf {
@@ -42,13 +42,13 @@ pub fn blob_path(name: &str) -> PathBuf {
 }
 
 pub fn log_path() -> PathBuf {
-    data_dir().join("myco.log")
+    data_dir().join("clippin.log")
 }
 
-/// `%USERPROFILE%\Pictures\PickBoard`，截图默认往这儿放。
+/// `%USERPROFILE%\Pictures\ClipPin`，截图默认往这儿放。
 pub fn pictures_dir() -> PathBuf {
     if let Ok(home) = std::env::var("USERPROFILE") {
-        return PathBuf::from(home).join("Pictures").join("PickBoard");
+        return PathBuf::from(home).join("Pictures").join("ClipPin");
     }
     exe_dir().join("shots")
 }
@@ -68,7 +68,7 @@ pub fn last_pin_path() -> PathBuf {
     data_dir().join("last_pin.txt")
 }
 
-/// 同级目录里的兄弟进程（myco-daemon / myco-panel / ...）。
+/// 同级目录里的兄弟进程（clippin-daemon / clippin-panel / ...）。
 pub fn sibling_exe(name: &str) -> PathBuf {
     exe_dir().join(format!("{name}.exe"))
 }

@@ -43,7 +43,7 @@ pub struct Config {
     pub capture_to_clipboard: bool,
     /// 截图完成后自动保存到 `save_dir`；false 则只在覆盖层里手动 Ctrl+S。
     pub capture_auto_save: bool,
-    /// 截图保存目录，空 = `%USERPROFILE%\Pictures\PickBoard`。
+    /// 截图保存目录，空 = `%USERPROFILE%\Pictures\ClipPin`。
     pub save_dir: String,
     /// 截图文件名模板，支持 {date} {time} {w} {h}；留空用默认。
     pub save_filename: String,
@@ -65,7 +65,7 @@ pub struct Config {
     pub emoji_max_px: u32,
     /// 导入表情包时是否自动压缩（关掉就原样存）。
     pub emoji_auto_compress: bool,
-    /// 截图工具栏「★ → 存到收藏夹」的落盘目录；空 = 图片目录下的 PickBoard\收藏。
+    /// 截图工具栏「★ → 存到收藏夹」的落盘目录；空 = 图片目录下的 ClipPin\收藏。
     pub collect_dir: String,
     /// 面板字号（px）。
     pub panel_font_size: f32,
@@ -129,14 +129,14 @@ pub const TOOLBAR_ITEM_KEYS: [&str; 23] = [
     "scroll",
     "pin",
     "save",
-    "copy",
     "close",
+    "copy",
     "collect_emoji",
     "collect_folder",
 ];
 
 /// 默认按钮顺序：全部显示（开发构建与首次运行都用它）。
-pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,spotlight,arrow,pen,highlight,mosaic,eraser,text,number,picker,sticker,undo,redo,ocr,scroll,pin,save,copy,close,collect_emoji,collect_folder";
+pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,spotlight,arrow,pen,highlight,mosaic,eraser,text,number,picker,sticker,undo,redo,ocr,scroll,pin,save,close,copy,collect_emoji,collect_folder";
 
 /// 工具栏按钮的中文名（设置页用；core 不依赖任何 UI crate）。
 pub fn toolbar_item_label(key: &str) -> &'static str {
@@ -184,7 +184,7 @@ impl Default for Config {
             capture_to_clipboard: true,
             capture_auto_save: false,
             save_dir: String::new(),
-            save_filename: "pickboard_{date}_{time}".to_string(),
+            save_filename: "clippin_{date}_{time}".to_string(),
             notify_after_capture: true,
             copy_path_after_save: false,
             image_format: "png".to_string(),
@@ -446,10 +446,10 @@ impl Config {
     }
 
     /// 收藏夹目录：截图工具栏「★ → 存到收藏夹」的落盘位置。
-    /// 没配就用图片目录下的 `PickBoard\收藏`，不跟截图默认目录混。
+    /// 没配就用图片目录下的 `ClipPin\收藏`，不跟截图默认目录混。
     pub fn collect_dir(&self) -> std::path::PathBuf {
         if self.collect_dir.trim().is_empty() {
-            return paths::pictures_dir().join("PickBoard").join("收藏");
+            return paths::pictures_dir().join("ClipPin").join("收藏");
         }
         std::path::PathBuf::from(self.collect_dir.trim())
     }
@@ -479,7 +479,7 @@ impl Config {
         let now = crate::timefmt::now();
         let mut stem = self.save_filename.trim().to_owned();
         if stem.is_empty() {
-            stem = "pickboard_{date}_{time}".to_owned();
+            stem = "clippin_{date}_{time}".to_owned();
         }
         let stem = stem
             .replace("{date}", &now.date())
@@ -496,7 +496,7 @@ impl Config {
             .collect();
         let trimmed = cleaned.trim().to_owned();
         if trimmed.is_empty() {
-            format!("pickboard_{}_{}", now.date(), now.time())
+            format!("clippin_{}_{}", now.date(), now.time())
         } else {
             trimmed
         }
@@ -817,7 +817,7 @@ mod config_io_tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!(
-            "pickboard-cfg-{tag}-{}-{nanos}",
+            "clippin-cfg-{tag}-{}-{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();

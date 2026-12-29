@@ -3,7 +3,7 @@
 //! 截图保存对话框（PixPin 风格）：左边预览，右边选路径 / 文件名 / 格式 /
 //! 尺寸缩放 / 质量，实时预估文件大小。
 //!
-//! 由覆盖层在按下「保存」时拉起：`myco-save <源PNG> --out <结果文件>`。
+//! 由覆盖层在按下「保存」时拉起：`clippin-save <源PNG> --out <结果文件>`。
 //! 用户点保存就把结果路径写进 `--out` 指定的文件再退出，
 //! 取消就直接退出、不写文件，父进程据此判断有没有真的保存。
 
@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use myco_capture::dib::Dib;
-use myco_capture::screen::{load_png, save_image, Frame};
-use myco_core::config::Config;
+use clippin_capture::dib::Dib;
+use clippin_capture::screen::{load_png, save_image, Frame};
+use clippin_core::config::Config;
 
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-use pickboard_ui_kit::{action, ActionId, IconId, Role, Theme};
+use clippin_ui_kit::{action, ActionId, IconId, Role, Theme};
 
 #[derive(Clone, Copy)]
 struct SaveColors {
@@ -165,7 +165,7 @@ impl SaveApp {
         let name = sample
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "pickboard".to_owned());
+            .unwrap_or_else(|| "clippin".to_owned());
 
         let thumb = make_thumb(&cc.egui_ctx, &frame, 1400);
 
@@ -287,7 +287,7 @@ impl eframe::App for SaveApp {
             }
         }
         let full = ui.max_rect();
-        if std::env::var_os("MYCO_SAVE_DEBUG").is_some() {
+        if std::env::var_os("CLIPPIN_SAVE_DEBUG").is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
                 "ppp={:.3} native={:?} rect={:.0}x{:.0}",
                 ctx.pixels_per_point(),
@@ -388,7 +388,7 @@ impl eframe::App for SaveApp {
             action(ActionId::SaveAs).icon.code().to_string(),
             egui::FontId::new(
                 sc(15.0),
-                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+                egui::FontFamily::Name(clippin_ui_kit::ICON_FAMILY.into()),
             ),
             c.on_accent,
         );
@@ -436,7 +436,7 @@ impl SaveApp {
             IconId::Save.code().to_string(),
             egui::FontId::new(
                 sc(17.0),
-                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+                egui::FontFamily::Name(clippin_ui_kit::ICON_FAMILY.into()),
             ),
             c.accent,
         );
@@ -467,7 +467,7 @@ impl SaveApp {
             action(ActionId::Close).icon.code().to_string(),
             egui::FontId::new(
                 sc(14.0),
-                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+                egui::FontFamily::Name(clippin_ui_kit::ICON_FAMILY.into()),
             ),
             col,
         );
@@ -532,7 +532,7 @@ impl SaveApp {
                         egui::text::TextFormat {
                             font_id: egui::FontId::new(
                                 sc(13.0),
-                                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+                                egui::FontFamily::Name(clippin_ui_kit::ICON_FAMILY.into()),
                             ),
                             color: c.text,
                             ..Default::default()
@@ -549,8 +549,8 @@ impl SaveApp {
                     );
                     let resp = ui.add_sized([bw, sc(26.0)], egui::Button::new(job));
                     if resp.clicked() {
-                        if let Some(dir) = myco_core::shell::pick_folder(
-                            myco_core::shell::foreground_window(),
+                        if let Some(dir) = clippin_core::shell::pick_folder(
+                            clippin_core::shell::foreground_window(),
                             "选择保存文件夹",
                         ) {
                             self.dir = dir.to_string_lossy().into_owned();
@@ -668,20 +668,38 @@ impl SaveApp {
                         }
                     }
                 } else {
-                    ui.add(
-                        egui::Slider::new(&mut self.percent, 10.0..=200.0)
-                            .suffix(" %")
-                            .fixed_decimals(0),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Slider::new(&mut self.percent, 10.0..=200.0)
+                                .show_value(false),
+                        );
+                        ui.add_sized(
+                            [sc(64.0), sc(26.0)],
+                            egui::DragValue::new(&mut self.percent)
+                                .range(10.0..=200.0)
+                                .speed(1.0)
+                                .fixed_decimals(0)
+                                .suffix(" %"),
+                        );
+                    });
                 }
 
                 if self.fmt == Fmt::Jpg {
                     ui.add_space(6.0);
-                    ui.add(
-                        egui::Slider::new(&mut self.quality, 30..=100)
-                            .text("图像质量")
-                            .suffix(" %"),
-                    );
+                    label(ui, "图像质量", c.dim);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Slider::new(&mut self.quality, 30..=100)
+                                .show_value(false),
+                        );
+                        ui.add_sized(
+                            [sc(64.0), sc(26.0)],
+                            egui::DragValue::new(&mut self.quality)
+                                .range(30..=100)
+                                .speed(1.0)
+                                .suffix(" %"),
+                        );
+                    });
                 }
 
                 ui.add_space(12.0);
@@ -733,12 +751,12 @@ fn human_size(n: usize) -> String {
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
-        pickboard_ui_kit::ICON_FAMILY.to_owned(),
-        Arc::new(egui::FontData::from_static(pickboard_ui_kit::ICON_FONT)),
+        clippin_ui_kit::ICON_FAMILY.to_owned(),
+        Arc::new(egui::FontData::from_static(clippin_ui_kit::ICON_FONT)),
     );
     fonts.families.insert(
-        egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
-        vec![pickboard_ui_kit::ICON_FAMILY.to_owned()],
+        egui::FontFamily::Name(clippin_ui_kit::ICON_FAMILY.into()),
+        vec![clippin_ui_kit::ICON_FAMILY.to_owned()],
     );
     let candidates = [
         "C:\\Windows\\Fonts\\msyh.ttc",
@@ -837,7 +855,7 @@ fn resize(frame: &Frame, w: u32, h: u32) -> Result<Frame> {
 
 /// 编码到内存只为了量体积，不落盘。
 fn encode_size(frame: &Frame, fmt: Fmt, quality: i32) -> Result<usize> {
-    let rgba = myco_capture::screen::to_rgba(frame);
+    let rgba = clippin_capture::screen::to_rgba(frame);
     let mut buf: Vec<u8> = Vec::new();
     match fmt {
         Fmt::Png => {
@@ -868,7 +886,7 @@ fn sanitize(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
-        "pickboard".to_owned()
+        "clippin".to_owned()
     } else {
         trimmed.to_owned()
     }
@@ -881,7 +899,7 @@ fn unique_path(path: &Path) -> PathBuf {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "pickboard".to_owned());
+        .unwrap_or_else(|| "clippin".to_owned());
     let ext = path
         .extension()
         .map(|s| s.to_string_lossy().into_owned())
@@ -920,7 +938,7 @@ fn near_cursor(w: f32, h: f32) -> [f32; 2] {
 }
 
 fn main() -> Result<()> {
-    myco_core::logging::install_panic_hook("save");
+    clippin_core::logging::install_panic_hook("save");
     let mut src: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -931,10 +949,10 @@ fn main() -> Result<()> {
             _ => {}
         }
     }
-    let src = src.context("用法: myco-save <图片> [--out 结果文件]")?;
+    let src = src.context("用法: clippin-save <图片> [--out 结果文件]")?;
     let frame = load_png(&src.to_string_lossy()).context("读不到图片")?;
     let config = Config::load();
-    let ui_theme = if myco_core::shell::resolve_dark_theme(&config.theme) {
+    let ui_theme = if clippin_core::shell::resolve_dark_theme(&config.theme) {
         Theme::Dark
     } else {
         Theme::Light
@@ -955,7 +973,7 @@ fn main() -> Result<()> {
         .with_resizable(true)
         .with_position(near_cursor(W * k(), H * k()))
         .with_title("保存图像");
-    if let Some((rgba, w, h)) = myco_core::shell::load_exe_icon_rgba(64) {
+    if let Some((rgba, w, h)) = clippin_core::shell::load_exe_icon_rgba(64) {
         viewport = viewport.with_icon(Arc::new(egui::IconData {
             rgba,
             width: w,
@@ -969,7 +987,7 @@ fn main() -> Result<()> {
     };
 
     eframe::run_native(
-        "PickBoard 保存",
+        "ClipPin 保存",
         options,
         Box::new(move |cc| Ok(Box::new(SaveApp::new(cc, frame, &config, out, colors)))),
     )

@@ -12,7 +12,7 @@
 //! cargo run --example ipc_cli -- shutdown
 //! ```
 
-use myco_core::ipc::{call, Request};
+use clippin_core::ipc::{call, Request};
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
@@ -33,10 +33,10 @@ fn main() -> anyhow::Result<()> {
     };
 
     match call(&request)? {
-        myco_core::ipc::Response::Ok => println!("OK"),
-        myco_core::ipc::Response::Err(err) => println!("ERR: {err}"),
-        myco_core::ipc::Response::ConfigApplied { rev } => println!("OK rev={rev}"),
-        myco_core::ipc::Response::ConfigSnapshot { rev, toml } => {
+        clippin_core::ipc::Response::Ok => println!("OK"),
+        clippin_core::ipc::Response::Err(err) => println!("ERR: {err}"),
+        clippin_core::ipc::Response::ConfigApplied { rev } => println!("OK rev={rev}"),
+        clippin_core::ipc::Response::ConfigSnapshot { rev, toml } => {
             println!("SNAPSHOT rev={rev}\n{toml}")
         }
     }

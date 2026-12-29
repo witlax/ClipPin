@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Compile authentic Microsoft Fluent System Icons (Regular/Filled 20, MIT)
-into the embedded PickBoard Icons TrueType font and generated Rust manifest.
+"""Compile authentic Microsoft Fluent System Icons (16px Regular / 20px Filled, MIT)
+into the embedded ClipPin Icons TrueType font and generated Rust manifest.
+
+Using Fluent 16_regular (1.5px stroke on 16px grid = ~9.4% relative stroke weight)
+gives visibly crisper, medium-bold lines at 18-21px toolbar sizes compared to 20_regular.
 
 Upstream source: @fluentui/svg-icons (MIT, Microsoft Corporation)
 Requires: Python 3.10+ and fontTools.
@@ -33,90 +36,89 @@ MANIFEST_PATH = ROOT / "tools" / "icons" / "upstream.lock.json"
 UPM = 1000
 ASCENT = 900
 DESCENT = -100
-SVG_GRID = 20.0
-SCALE = UPM / SVG_GRID  # 50.0 units per SVG px
-FAMILY = "PickBoard Icons"
+FAMILY = "ClipPin Icons"
 STYLE = "Regular"
 UPSTREAM_VERSION = "1.1.348"
 VERSION = f"Version 0.4.0 (Fluent {UPSTREAM_VERSION})"
 BASE_CODE = 0xF0000
 
 # (IconId variant, fluent svg filename, Chinese semantic description)
+# Prefer 16_regular / 16_filled (thicker relative stroke weight) and 20_filled for the 4 icons without 16px.
 ICON_SPECS: list[tuple[str, str, str]] = [
-    ("Move", "cursor_20_regular.svg", "鼠标指针（移动选区）"),
-    ("Shapes", "shapes_20_regular.svg", "形状（矩形/椭圆/聚光灯）"),
-    ("Pen", "pen_20_regular.svg", "画笔"),
-    ("Highlight", "highlight_20_regular.svg", "高亮"),
-    ("Mosaic", "grid_20_regular.svg", "马赛克"),
-    ("Text", "text_t_20_regular.svg", "文字标注"),
-    ("Number", "number_circle_1_20_regular.svg", "序号标注"),
-    ("Picker", "eyedropper_20_regular.svg", "取色器"),
-    ("Palette", "color_20_regular.svg", "颜色"),
-    ("Undo", "arrow_undo_20_regular.svg", "撤销"),
-    ("Redo", "arrow_redo_20_regular.svg", "重做"),
-    ("Copy", "copy_20_regular.svg", "复制"),
-    ("Save", "save_20_regular.svg", "保存"),
-    ("Ocr", "scan_text_20_regular.svg", "识别文字（OCR）"),
-    ("Smile", "emoji_20_regular.svg", "表情"),
-    ("Pin", "pin_20_regular.svg", "置顶（未选中）"),
-    ("PinFilled", "pin_20_filled.svg", "置顶（已选中）"),
-    ("PinWindow", "picture_in_picture_20_regular.svg", "贴图到屏幕"),
-    ("Star", "star_20_filled.svg", "收藏到图库"),
-    ("StarOutline", "star_20_regular.svg", "收藏（未选中）"),
-    ("Scroll", "arrow_autofit_height_20_regular.svg", "长截图"),
-    ("Close", "dismiss_20_regular.svg", "关闭"),
-    ("Search", "search_20_regular.svg", "搜索"),
-    ("Layout", "apps_list_20_regular.svg", "切换布局"),
-    ("More", "more_horizontal_20_regular.svg", "更多"),
-    ("Settings", "settings_20_regular.svg", "设置"),
-    ("Paste", "clipboard_paste_20_regular.svg", "粘贴"),
-    ("Delete", "delete_20_regular.svg", "删除"),
-    ("Image", "image_20_regular.svg", "图片"),
-    ("Files", "folder_20_regular.svg", "文件"),
-    ("FolderOpen", "folder_open_20_regular.svg", "打开文件夹"),
-    ("Grip", "re_order_dots_vertical_20_regular.svg", "拖动工具栏"),
-    ("Plus", "add_20_regular.svg", "加粗/变大"),
-    ("Minus", "subtract_20_regular.svg", "变细/变小"),
-    ("ChevronDown", "chevron_down_20_regular.svg", "展开"),
-    ("ChevronUp", "chevron_up_20_regular.svg", "收起"),
-    ("ChevronRight", "chevron_right_20_regular.svg", "返回/前进"),
-    ("ArrowLeft", "arrow_left_20_regular.svg", "返回"),
-    ("ArrowUpRight", "arrow_up_right_20_regular.svg", "箭头"),
-    ("ArrowDownUp", "arrow_sort_20_regular.svg", "排序/上下"),
-    ("Check", "checkmark_20_regular.svg", "成功/勾选"),
-    ("CheckCircle", "checkmark_circle_20_regular.svg", "已完成"),
-    ("Camera", "camera_20_regular.svg", "截图"),
-    ("Keyboard", "keyboard_20_regular.svg", "快捷键"),
-    ("Display", "desktop_20_regular.svg", "显示器"),
-    ("Database", "database_20_regular.svg", "历史数据"),
-    ("Tools", "wrench_20_regular.svg", "工具"),
-    ("Reload", "arrow_clockwise_20_regular.svg", "刷新"),
-    ("Record", "record_20_regular.svg", "录制/状态"),
-    ("Sun", "weather_sunny_20_regular.svg", "浅色主题"),
-    ("Moon", "weather_moon_20_regular.svg", "深色主题"),
-    ("Half", "dark_theme_20_regular.svg", "跟随系统"),
-    ("Warn", "warning_20_regular.svg", "警告"),
-    ("Info", "info_20_regular.svg", "信息"),
-    ("Power", "power_20_regular.svg", "常驻/退出"),
-    ("Scissors", "cut_20_regular.svg", "裁剪"),
-    ("Crop", "crop_20_regular.svg", "区域选择"),
-    ("Fullscreen", "full_screen_maximize_20_regular.svg", "全屏/虚拟桌面"),
-    ("Mouse", "cursor_20_regular.svg", "鼠标操作"),
-    ("TextCursor", "textbox_20_regular.svg", "文本输入"),
-    ("Window", "window_20_regular.svg", "窗口"),
-    ("BoundingBox", "select_object_20_regular.svg", "边界框"),
-    ("ZoomIn", "zoom_in_20_regular.svg", "放大"),
-    ("Download", "arrow_download_20_regular.svg", "保存到目录"),
-    ("Clock", "history_20_regular.svg", "时间"),
-    ("Tag", "tag_20_regular.svg", "标签"),
-    ("Translate", "translate_20_regular.svg", "识别/翻译"),
-    ("GripDots", "re_order_dots_vertical_20_regular.svg", "拖动"),
-    ("Rect", "square_20_regular.svg", "矩形工具"),
-    ("Ellipse", "circle_20_regular.svg", "椭圆工具"),
-    ("Arrow", "arrow_up_right_20_regular.svg", "箭头工具"),
-    ("Eraser", "eraser_20_regular.svg", "橡皮擦工具"),
-    ("Spotlight", "lightbulb_20_regular.svg", "聚光灯工具"),
-    ("Blur", "blur_20_regular.svg", "平滑模糊工具"),
+    ("Move", "cursor_16_regular.svg", "鼠标指针（移动选区）"),
+    ("Shapes", "shapes_16_regular.svg", "形状（矩形/椭圆/聚光灯）"),
+    ("Pen", "pen_16_regular.svg", "画笔"),
+    ("Highlight", "highlight_16_regular.svg", "高亮"),
+    ("Mosaic", "grid_16_regular.svg", "马赛克"),
+    ("Text", "text_t_16_regular.svg", "文字标注"),
+    ("Number", "number_circle_1_16_regular.svg", "序号标注"),
+    ("Picker", "eyedropper_16_regular.svg", "取色器"),
+    ("Palette", "color_16_regular.svg", "颜色"),
+    ("Undo", "arrow_undo_16_regular.svg", "撤销"),
+    ("Redo", "arrow_redo_16_regular.svg", "重做"),
+    ("Copy", "copy_16_regular.svg", "复制"),
+    ("Save", "save_16_regular.svg", "保存"),
+    ("Ocr", "scan_text_16_regular.svg", "识别文字（OCR）"),
+    ("Smile", "emoji_16_regular.svg", "表情"),
+    ("Pin", "pin_16_regular.svg", "置顶（未选中）"),
+    ("PinFilled", "pin_16_filled.svg", "置顶（已选中）"),
+    ("PinWindow", "picture_in_picture_16_regular.svg", "贴图到屏幕"),
+    ("Star", "star_16_filled.svg", "收藏到图库"),
+    ("StarOutline", "star_16_regular.svg", "收藏（未选中）"),
+    ("Scroll", "arrow_autofit_height_20_filled.svg", "长截图"),
+    ("Close", "dismiss_16_regular.svg", "关闭"),
+    ("Search", "search_16_regular.svg", "搜索"),
+    ("Layout", "apps_16_regular.svg", "切换布局"),
+    ("More", "more_horizontal_16_regular.svg", "更多"),
+    ("Settings", "settings_16_regular.svg", "设置"),
+    ("Paste", "clipboard_paste_16_regular.svg", "粘贴"),
+    ("Delete", "delete_16_regular.svg", "删除"),
+    ("Image", "image_16_regular.svg", "图片"),
+    ("Files", "folder_16_regular.svg", "文件"),
+    ("FolderOpen", "folder_open_16_regular.svg", "打开文件夹"),
+    ("Grip", "re_order_dots_vertical_16_regular.svg", "拖动工具栏"),
+    ("Plus", "add_16_regular.svg", "加粗/变大"),
+    ("Minus", "subtract_16_regular.svg", "变细/变小"),
+    ("ChevronDown", "chevron_down_16_regular.svg", "展开"),
+    ("ChevronUp", "chevron_up_16_regular.svg", "收起"),
+    ("ChevronRight", "chevron_right_16_regular.svg", "返回/前进"),
+    ("ArrowLeft", "arrow_left_16_regular.svg", "返回"),
+    ("ArrowUpRight", "arrow_up_right_16_regular.svg", "箭头"),
+    ("ArrowDownUp", "arrow_sort_16_regular.svg", "排序/上下"),
+    ("Check", "checkmark_16_regular.svg", "成功/勾选"),
+    ("CheckCircle", "checkmark_circle_16_regular.svg", "已完成"),
+    ("Camera", "camera_16_regular.svg", "截图"),
+    ("Keyboard", "keyboard_16_regular.svg", "快捷键"),
+    ("Display", "desktop_16_regular.svg", "显示器"),
+    ("Database", "database_16_regular.svg", "历史数据"),
+    ("Tools", "wrench_16_regular.svg", "工具"),
+    ("Reload", "arrow_clockwise_16_regular.svg", "刷新"),
+    ("Record", "record_16_regular.svg", "录制/状态"),
+    ("Sun", "weather_sunny_16_regular.svg", "浅色主题"),
+    ("Moon", "weather_moon_16_regular.svg", "深色主题"),
+    ("Half", "dark_theme_20_filled.svg", "跟随系统"),
+    ("Warn", "warning_16_regular.svg", "警告"),
+    ("Info", "info_16_regular.svg", "信息"),
+    ("Power", "power_20_filled.svg", "常驻/退出"),
+    ("Scissors", "cut_16_regular.svg", "裁剪"),
+    ("Crop", "crop_16_regular.svg", "区域选择"),
+    ("Fullscreen", "full_screen_maximize_16_regular.svg", "全屏/虚拟桌面"),
+    ("Mouse", "cursor_16_regular.svg", "鼠标操作"),
+    ("TextCursor", "textbox_16_regular.svg", "文本输入"),
+    ("Window", "window_16_regular.svg", "窗口"),
+    ("BoundingBox", "select_object_16_regular.svg", "边界框"),
+    ("ZoomIn", "zoom_in_16_regular.svg", "放大"),
+    ("Download", "arrow_download_20_filled.svg", "保存到目录"),
+    ("Clock", "history_16_regular.svg", "时间"),
+    ("Tag", "tag_16_regular.svg", "标签"),
+    ("Translate", "translate_16_regular.svg", "识别/翻译"),
+    ("GripDots", "re_order_dots_vertical_16_regular.svg", "拖动"),
+    ("Rect", "square_16_regular.svg", "矩形工具"),
+    ("Ellipse", "circle_16_regular.svg", "椭圆工具"),
+    ("Arrow", "arrow_up_right_16_regular.svg", "箭头工具"),
+    ("Eraser", "eraser_20_filled.svg", "橡皮擦工具"),
+    ("Spotlight", "lightbulb_16_regular.svg", "聚光灯工具"),
+    ("Blur", "blur_16_regular.svg", "平滑模糊工具"),
 ]
 
 
@@ -126,6 +128,18 @@ def fnv1a64(data: bytes) -> int:
         h ^= b
         h = (h * 0x00000100000001B3) & 0xFFFFFFFFFFFFFFFF
     return h
+
+
+def _svg_grid_size(svg_path: pathlib.Path) -> float:
+    tree = ET.parse(svg_path)
+    root = tree.getroot()
+    vb = root.attrib.get("viewBox")
+    if vb:
+        parts = vb.replace(",", " ").split()
+        if len(parts) == 4:
+            return float(parts[2])
+    w = root.attrib.get("width", "16").rstrip("px")
+    return float(w)
 
 
 def _contour_signed_area(pts: list[tuple[float, float]]) -> float:
@@ -157,29 +171,28 @@ def _sample_contour_points(cmds: list[tuple[str, tuple]]) -> list[tuple[float, f
     for op, args in cmds:
         if op in ("moveTo", "lineTo"):
             pts.append(args[0])
-        elif op == "qCurveTo":
-            pts.extend(args)
-        elif op == "curveTo":
+        elif op in ("qCurveTo", "curveTo"):
             pts.extend(args)
     return pts
 
 
 def svg_to_ttglyph(svg_path: pathlib.Path):
-    """Parse a 20x20 Fluent SVG and convert all paths into a TrueType glyph
+    """Parse a 16x16 or 20x20 Fluent SVG and convert all paths into a TrueType glyph
     with normalized TrueType contour winding (outer=CW, hole=CCW)."""
     from fontTools.pens.reverseContourPen import ReverseContourPen
+
+    grid = _svg_grid_size(svg_path)
+    scale = UPM / grid
 
     svg = SVGPath(str(svg_path))
     rec = RecordingPen()
     svg.draw(rec)
 
-    # Transform to font coords and convert cubic -> quadratic into a RecordingPen
     qrec = RecordingPen()
     cu2qu = Cu2QuPen(qrec, max_err=1.0, reverse_direction=False)
-    xform = TransformPen(cu2qu, (SCALE, 0, 0, -SCALE, 0, ASCENT))
+    xform = TransformPen(cu2qu, (scale, 0, 0, -scale, 0, ASCENT))
     rec.replay(xform)
 
-    # Split into individual closed contours
     contours: list[list[tuple[str, tuple]]] = []
     cur: list[tuple[str, tuple]] = []
     for op, args in qrec.value:
@@ -194,8 +207,6 @@ def svg_to_ttglyph(svg_path: pathlib.Path):
     polys = [_sample_contour_points(c) for c in contours]
     areas = [_contour_signed_area(p) for p in polys]
 
-    # Determine nesting depth of each contour to enforce TrueType non-zero winding:
-    # even depth (outer) -> negative area (CW); odd depth (hole) -> positive area (CCW).
     tt_pen = TTGlyphPen(None)
     for idx, cmds in enumerate(contours):
         if not polys[idx]:
@@ -227,7 +238,6 @@ def build_font(svg_dir: pathlib.Path) -> None:
     cmap: dict[int, str] = {}
     manifest_icons: list[dict[str, object]] = []
 
-    # Empty .notdef box
     notdef_pen = TTGlyphPen(None)
     notdef_pen.moveTo((100, 0))
     notdef_pen.lineTo((100, 800))
@@ -273,8 +283,8 @@ def build_font(svg_dir: pathlib.Path) -> None:
             "uniqueFontIdentifier": f"{FAMILY}-{UPSTREAM_VERSION}",
             "fullName": f"{FAMILY} {STYLE}",
             "version": VERSION,
-            "psName": "PickBoardIcons-Regular",
-            "copyright": "Microsoft Fluent System Icons (MIT) subset for PickBoard",
+            "psName": "ClipPinIcons-Regular",
+            "copyright": "Microsoft Fluent System Icons (MIT) subset for ClipPin",
         }
     )
     fb.setupOS2(
@@ -285,7 +295,6 @@ def build_font(svg_dir: pathlib.Path) -> None:
     )
     fb.setupPost()
 
-    # Deterministic timestamps so rebuilds produce identical bytes
     fb.font["head"].created = 0
     fb.font["head"].modified = 0
 
@@ -296,7 +305,6 @@ def build_font(svg_dir: pathlib.Path) -> None:
     sha256 = hashlib.sha256(font_bytes).hexdigest()
     fnv = fnv1a64(font_bytes)
 
-    # Generate crates/ui-kit/src/generated.rs
     lines = [
         "// Generated by tools/icons/build_font.py. Do not edit by hand.",
         "",
@@ -304,7 +312,7 @@ def build_font(svg_dir: pathlib.Path) -> None:
         f'pub const ICON_FONT_SHA256: &str = "{sha256}";',
         f"pub const ICON_FONT_BYTES_LEN: usize = {len(font_bytes)};",
         f"pub const ICON_FONT_FNV1A64: u64 = 0x{fnv:016x};",
-        f'pub const ICON_SET_VERSION: &str = "pickboard-icon-set 0.4.0-fluent-{UPSTREAM_VERSION}";',
+        f'pub const ICON_SET_VERSION: &str = "clippin-icon-set 0.4.0-fluent-{UPSTREAM_VERSION}";',
         f"pub const ICON_GLYPH_COUNT: usize = {len(ICON_SPECS)};",
         "",
         "/// (enum variant name, codepoint, description, non-empty glyph flag)",
@@ -323,7 +331,6 @@ def build_font(svg_dir: pathlib.Path) -> None:
     lines.append("")
     RUST_PATH.write_text("\n".join(lines), encoding="utf-8")
 
-    # Update tools/icons/upstream.lock.json
     lock = {
         "upstream": "@fluentui/svg-icons",
         "version": UPSTREAM_VERSION,
@@ -339,7 +346,7 @@ def build_font(svg_dir: pathlib.Path) -> None:
         json.dumps(lock, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     print(
-        f"Built {FONT_PATH} ({len(font_bytes)} bytes, {len(ICON_SPECS)} Fluent glyphs, sha256={sha256[:12]})"
+        f"Built {FONT_PATH} ({len(font_bytes)} bytes, {len(ICON_SPECS)} bolder Fluent glyphs, sha256={sha256[:12]})"
     )
 
 

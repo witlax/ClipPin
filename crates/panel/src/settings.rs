@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use myco_core::config::Config;
-use myco_core::shot_actions::{self, BindingProfile, ProfileId, SwitchPlan};
-use myco_core::{autostart, hotkey, shell};
-use pickboard_ui_kit::{Role as UiRole, Theme as UiTheme};
+use clippin_core::config::Config;
+use clippin_core::shot_actions::{self, BindingProfile, ProfileId, SwitchPlan};
+use clippin_core::{autostart, hotkey, shell};
+use clippin_ui_kit::{Role as UiRole, Theme as UiTheme};
 
 use crate::icons;
 use crate::theme;
@@ -132,6 +132,8 @@ pub struct SettingsState {
     rec_start: Option<Instant>,
     /// 方案切换预览：变更列表 + 冲突，等待用户确认。
     pub scheme_preview: Option<SwitchPlan>,
+    /// 截图工具栏拖拽排序：正在拖动的行下标（对应设置页当前展示顺序）。
+    drag_toolbar: Option<usize>,
 }
 
 impl SettingsState {
@@ -150,6 +152,7 @@ impl SettingsState {
             probed: Vec::new(),
             rec_start: None,
             scheme_preview: None,
+            drag_toolbar: None,
         }
     }
 }
@@ -185,7 +188,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut SettingsState) {
                                 }
                             }
                             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                                let mode = if myco_core::paths::is_portable() {
+                                let mode = if clippin_core::paths::is_portable() {
                                     "便携模式"
                                 } else {
                                     "标准模式"
@@ -199,7 +202,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut SettingsState) {
                                         ui.set_width((w - 22.0).max(100.0));
                                         ui.label(
                                             egui::RichText::new(format!(
-                                                "PickBoard v{}",
+                                                "ClipPin v{}",
                                                 env!("CARGO_PKG_VERSION")
                                             ))
                                             .small()
@@ -386,8 +389,8 @@ pub(crate) fn handle_apply_reply(
             false
         }
         ApplyReply::Conflict { rev, toml } => {
-            let merged = myco_core::config::from_toml(&toml).and_then(|snapshot| {
-                let merged = myco_core::config::merge_patch(&snapshot, patch)?;
+            let merged = clippin_core::config::from_toml(&toml).and_then(|snapshot| {
+                let merged = clippin_core::config::merge_patch(&snapshot, patch)?;
                 Ok((snapshot, merged))
             });
             match merged {
@@ -415,15 +418,15 @@ pub(crate) fn handle_apply_reply(
 }
 
 fn request_apply(rev: u64, patch: &str) -> ApplyReply {
-    match myco_core::ipc::call(&myco_core::ipc::Request::ApplyConfigPatch {
+    match clippin_core::ipc::call(&clippin_core::ipc::Request::ApplyConfigPatch {
         base_rev: rev,
         patch: patch.to_owned(),
     }) {
-        Ok(myco_core::ipc::Response::ConfigApplied { rev }) => ApplyReply::Applied(rev),
-        Ok(myco_core::ipc::Response::ConfigSnapshot { rev, toml }) => {
+        Ok(clippin_core::ipc::Response::ConfigApplied { rev }) => ApplyReply::Applied(rev),
+        Ok(clippin_core::ipc::Response::ConfigSnapshot { rev, toml }) => {
             ApplyReply::Conflict { rev, toml }
         }
-        Ok(myco_core::ipc::Response::Err(err)) => ApplyReply::Failed(err),
+        Ok(clippin_core::ipc::Response::Err(err)) => ApplyReply::Failed(err),
         Ok(other) => ApplyReply::Failed(format!("未预期响应: {other:?}")),
         Err(err) => ApplyReply::Failed(format!("daemon 未响应: {err}")),
     }
@@ -432,7 +435,7 @@ fn request_apply(rev: u64, patch: &str) -> ApplyReply {
 /// 计算字段补丁并提交；冲突时用快照合并后重试一次。
 fn apply_patch_now(state: &mut SettingsState) {
     for _ in 0..2 {
-        let patch = match myco_core::config::diff_patch(&state.saved, &state.draft) {
+        let patch = match clippin_core::config::diff_patch(&state.saved, &state.draft) {
             Ok(patch) => patch,
             Err(err) => {
                 state.failed_draft = Some(state.draft.clone());
@@ -789,6 +792,129 @@ fn segmented_pills(
         });
 }
 
+/// 滑块 + 可直接键盘输入的数值框（单击数值即可手输，支持微调步进）。
+fn slider_with_input_f32(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    decimals: usize,
+    step: f32,
+    suffix: &str,
+) {
+    let p = theme::current(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let step_btn = |ui: &mut egui::Ui, text: &str| {
+            ui.add(
+                egui::Button::new(egui::RichText::new(text).color(p.text))
+                    .fill(p.bg)
+                    .stroke(egui::Stroke::new(1.0, p.line))
+                    .corner_radius(6.0)
+                    .min_size(egui::vec2(24.0, 24.0)),
+            )
+            .clicked()
+        };
+        if step_btn(ui, "+") {
+            *value = (*value + step).clamp(*range.start(), *range.end());
+        }
+        ui.add_sized(
+            [72.0, 26.0],
+            egui::DragValue::new(value)
+                .range(range.clone())
+                .speed(step * 0.5)
+                .fixed_decimals(decimals)
+                .update_while_editing(false)
+                .suffix(suffix),
+        )
+        .on_hover_text("单击可直接输入具体数值，回车确认");
+        if step_btn(ui, "−") {
+            *value = (*value - step).clamp(*range.start(), *range.end());
+        }
+        ui.spacing_mut().slider_width = 136.0;
+        ui.add(egui::Slider::new(value, range).show_value(false));
+    });
+}
+
+fn slider_with_input_u32(
+    ui: &mut egui::Ui,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    step: u32,
+    suffix: &str,
+) {
+    let p = theme::current(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let step_btn = |ui: &mut egui::Ui, text: &str| {
+            ui.add(
+                egui::Button::new(egui::RichText::new(text).color(p.text))
+                    .fill(p.bg)
+                    .stroke(egui::Stroke::new(1.0, p.line))
+                    .corner_radius(6.0)
+                    .min_size(egui::vec2(24.0, 24.0)),
+            )
+            .clicked()
+        };
+        if step_btn(ui, "+") {
+            *value = value.saturating_add(step).clamp(*range.start(), *range.end());
+        }
+        ui.add_sized(
+            [76.0, 26.0],
+            egui::DragValue::new(value)
+                .range(range.clone())
+                .speed(step.max(1) as f64 * 0.25)
+                .update_while_editing(false)
+                .suffix(suffix),
+        )
+        .on_hover_text("单击可直接输入具体数值，回车确认");
+        if step_btn(ui, "−") {
+            *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
+        }
+        ui.spacing_mut().slider_width = 136.0;
+        ui.add(egui::Slider::new(value, range).show_value(false));
+    });
+}
+
+fn slider_with_input_u8(
+    ui: &mut egui::Ui,
+    value: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+    step: u8,
+    suffix: &str,
+) {
+    let p = theme::current(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let step_btn = |ui: &mut egui::Ui, text: &str| {
+            ui.add(
+                egui::Button::new(egui::RichText::new(text).color(p.text))
+                    .fill(p.bg)
+                    .stroke(egui::Stroke::new(1.0, p.line))
+                    .corner_radius(6.0)
+                    .min_size(egui::vec2(24.0, 24.0)),
+            )
+            .clicked()
+        };
+        if step_btn(ui, "+") {
+            *value = value.saturating_add(step).clamp(*range.start(), *range.end());
+        }
+        ui.add_sized(
+            [72.0, 26.0],
+            egui::DragValue::new(value)
+                .range(range.clone())
+                .speed(1.0)
+                .update_while_editing(false)
+                .suffix(suffix),
+        )
+        .on_hover_text("单击可直接输入具体数值，回车确认");
+        if step_btn(ui, "−") {
+            *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
+        }
+        ui.spacing_mut().slider_width = 136.0;
+        ui.add(egui::Slider::new(value, range).show_value(false));
+    });
+}
+
 fn hint(ui: &mut egui::Ui, text: &str) {
     let p = theme::current(ui);
     ui.label(egui::RichText::new(text).small().color(p.weak));
@@ -817,13 +943,14 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
             },
         );
         row_divider(ui);
-        control_row(ui, "面板字号", "调整剪贴板历史列表与设置界面正文大小", |ui| {
-            ui.add(
-                egui::Slider::new(&mut state.draft.panel_font_size, 11.0..=20.0)
-                    .fixed_decimals(0)
-                    .suffix(" px"),
-            );
-        });
+        control_row(
+            ui,
+            "面板字号",
+            "可拖动滑块，或单击数值框直接输入字号（11~20 px）",
+            |ui| {
+                slider_with_input_f32(ui, &mut state.draft.panel_font_size, 11.0..=20.0, 0, 1.0, " px");
+            },
+        );
     });
 
     card_group(ui, icons::POWER, "系统启动", |ui| {
@@ -895,13 +1022,9 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
         control_row(
             ui,
             "选区外遮罩浓度",
-            "0 = 完全不压暗，0.85 = 强烈聚焦选区",
+            "0 = 不压暗，0.85 = 强烈聚焦（支持直接输入小数）",
             |ui| {
-                ui.add(
-                    egui::Slider::new(&mut state.draft.overlay_dim, 0.0..=0.85)
-                        .fixed_decimals(2)
-                        .show_value(true),
-                );
+                slider_with_input_f32(ui, &mut state.draft.overlay_dim, 0.0..=0.85, 2, 0.05, "");
             },
         );
         row_divider(ui);
@@ -918,84 +1041,193 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
         );
     });
 
-    card_group(ui, icons::TOOLS, "工具栏自定义", |ui| {
+    card_group(ui, icons::TOOLS, "工具栏功能顺序（支持拖拽排序）", |ui| {
         hint(
             ui,
-            "主工具栏已按 PixPin 风格将形状、画笔、马赛克与更多操作分组折叠；以下保留快捷顺序偏好。",
+            "按住左侧 ⋮⋮ 握把上下拖动即可调整截图工具栏顺序，右侧开关控制显示/隐藏（仍保留 ↑↓ 微调）。",
         );
         let enabled = state.draft.toolbar_items();
         let mut order = enabled.clone();
-        for key in myco_core::config::TOOLBAR_ITEM_KEYS {
+        for key in clippin_core::config::TOOLBAR_ITEM_KEYS {
             if !order.iter().any(|k| k == key) {
                 order.push(key.to_string());
             }
         }
         let mut changed: Option<Vec<String>> = None;
+        let pointer_y = ui.ctx().input(|i| i.pointer.interact_pos().map(|pos| pos.y));
+        let pointer_down = ui.ctx().input(|i| i.pointer.primary_down());
+        let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(order.len());
+        let mut target_slot: Option<usize> = None;
+
         for (idx_row, key) in order.iter().enumerate() {
             if idx_row > 0 {
                 row_divider(ui);
             }
             let on = enabled.iter().any(|k| k == key);
             let mut flag = on;
-            let label = myco_core::config::toolbar_item_label(key);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(label).color(p.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if fluent_toggle(ui, &mut flag).changed() {
-                        let mut next_enabled = enabled.clone();
-                        if flag {
-                            if !next_enabled.iter().any(|k| k == key) {
-                                let default_pos = myco_core::config::TOOLBAR_ITEM_KEYS
-                                    .iter()
-                                    .position(|k| k == key)
-                                    .unwrap_or(0);
-                                let insert_at = next_enabled
-                                    .iter()
-                                    .position(|k| {
-                                        myco_core::config::TOOLBAR_ITEM_KEYS
-                                            .iter()
-                                            .position(|d| d == k)
-                                            .unwrap_or(usize::MAX)
-                                            > default_pos
-                                    })
-                                    .unwrap_or(next_enabled.len());
-                                next_enabled.insert(insert_at, key.clone());
-                            }
+            let label = clippin_core::config::toolbar_item_label(key);
+            let is_dragging = state.drag_toolbar == Some(idx_row);
+
+            let row_frame = egui::Frame::new()
+                .fill(if is_dragging {
+                    p.sel
+                } else {
+                    egui::Color32::TRANSPARENT
+                })
+                .stroke(if is_dragging {
+                    egui::Stroke::new(1.0, p.accent)
+                } else {
+                    egui::Stroke::NONE
+                })
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(6, 4));
+            let inner = row_frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    // 左侧拖拽握把 + 标签均可按住拖动
+                    let (grip_rect, grip_resp) =
+                        ui.allocate_exact_size(egui::vec2(22.0, 24.0), egui::Sense::drag());
+                    ui.painter().text(
+                        grip_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        clippin_ui_kit::IconId::Grip.code().to_string(),
+                        icons::font(16.0),
+                        if is_dragging || grip_resp.hovered() {
+                            p.accent
                         } else {
-                            next_enabled.retain(|k| k != key);
-                        }
-                        changed = Some(next_enabled);
+                            p.weak
+                        },
+                    );
+                    let label_resp = ui.add(
+                        egui::Label::new(egui::RichText::new(label).color(if on {
+                            p.text
+                        } else {
+                            p.weak
+                        }))
+                        .sense(egui::Sense::drag()),
+                    );
+                    if grip_resp.hovered() || label_resp.hovered() {
+                        ui.ctx().set_cursor_icon(if is_dragging {
+                            egui::CursorIcon::Grabbing
+                        } else {
+                            egui::CursorIcon::Grab
+                        });
                     }
-                    let enabled_idx = enabled.iter().position(|k| k == key);
-                    if ui
-                        .add_enabled(
-                            enabled_idx.is_some_and(|idx| idx + 1 < enabled.len()),
-                            egui::Button::new("↓").frame(false),
-                        )
-                        .clicked()
-                    {
-                        if let Some(idx) = enabled_idx {
-                            let mut r = enabled.clone();
-                            r.swap(idx, idx + 1);
-                            changed = Some(r);
-                        }
+                    if grip_resp.drag_started() || label_resp.drag_started() {
+                        state.drag_toolbar = Some(idx_row);
                     }
-                    if ui
-                        .add_enabled(
-                            enabled_idx.is_some_and(|idx| idx > 0),
-                            egui::Button::new("↑").frame(false),
-                        )
-                        .clicked()
-                    {
-                        if let Some(idx) = enabled_idx {
-                            let mut r = enabled.clone();
-                            r.swap(idx - 1, idx);
-                            changed = Some(r);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if fluent_toggle(ui, &mut flag).changed() {
+                            let mut next_enabled = enabled.clone();
+                            if flag {
+                                if !next_enabled.iter().any(|k| k == key) {
+                                    let default_pos = clippin_core::config::TOOLBAR_ITEM_KEYS
+                                        .iter()
+                                        .position(|k| k == key)
+                                        .unwrap_or(0);
+                                    let insert_at = next_enabled
+                                        .iter()
+                                        .position(|k| {
+                                            clippin_core::config::TOOLBAR_ITEM_KEYS
+                                                .iter()
+                                                .position(|d| d == k)
+                                                .unwrap_or(usize::MAX)
+                                                > default_pos
+                                        })
+                                        .unwrap_or(next_enabled.len());
+                                    next_enabled.insert(insert_at, key.clone());
+                                }
+                            } else {
+                                next_enabled.retain(|k| k != key);
+                            }
+                            changed = Some(next_enabled);
                         }
-                    }
+                        let enabled_idx = enabled.iter().position(|k| k == key);
+                        if ui
+                            .add_enabled(
+                                enabled_idx.is_some_and(|idx| idx + 1 < enabled.len()),
+                                egui::Button::new("↓").frame(false),
+                            )
+                            .clicked()
+                        {
+                            if let Some(idx) = enabled_idx {
+                                let mut r = enabled.clone();
+                                r.swap(idx, idx + 1);
+                                changed = Some(r);
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                enabled_idx.is_some_and(|idx| idx > 0),
+                                egui::Button::new("↑").frame(false),
+                            )
+                            .clicked()
+                        {
+                            if let Some(idx) = enabled_idx {
+                                let mut r = enabled.clone();
+                                r.swap(idx - 1, idx);
+                                changed = Some(r);
+                            }
+                        }
+                    });
                 });
             });
+            row_rects.push(inner.response.rect);
         }
+
+        if let Some(from_idx) = state.drag_toolbar {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if let Some(py) = pointer_y {
+                let mut slot = row_rects.len();
+                for (i, r) in row_rects.iter().enumerate() {
+                    if py < r.center().y {
+                        slot = i;
+                        break;
+                    }
+                }
+                target_slot = Some(slot);
+                // 画一条清晰的强调蓝插入指示线
+                if !row_rects.is_empty() {
+                    let y_line = if slot < row_rects.len() {
+                        row_rects[slot].top() - 1.0
+                    } else {
+                        row_rects[row_rects.len() - 1].bottom() + 1.0
+                    };
+                    let x0 = row_rects[0].left();
+                    let x1 = row_rects[0].right();
+                    ui.painter().line_segment(
+                        [egui::pos2(x0, y_line), egui::pos2(x1, y_line)],
+                        egui::Stroke::new(2.5, p.accent),
+                    );
+                    ui.painter()
+                        .circle_filled(egui::pos2(x0 + 3.0, y_line), 3.5, p.accent);
+                }
+            }
+            if !pointer_down {
+                if let Some(slot) = target_slot {
+                    if from_idx < order.len() {
+                        let moved = order.remove(from_idx);
+                        let insert_at = if slot > from_idx {
+                            (slot - 1).min(order.len())
+                        } else {
+                            slot.min(order.len())
+                        };
+                        order.insert(insert_at, moved);
+                        // 按新顺序保留已启用的项
+                        let next_enabled: Vec<String> = order
+                            .iter()
+                            .filter(|k| enabled.iter().any(|e| e == *k))
+                            .cloned()
+                            .collect();
+                        if next_enabled != enabled {
+                            changed = Some(next_enabled);
+                        }
+                    }
+                }
+                state.drag_toolbar = None;
+            }
+        }
+
         if let Some(order) = changed {
             state.draft.shot_toolbar_items = order.join(",");
         }
@@ -1012,7 +1244,7 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             ui.add_sized(
                 [(ui.available_width() - 168.0).max(120.0), 28.0],
                 egui::TextEdit::singleline(&mut state.draft.save_dir)
-                    .hint_text("留空 = 图片\\PickBoard"),
+                    .hint_text("留空 = 图片\\ClipPin"),
             );
             if subtle_pill_button(ui, &p, icons::FOLDER_OPEN, "选择…", "调系统对话框选目录")
                 .clicked()
@@ -1042,7 +1274,7 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             ui.add_sized(
                 [(ui.available_width() - 168.0).max(120.0), 28.0],
                 egui::TextEdit::singleline(&mut state.draft.collect_dir)
-                    .hint_text("留空 = 图片\\PickBoard\\收藏"),
+                    .hint_text("留空 = 图片\\ClipPin\\收藏"),
             );
             if subtle_pill_button(
                 ui,
@@ -1084,7 +1316,7 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
                 ui.add_sized(
                     [230.0, 28.0],
                     egui::TextEdit::singleline(&mut state.draft.save_filename)
-                        .hint_text("pickboard_{date}_{time}"),
+                        .hint_text("clippin_{date}_{time}"),
                 );
             },
         );
@@ -1115,11 +1347,8 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
 
         if state.draft.image_format.eq_ignore_ascii_case("jpg") {
             row_divider(ui);
-            control_row(ui, "JPG 压缩质量", "建议 88~92，画质与体积均衡", |ui| {
-                ui.add(
-                    egui::Slider::new(&mut state.draft.jpg_quality, 10..=100)
-                        .suffix(" %"),
-                );
+            control_row(ui, "JPG 压缩质量", "建议 88~92（支持滑块或直接输入）", |ui| {
+                slider_with_input_u8(ui, &mut state.draft.jpg_quality, 10..=100, 2, " %");
             });
         }
     });
@@ -1166,10 +1395,8 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             &mut state.draft.emoji_auto_compress,
         );
         if state.draft.emoji_auto_compress {
-            control_row(ui, "表情包最长边", "超过该像素自动等比缩放", |ui| {
-                ui.add(
-                    egui::Slider::new(&mut state.draft.emoji_max_px, 64..=1024).suffix(" px"),
-                );
+            control_row(ui, "表情包最长边", "超过该像素自动等比缩放（支持直接输入）", |ui| {
+                slider_with_input_u32(ui, &mut state.draft.emoji_max_px, 64..=1024, 32, " px");
             });
         }
         row_divider(ui);
@@ -1736,15 +1963,15 @@ fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
             if subtle_pill_button(ui, &p, icons::DATABASE, "数据目录", "数据库、图片与日志")
                 .clicked()
             {
-                let _ = shell::open_path(&myco_core::paths::data_dir());
+                let _ = shell::open_path(&clippin_core::paths::data_dir());
             }
             if subtle_pill_button(ui, &p, icons::FILE_TEXT, "配置文件", "config.toml").clicked() {
-                let _ = shell::open_path(&myco_core::paths::config_path());
+                let _ = shell::open_path(&clippin_core::paths::config_path());
             }
-            if subtle_pill_button(ui, &p, icons::INFO, "运行日志", "查看 myco.log 排查问题")
+            if subtle_pill_button(ui, &p, icons::INFO, "运行日志", "查看 clippin.log 排查问题")
                 .clicked()
             {
-                let log = myco_core::paths::log_path();
+                let log = clippin_core::paths::log_path();
                 if log.exists() {
                     let _ = shell::open_path(&log);
                 } else {
@@ -1752,15 +1979,15 @@ fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
                 }
             }
         });
-        let mode_note = if myco_core::paths::is_portable() {
+        let mode_note = if clippin_core::paths::is_portable() {
             format!(
                 "当前为便携模式（检测到 portable.txt），数据存放在：{}",
-                myco_core::paths::data_dir().display()
+                clippin_core::paths::data_dir().display()
             )
         } else {
             format!(
                 "当前为标准模式；在程序目录放入空的 portable.txt 即可切换便携模式。当前数据目录：{}",
-                myco_core::paths::data_dir().display()
+                clippin_core::paths::data_dir().display()
             )
         };
         hint(ui, &mode_note);
@@ -1821,8 +2048,8 @@ fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
             if subtle_pill_button(ui, &p, icons::TRASH, "清空未收藏项", "保留置顶项，其余删除")
                 .clicked()
             {
-                let reply = myco_core::ipc::call(&myco_core::ipc::Request::ClearUnpinned);
-                let ok = matches!(reply, Ok(myco_core::ipc::Response::Ok));
+                let reply = clippin_core::ipc::call(&clippin_core::ipc::Request::ClearUnpinned);
+                let ok = matches!(reply, Ok(clippin_core::ipc::Response::Ok));
                 state.status = Some((
                     if ok {
                         "已清空未收藏项".to_owned()
@@ -1841,7 +2068,7 @@ fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
             )
             .clicked()
             {
-                let _ = myco_core::ipc::call(&myco_core::ipc::Request::ReloadConfig);
+                let _ = clippin_core::ipc::call(&clippin_core::ipc::Request::ReloadConfig);
                 state.status = Some(("已通知 daemon 重载".to_owned(), true));
             }
         });
@@ -1857,7 +2084,7 @@ fn pick_config_file(save: bool) -> Option<std::path::PathBuf> {
     };
     let mut buf = vec![0u16; 1024];
     if save {
-        for (i, c) in "pickboard-config.toml"
+        for (i, c) in "clippin-config.toml"
             .encode_utf16()
             .take(buf.len() - 1)
             .enumerate()
@@ -1899,9 +2126,9 @@ fn pick_config_file(save: bool) -> Option<std::path::PathBuf> {
 
 fn about(ui: &mut egui::Ui) {
     let p = theme::current(ui);
-    card_group(ui, icons::CLIPBOARD, "PickBoard", |ui| {
+    card_group(ui, icons::CLIPBOARD, "ClipPin", |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(icons::bold_text("PickBoard", 16.0, p.text));
+            ui.label(icons::bold_text("ClipPin", 16.0, p.text));
             egui::Frame::new()
                 .fill(p.sel)
                 .corner_radius(6)
@@ -1914,7 +2141,7 @@ fn about(ui: &mut egui::Ui) {
                             .color(p.accent),
                     );
                 });
-            if myco_core::paths::is_portable() {
+            if clippin_core::paths::is_portable() {
                 egui::Frame::new()
                     .fill(p.bg)
                     .stroke(egui::Stroke::new(1.0, p.line))
@@ -1959,7 +2186,7 @@ fn about(ui: &mut egui::Ui) {
 #[allow(clippy::field_reassign_with_default)]
 mod live_tests {
     use super::*;
-    use myco_core::config::Config;
+    use clippin_core::config::Config;
 
     fn state() -> SettingsState {
         SettingsState::new(&Config::default(), 7)
@@ -2003,7 +2230,7 @@ mod live_tests {
     fn settings_live_only_marks_saved_on_success() {
         let mut s = state();
         s.draft.panel_font_size = 16.0;
-        let patch = myco_core::config::diff_patch(&s.saved, &s.draft).unwrap();
+        let patch = clippin_core::config::diff_patch(&s.saved, &s.draft).unwrap();
         assert!(patch.contains("panel_font_size"));
         let retry = handle_apply_reply(&mut s, &patch, ApplyReply::Failed("热键被占用".into()));
         assert!(!retry);
@@ -2026,11 +2253,11 @@ mod live_tests {
     fn settings_live_conflict_merges_snapshot_with_local_change() {
         let mut s = state();
         s.draft.panel_font_size = 16.0; // 本地改动
-        let patch = myco_core::config::diff_patch(&s.saved, &s.draft).unwrap();
+        let patch = clippin_core::config::diff_patch(&s.saved, &s.draft).unwrap();
         // 另一窗口已把 theme 改成 dark 并把 rev 推到 9
         let mut server = Config::default();
         server.theme = "dark".to_owned();
-        let toml = myco_core::config::config_to_toml(&server).unwrap();
+        let toml = clippin_core::config::config_to_toml(&server).unwrap();
         let retry = handle_apply_reply(&mut s, &patch, ApplyReply::Conflict { rev: 9, toml });
         assert!(retry, "冲突合并后应重试");
         assert_eq!(s.rev, 9);
@@ -2068,7 +2295,7 @@ mod live_tests {
         assert!(c.validate().is_err(), "搜索热键与面板热键重复必须拒绝");
         let mut c = Config::default();
         c.key_shot_pin = "Win+S".to_owned();
-        assert!(myco_core::config::parse_combo(&c.key_shot_pin).is_none());
+        assert!(clippin_core::config::parse_combo(&c.key_shot_pin).is_none());
         assert!(c.validate().is_err());
         let mut c = Config::default();
         c.key_copy = c.key_paste.clone();
@@ -2082,8 +2309,8 @@ mod live_tests {
 #[cfg(test)]
 mod shot_bindings_tests {
     use super::*;
-    use myco_core::config::Config;
-    use myco_core::shot_actions::ShotAction;
+    use clippin_core::config::Config;
+    use clippin_core::shot_actions::ShotAction;
 
     fn legacy_custom() -> Config {
         let mut c = Config::legacy_default();

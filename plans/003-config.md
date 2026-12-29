@@ -1,11 +1,11 @@
 # 003 设置即时生效，写入失败可恢复
 
 P0 · L · 中高风险 · 配置与快捷键 · 依赖 001、002  
-计划基线：2026-12-15，PickBoard 0.1.0，本地目录无 Git HEAD。交接文件：`plans/003-config.md`。
+计划基线：2026-12-15，ClipPin 0.1.0，本地目录无 Git HEAD。交接文件：`plans/003-config.md`。
 
 ## 执行边界与漂移检查
 
-在 Windows PowerShell 5.1 下从 `D:\desktop111\myco` 的隔离开发副本执行。顺序完成，每步都核对输出；不向远端提交，不碰真实历史、个人剪贴板或开机项。只允许修改下述范围及计划索引状态。已有仓库时用隔离分支 `advisor/003-config`，无仓库则保留基线副本，不自动初始化。
+在 Windows PowerShell 5.1 下从 `D:\desktop111\clippin` 的隔离开发副本执行。顺序完成，每步都核对输出；不向远端提交，不碰真实历史、个人剪贴板或开机项。只允许修改下述范围及计划索引状态。已有仓库时用隔离分支 `advisor/003-config`，无仓库则保留基线副本，不自动初始化。
 
 上列文件、新建 crates/daemon/src/config_service.rs；不动数据库、图片内容及截图引擎。面板尺寸等偏好只能更新自己的字段，不准覆盖整个过时快照。
 
@@ -28,9 +28,9 @@ daemon/src/main.rs:475–485 的 `let config = current_config();` 从缓存读�
 
 ## 实施与逐步验证
 
-1. 区分文件不存在、合法、不可读、解析失败；沿用 `#[serde(default)]` 兼容旧字段。只有明确首次启动才能初始化，错误时保留原件和最近有效值；没有可信配置时暂停记录并提示。采用同目录临时文件、刷新、原子替换，不先删除原件。验：`cargo test --locked -p myco-core config_io_` 至少 5 项通过，含坏 TOML 原字节不变、写失败恢复、旧字段补齐。
-2. 以 daemon 为唯一写入者，设置页发送有版本号的字段补丁；旧版本冲突返回当前快照供合并。三组全局快捷键解析成规范修饰键和键码后检查重复；本地键按上下文去重，不接受解析时被静默忽略的 Win 修饰键。先验证并准备，应用失败恢复旧注册、旧配置及启动项；失败细节可见。IPC 工作线程等待消息线程的实际结果，不能把 PostMessage 成功当作应用成功；设置超时，不持锁等待。验：`cargo test --locked -p myco-daemon config_apply_` 至少 6 项通过，含冲突、交换、未占用、回滚、超时和陈旧修订。
-3. 保留约 400 ms 防抖，最后一次编辑重置计时；关闭窗口前处理未提交状态。控件显示“应用中 / 已生效 / 未生效：原因”，仅收到成功才更新 saved。偏好走字段级补丁。验：`cargo test --locked -p myco-panel settings_live_` 至少 4 项通过；`Select-String crates/panel/src/main.rs,crates/panel/src/settings.rs -Pattern '(config|draft)\.save\(|autostart::sync'` 无直接写入。
+1. 区分文件不存在、合法、不可读、解析失败；沿用 `#[serde(default)]` 兼容旧字段。只有明确首次启动才能初始化，错误时保留原件和最近有效值；没有可信配置时暂停记录并提示。采用同目录临时文件、刷新、原子替换，不先删除原件。验：`cargo test --locked -p clippin-core config_io_` 至少 5 项通过，含坏 TOML 原字节不变、写失败恢复、旧字段补齐。
+2. 以 daemon 为唯一写入者，设置页发送有版本号的字段补丁；旧版本冲突返回当前快照供合并。三组全局快捷键解析成规范修饰键和键码后检查重复；本地键按上下文去重，不接受解析时被静默忽略的 Win 修饰键。先验证并准备，应用失败恢复旧注册、旧配置及启动项；失败细节可见。IPC 工作线程等待消息线程的实际结果，不能把 PostMessage 成功当作应用成功；设置超时，不持锁等待。验：`cargo test --locked -p clippin-daemon config_apply_` 至少 6 项通过，含冲突、交换、未占用、回滚、超时和陈旧修订。
+3. 保留约 400 ms 防抖，最后一次编辑重置计时；关闭窗口前处理未提交状态。控件显示“应用中 / 已生效 / 未生效：原因”，仅收到成功才更新 saved。偏好走字段级补丁。验：`cargo test --locked -p clippin-panel settings_live_` 至少 4 项通过；`Select-String crates/panel/src/main.rs,crates/panel/src/settings.rs -Pattern '(config|draft)\.save\(|autostart::sync'` 无直接写入。
 
 ## 测试与交付门槛
 

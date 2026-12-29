@@ -224,7 +224,7 @@ where
     F: Fn(QueuedImage) + Send + 'static,
 {
     thread::Builder::new()
-        .name("myco-image".into())
+        .name("clippin-image".into())
         .spawn(move || {
             while let Some(job) = queue.take() {
                 process(job);
@@ -372,16 +372,16 @@ mod tests {
     #[test]
     fn image_queue_text_ingest_not_blocked_by_slow_image_worker() {
         use crate::history::{self, HistoryCmd};
-        use myco_core::db::Store;
+        use clippin_core::db::Store;
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("pickboard-iq-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("clippin-iq-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let db = dir.join("myco.db");
+        let db = dir.join("clippin.db");
         let blobs = dir.join("blobs");
         let store = Store::open(&db).unwrap();
 

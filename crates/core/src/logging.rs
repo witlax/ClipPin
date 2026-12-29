@@ -77,13 +77,13 @@ mod tests {
     #[test]
     fn logging_rotates_when_exceeding_limit() {
         let dir = std::env::temp_dir().join(format!(
-            "pickboard-log-test-{}-{}",
+            "clippin-log-test-{}-{}",
             std::process::id(),
             db::now_ts()
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("myco.log");
+        let path = dir.join("clippin.log");
 
         // 写几条超过 128 字节，触发轮转
         for i in 0..8 {

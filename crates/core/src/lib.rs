@@ -1,4 +1,4 @@
-//! myco 核心库：与 UI 无关的模型、存储、配置与平台剪贴板操作。
+//! clippin 核心库：与 UI 无关的模型、存储、配置与平台剪贴板操作。
 
 pub mod autostart;
 pub mod clipboard;

@@ -46,19 +46,19 @@ fn parse_version_tuple(ver: &str) -> (u16, u16, u16, u16) {
 
 fn binary_description(pkg: &str) -> (&'static str, &'static str) {
     match pkg {
-        "myco-daemon" => ("PickBoard Background Service", "myco-daemon.exe"),
-        "myco-panel" => ("PickBoard Clipboard & Settings", "myco-panel.exe"),
-        "myco-overlay" => ("PickBoard Screenshot Overlay", "myco-overlay.exe"),
-        "myco-pin" => ("PickBoard Pin Window", "myco-pin.exe"),
-        "myco-ocr" => ("PickBoard Text Recognition (OCR)", "myco-ocr.exe"),
-        "myco-save" => ("PickBoard Image Save Dialog", "myco-save.exe"),
-        _ => ("PickBoard Component", "pickboard.exe"),
+        "clippin-daemon" => ("ClipPin Background Service", "clippin-daemon.exe"),
+        "clippin-panel" => ("ClipPin Clipboard & Settings", "clippin-panel.exe"),
+        "clippin-overlay" => ("ClipPin Screenshot Overlay", "clippin-overlay.exe"),
+        "clippin-pin" => ("ClipPin Pin Window", "clippin-pin.exe"),
+        "clippin-ocr" => ("ClipPin Text Recognition (OCR)", "clippin-ocr.exe"),
+        "clippin-save" => ("ClipPin Image Save Dialog", "clippin-save.exe"),
+        _ => ("ClipPin Component", "clippin.exe"),
     }
 }
 
 fn embed_icon() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let ico = manifest.join("..").join("..").join("icon").join("PickBoard.ico");
+    let ico = manifest.join("..").join("..").join("icon").join("ClipPin.ico");
     println!("cargo:rerun-if-changed={}", ico.display());
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
@@ -68,10 +68,10 @@ fn embed_icon() {
     };
 
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let rc_path = out.join("pickboard.rc");
-    let res_path = out.join("pickboard.res");
+    let rc_path = out.join("clippin.rc");
+    let res_path = out.join("clippin.res");
 
-    let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "pickboard".to_owned());
+    let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "clippin".to_owned());
     let ver_str = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.4.0".to_owned());
     let (v1, v2, v3, v4) = parse_version_tuple(&ver_str);
     let (desc, orig_name) = binary_description(&pkg);
@@ -95,13 +95,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "PickBoard\0"
+            VALUE "CompanyName", "ClipPin\0"
             VALUE "FileDescription", "{desc}\0"
             VALUE "FileVersion", "{v1}.{v2}.{v3}.{v4}\0"
             VALUE "InternalName", "{pkg}\0"
-            VALUE "LegalCopyright", "Copyright (c) PickBoard Contributors (Apache-2.0)\0"
+            VALUE "LegalCopyright", "Copyright (c) ClipPin Contributors (Apache-2.0)\0"
             VALUE "OriginalFilename", "{orig_name}\0"
-            VALUE "ProductName", "PickBoard\0"
+            VALUE "ProductName", "ClipPin\0"
             VALUE "ProductVersion", "{ver_str}\0"
         END
     END

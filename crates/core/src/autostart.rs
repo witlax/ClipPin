@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Registry::{
 };
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const VALUE_NAME: &str = "myco";
+const VALUE_NAME: &str = "ClipPin";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -81,7 +81,7 @@ pub fn is_enabled() -> bool {
     current_command().is_some()
 }
 
-/// 写入 / 删除启动项。`exe` 是 myco-daemon.exe 的完整路径。
+/// 写入 / 删除启动项。`exe` 是 clippin-daemon.exe 的完整路径。
 pub fn set_enabled(enable: bool, exe: &Path) -> Result<()> {
     let key = open_run_key()?;
     let name = wide(VALUE_NAME);
@@ -114,9 +114,9 @@ pub fn set_enabled(enable: bool, exe: &Path) -> Result<()> {
 
 /// 让启动项与实际状态对齐（设置页保存时、daemon 启动时都调用一次）。
 pub fn sync(wanted: bool) -> Result<()> {
-    let exe = crate::paths::sibling_exe("myco-daemon");
+    let exe = crate::paths::sibling_exe("clippin-daemon");
     if !exe.exists() {
-        anyhow::bail!("找不到 myco-daemon.exe");
+        anyhow::bail!("找不到 clippin-daemon.exe");
     }
     let exe = exe.canonicalize().context("解析 daemon 路径失败")?;
     // canonicalize 在 Windows 上会给出 \\?\ 前缀的 verbatim 路径，

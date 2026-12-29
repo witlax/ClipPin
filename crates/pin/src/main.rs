@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result};
-use myco_capture::dib::{premultiply, Dib};
-use myco_capture::screen::{load_png, save_image, Frame};
-use myco_core::{clipboard, ipc, paths};
+use clippin_capture::dib::{premultiply, Dib};
+use clippin_capture::screen::{load_png, save_image, Frame};
+use clippin_core::{clipboard, ipc, paths};
 
 use windows_sys::Win32::Foundation::{
     GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS_NAME: &str = "MycoPinWindow";
+const CLASS_NAME: &str = "ClipPinPinWindow";
 
 const MENU_COPY: usize = 1;
 const MENU_SAVE: usize = 2;
@@ -76,7 +76,7 @@ const KEY_S: u32 = 0x53;
 /// 贴图四周留出的边距：1px 深色边框 + 柔和黑色投影（类似 PixPin / Win11 浮窗）。
 const PAD: i32 = 12;
 const RIM: [u8; 3] = [0x18, 0x1B, 0x22];
-const LOCK_RIM: [u8; 3] = pickboard_ui_kit::Role::Accent.rgb(pickboard_ui_kit::Theme::Light);
+const LOCK_RIM: [u8; 3] = clippin_ui_kit::Role::Accent.rgb(clippin_ui_kit::Theme::Light);
 
 struct Pin {
     hwnd: HWND,
@@ -146,7 +146,7 @@ fn parse_args() -> Result<(LaunchSource, Option<(i32, i32)>)> {
             source = Some(LaunchSource::File(PathBuf::from(arg)));
         }
     }
-    let source = source.context("用法: myco-pin <图片路径> | --clipboard [--pos X,Y]")?;
+    let source = source.context("用法: clippin-pin <图片路径> | --clipboard [--pos X,Y]")?;
     Ok((source, pos))
 }
 
@@ -246,12 +246,12 @@ fn render_text_card(text: &str, dark: bool) -> Result<Frame> {
     };
 
     let ui_theme = if dark {
-        pickboard_ui_kit::Theme::Dark
+        clippin_ui_kit::Theme::Dark
     } else {
-        pickboard_ui_kit::Theme::Light
+        clippin_ui_kit::Theme::Light
     };
-    let bg = pickboard_ui_kit::Role::Surface.rgb(ui_theme);
-    let fg = pickboard_ui_kit::Role::TextPrimary.rgb(ui_theme);
+    let bg = clippin_ui_kit::Role::Surface.rgb(ui_theme);
+    let fg = clippin_ui_kit::Role::TextPrimary.rgb(ui_theme);
     let dib = Dib::new(card_w, card_h)?;
     unsafe {
         let full = RECT {
@@ -315,7 +315,7 @@ unsafe fn make_ui_font(px: i32, weight: i32) -> windows_sys::Win32::Graphics::Gd
 fn save_clipboard_pin_png(frame: &Frame) -> Result<PathBuf> {
     let dir = paths::pins_dir();
     std::fs::create_dir_all(&dir)?;
-    let now = myco_core::timefmt::now();
+    let now = clippin_core::timefmt::now();
     let name = format!(
         "pin_{}_{}_{}.png",
         now.date(),
@@ -331,7 +331,7 @@ fn load_from_clipboard() -> Result<Option<(PathBuf, Frame)>> {
     if let Some((png, _, _)) = clipboard::read_image_png() {
         let dir = paths::pins_dir();
         std::fs::create_dir_all(&dir)?;
-        let now = myco_core::timefmt::now();
+        let now = clippin_core::timefmt::now();
         let path = dir.join(format!(
             "pin_{}_{}_{}.png",
             now.date(),
@@ -345,8 +345,8 @@ fn load_from_clipboard() -> Result<Option<(PathBuf, Frame)>> {
     if let Some(text) = clipboard::read_rich_text().or_else(clipboard::read_text) {
         let trimmed = text.trim();
         if !trimmed.is_empty() {
-            let cfg = myco_core::config::Config::load();
-            let dark = myco_core::shell::resolve_dark_theme(&cfg.theme);
+            let cfg = clippin_core::config::Config::load();
+            let dark = clippin_core::shell::resolve_dark_theme(&cfg.theme);
             let frame = if let Some(rgb) = parse_hex_color(trimmed) {
                 render_color_card(rgb)?
             } else {
@@ -360,7 +360,7 @@ fn load_from_clipboard() -> Result<Option<(PathBuf, Frame)>> {
 }
 
 fn main() -> Result<()> {
-    myco_core::logging::install_panic_hook("pin");
+    clippin_core::logging::install_panic_hook("pin");
     let (source, init_pos) = parse_args()?;
     let (path, frame) = match source {
         LaunchSource::File(p) => {
@@ -371,7 +371,7 @@ fn main() -> Result<()> {
             Some(pair) => pair,
             None => {
                 let _ = ipc::call(&ipc::Request::Notify {
-                    title: "PickBoard 贴图".to_owned(),
+                    title: "ClipPin 贴图".to_owned(),
                     text: "当前剪贴板没有可贴图的图片、色值或文本".to_owned(),
                     open_path: None,
                 });
@@ -415,7 +415,7 @@ unsafe fn run(path: PathBuf, frame: Frame, src: Dib, init_pos: Option<(i32, i32)
         .map(|(x, y)| (x - PAD, y - PAD))
         .unwrap_or_else(|| centered(outer_size));
 
-    let title = wide("PickBoard 贴图");
+    let title = wide("ClipPin 贴图");
     let hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         class_name.as_ptr(),
@@ -967,9 +967,9 @@ fn copy(hwnd: HWND) {
 }
 
 fn launch_ocr(hwnd: HWND) {
-    let exe = paths::sibling_exe("myco-ocr");
+    let exe = paths::sibling_exe("clippin-ocr");
     if !exe.exists() {
-        toast(hwnd, "找不到 myco-ocr.exe");
+        toast(hwnd, "找不到 clippin-ocr.exe");
         return;
     }
     let Some(holder) = PIN.get() else { return };
@@ -982,9 +982,9 @@ fn launch_ocr(hwnd: HWND) {
     let target = if let Some(frame) = frame {
         static OCR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = OCR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = myco_core::temp_image::ocr_temp_dir();
-        match myco_capture::screen::to_png_bytes(&frame).and_then(|bytes| {
-            myco_core::temp_image::create_owned(&dir, std::process::id(), seq, &bytes)
+        let dir = clippin_core::temp_image::ocr_temp_dir();
+        match clippin_capture::screen::to_png_bytes(&frame).and_then(|bytes| {
+            clippin_core::temp_image::create_owned(&dir, std::process::id(), seq, &bytes)
         }) {
             Ok(p) => p,
             Err(err) => {
@@ -1012,7 +1012,7 @@ fn save_as(hwnd: HWND) {
     let name = source
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "pickboard.png".to_owned());
+        .unwrap_or_else(|| "clippin.png".to_owned());
     for (i, c) in name.encode_utf16().take(buf.len() - 1).enumerate() {
         buf[i] = c;
     }
@@ -1085,13 +1085,13 @@ fn open_external(hwnd: HWND) {
 /// 优先走 daemon 非阻塞托盘提示，daemon 不在时退回弹窗。
 fn toast(hwnd: HWND, text: &str) {
     let sent = ipc::call(&ipc::Request::Notify {
-        title: "PickBoard 贴图".to_owned(),
+        title: "ClipPin 贴图".to_owned(),
         text: text.to_owned(),
         open_path: None,
     });
     if sent.is_err() {
         unsafe {
-            let title = wide("PickBoard");
+            let title = wide("ClipPin");
             let body = wide(text);
             MessageBoxW(
                 hwnd,
@@ -1199,7 +1199,7 @@ unsafe fn show_menu(hwnd: HWND) {
                 .get()
                 .and_then(|m| m.lock().ok().map(|p| p.path.to_string_lossy().into_owned()));
             if let Some(path) = path {
-                match myco_core::clipboard::write_text(&path) {
+                match clippin_core::clipboard::write_text(&path) {
                     Ok(()) => toast(hwnd, "已复制文件路径"),
                     Err(err) => toast(hwnd, &format!("复制失败: {err}")),
                 }

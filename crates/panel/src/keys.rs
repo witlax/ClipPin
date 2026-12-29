@@ -1,6 +1,6 @@
 //! 面板内快捷键：把 config 里存的字符串（"Enter" / "Ctrl+C"）解析成 egui 的按键组合。
 //!
-//! 和全局热键（`myco_core::hotkey`，走 RegisterHotKey）不是一套东西：
+//! 和全局热键（`clippin_core::hotkey`，走 RegisterHotKey）不是一套东西：
 //! 这里只是等窗口拿到键盘事件时对一下，所以允许「单键」和 Esc/Delete 这类键。
 
 use eframe::egui;

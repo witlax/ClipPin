@@ -3,7 +3,7 @@
 //! 只存「屏幕坐标」的图元列表，画的时候减掉窗口原点。
 //! 马赛克要从画布取像素，所以 draw 收一个采样闭包。
 
-use myco_capture::dib::Dib;
+use clippin_capture::dib::Dib;
 use windows_sys::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     AlphaBlend, BitBlt, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
@@ -197,9 +197,9 @@ impl Shape {
         let (cx, cy) = (self.a.0 - offset.0, self.a.1 - offset.1);
         let x = cx - sw / 2;
         let y = cy - sh / 2;
-        if let Ok(src) = myco_capture::dib::Dib::new(s.w.max(1), s.h.max(1)) {
+        if let Ok(src) = clippin_capture::dib::Dib::new(s.w.max(1), s.h.max(1)) {
             let mut premul = (*s.bgra).clone();
-            myco_capture::dib::premultiply(&mut premul);
+            clippin_capture::dib::premultiply(&mut premul);
             src.copy_from(&premul);
             let blend = BLENDFUNCTION {
                 BlendOp: 0,

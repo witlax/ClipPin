@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub const PIPE_NAME: &str = r"\\.\pipe\myco-daemon";
+pub const PIPE_NAME: &str = r"\\.\pipe\clippin-daemon";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Request {
@@ -144,7 +144,7 @@ where
     F: Fn(Request) -> Response + Send + 'static,
 {
     std::thread::Builder::new()
-        .name("myco-ipc".into())
+        .name("clippin-ipc".into())
         .spawn(move || loop {
             match accept() {
                 Ok(mut file) => {

@@ -3,8 +3,8 @@
 //! 所有外部副作用都走可注入接口，测试用假实现断言「目标变化或恢复失败时发送按键次数为 0」。
 //! 文件条目写回真实 CF_HDROP 文件列表；“复制路径”单列为文本路径。
 
-use myco_core::ipc::{self, Request, Response};
-use myco_core::model::{ClipItem, ItemKind};
+use clippin_core::ipc::{self, Request, Response};
+use clippin_core::model::{ClipItem, ItemKind};
 
 pub trait ClipboardWriter {
     fn write_text(&mut self, text: &str) -> Result<(), String>;
@@ -69,18 +69,18 @@ fn echo_payload(item: &ClipItem) -> (String, String) {
                 .blob_path
                 .as_deref()
                 .and_then(|path| std::fs::read(path).ok())
-                .and_then(|bytes| myco_core::image_util::png_fingerprint(&bytes))
+                .and_then(|bytes| clippin_core::image_util::png_fingerprint(&bytes))
                 .unwrap_or_default();
             (hash, String::new())
         }
         ItemKind::Files => {
             let text = item.text.clone().unwrap_or_default();
-            let hash = myco_core::hash::content_hash("files", text.as_bytes());
+            let hash = clippin_core::hash::content_hash("files", text.as_bytes());
             (hash, text)
         }
         ItemKind::Text | ItemKind::Html | ItemKind::Rtf => {
             let text = item.text.clone().unwrap_or_default();
-            let hash = myco_core::hash::content_hash("text", text.as_bytes());
+            let hash = clippin_core::hash::content_hash("text", text.as_bytes());
             (hash, text)
         }
     }
@@ -136,7 +136,7 @@ pub fn copy_path_item(
         return CopyOutcome::Failed("不是文件条目".to_owned());
     };
     let text = files.join("\r\n");
-    let hash = myco_core::hash::content_hash("text", text.as_bytes());
+    let hash = clippin_core::hash::content_hash("text", text.as_bytes());
     let registered = echo.register(&hash, &text).is_ok();
     match writer.write_text(&text) {
         Ok(()) => CopyOutcome::Copied,
@@ -232,15 +232,15 @@ pub struct SystemClipboard;
 
 impl ClipboardWriter for SystemClipboard {
     fn write_text(&mut self, text: &str) -> Result<(), String> {
-        myco_core::clipboard::write_text(text).map_err(|err| format!("{err:#}"))
+        clippin_core::clipboard::write_text(text).map_err(|err| format!("{err:#}"))
     }
 
     fn write_files(&mut self, files: &[String]) -> Result<(), String> {
-        myco_core::clipboard::write_files(files).map_err(|err| format!("{err:#}"))
+        clippin_core::clipboard::write_files(files).map_err(|err| format!("{err:#}"))
     }
 
     fn write_image(&mut self, path: &str) -> Result<(), String> {
-        myco_core::clipboard::write_image_file(path).map_err(|err| format!("{err:#}"))
+        clippin_core::clipboard::write_image_file(path).map_err(|err| format!("{err:#}"))
     }
 }
 

@@ -1,6 +1,6 @@
 #requires -Version 5.1
 <#
-  PickBoard performance baseline / current measurement (work package 000).
+  ClipPin performance baseline / current measurement (work package 000).
   Launches only release binaries of THIS worktree with APPDATA / USERPROFILE
   redirected to target\perf\isolated, writes target\perf\<mode>.json and prints
   a table. ASCII-only: Windows PowerShell 5.1 reads BOM-less scripts as ANSI.
@@ -72,13 +72,13 @@ $appData = Join-Path $isoRoot 'appdata'
 $localData = Join-Path $isoRoot 'localappdata'
 $homeDir = Join-Path $isoRoot 'home'
 $tmpDir = Join-Path $isoRoot 'temp'
-$dbDir = Join-Path $appData 'PickBoard'
-$dbFile = Join-Path $dbDir 'myco.db'
-$walFile = Join-Path $dbDir 'myco.db-wal'
+$dbDir = Join-Path $appData 'ClipPin'
+$dbFile = Join-Path $dbDir 'clippin.db'
+$walFile = Join-Path $dbDir 'clippin.db-wal'
 
 $exes = @{}
 foreach ($n in @('daemon', 'panel', 'overlay', 'pin', 'ocr', 'save')) {
-    $exes[$n] = Join-Path $releaseDir ("myco-$n.exe")
+    $exes[$n] = Join-Path $releaseDir ("clippin-$n.exe")
 }
 $ipcCli = Join-Path $examplesDir 'ipc_cli.exe'
 $imgCli = Join-Path $examplesDir 'image_clipboard.exe'
@@ -88,15 +88,15 @@ Write-Host ('[measure-perf] root=' + $root)
 Write-Host ('[measure-perf] cargo=' + $cargoExe)
 
 # 0. Refuse to interfere with a running instance.
-$running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'myco-*' })
+$running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'clippin-*' })
 if ($running.Count -gt 0) {
-    throw ('myco processes already running, close them first: ' + ((($running | ForEach-Object { $_.ProcessName + '#' + $_.Id })) -join ', '))
+    throw ('clippin processes already running, close them first: ' + ((($running | ForEach-Object { $_.ProcessName + '#' + $_.Id })) -join ', '))
 }
 
 # Build the release binaries and the small helper examples from this worktree.
 & $cargoExe build --locked --release --workspace
 if ($LASTEXITCODE -ne 0) { throw ('cargo build --release failed: ' + $LASTEXITCODE) }
-& $cargoExe build --locked --release -p myco-core --example ipc_cli --example image_clipboard --example db_dump
+& $cargoExe build --locked --release -p clippin-core --example ipc_cli --example image_clipboard --example db_dump
 if ($LASTEXITCODE -ne 0) { throw ('cargo build examples failed: ' + $LASTEXITCODE) }
 foreach ($p in @($exes.daemon, $exes.panel, $exes.overlay, $ipcCli, $imgCli, $dbDump)) {
     if (-not (Test-Path -LiteralPath $p)) { throw ('missing binary: ' + $p) }
@@ -115,8 +115,8 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runHad = $false
 $runValue = $null
 try {
-    $prop = Get-ItemProperty -Path $runKey -Name 'myco' -ErrorAction SilentlyContinue
-    if ($null -ne $prop) { $runHad = $true; $runValue = $prop.'myco' }
+    $prop = Get-ItemProperty -Path $runKey -Name 'clippin' -ErrorAction SilentlyContinue
+    if ($null -ne $prop) { $runHad = $true; $runValue = $prop.'clippin' }
 } catch { }
 
 function Start-Iso {
@@ -270,25 +270,25 @@ try {
 
     # 3. Trigger -> first visible window, via ipc_cli (hotkey-equivalent trigger).
     # One discarded warm-up each: the very first eframe/GL init is a cold-start outlier.
-    $wb = Get-Pids 'myco-panel'
+    $wb = Get-Pids 'clippin-panel'
     $wc = Start-Iso $ipcCli 'open-panel'
-    $wp = Get-NewVisibleProcess 'myco-panel' $wb 8000
+    $wp = Get-NewVisibleProcess 'clippin-panel' $wb 8000
     try { $null = $wc.WaitForExit(2000) } catch { }
     if ($null -ne $wp) { Stop-Pid $wp.Id }
     Start-Sleep -Milliseconds 250
-    $wb = Get-Pids 'myco-overlay'
+    $wb = Get-Pids 'clippin-overlay'
     $wc = Start-Iso $ipcCli 'capture'
-    $wp = Get-NewVisibleProcess 'myco-overlay' $wb 8000
+    $wp = Get-NewVisibleProcess 'clippin-overlay' $wb 8000
     try { $null = $wc.WaitForExit(2000) } catch { }
     if ($null -ne $wp) { Stop-Pid $wp.Id }
     Start-Sleep -Milliseconds 250
 
     $panelTrigger = @()
     for ($i = 0; $i -lt 20; $i++) {
-        $before = Get-Pids 'myco-panel'
+        $before = Get-Pids 'clippin-panel'
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $cli = Start-Iso $ipcCli 'open-panel'
-        $new = Get-NewVisibleProcess 'myco-panel' $before 8000
+        $new = Get-NewVisibleProcess 'clippin-panel' $before 8000
         $ms = $sw.Elapsed.TotalMilliseconds
         try { $null = $cli.WaitForExit(2000) } catch { }
         if ($null -eq $new) { throw ('panel window did not appear on sample ' + $i) }
@@ -302,10 +302,10 @@ try {
 
     $overlayTrigger = @()
     for ($i = 0; $i -lt 20; $i++) {
-        $before = Get-Pids 'myco-overlay'
+        $before = Get-Pids 'clippin-overlay'
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $cli = Start-Iso $ipcCli 'capture'
-        $new = Get-NewVisibleProcess 'myco-overlay' $before 8000
+        $new = Get-NewVisibleProcess 'clippin-overlay' $before 8000
         $ms = $sw.Elapsed.TotalMilliseconds
         try { $null = $cli.WaitForExit(2000) } catch { }
         if ($null -eq $new) { throw ('overlay window did not appear on sample ' + $i) }
@@ -318,16 +318,16 @@ try {
     Write-Host ('[measure-perf] trigger->overlay p95={0}ms median={1}ms' -f $metrics['hotkey_overlay_p95_ms'], (Get-Median $overlayTrigger))
 
     # 4. Clipboard text ingest -> WAL commit visible. (20 samples)
-    if (-not (Test-Path -LiteralPath $dbFile)) { throw 'isolated myco.db was not created by daemon' }
+    if (-not (Test-Path -LiteralPath $dbFile)) { throw 'isolated clippin.db was not created by daemon' }
     # force one tiny write so the WAL file exists before timing
-    Set-ClipboardWithRetry 'pickboard perf warmup'
+    Set-ClipboardWithRetry 'clippin perf warmup'
     Start-Sleep -Milliseconds 250
     $textLat = @()
     for ($i = 0; $i -lt 20; $i++) {
         Start-Sleep -Milliseconds 80
         $stamp = Get-WalStamp
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        Set-ClipboardWithRetry ("pickboard perf text sample {0} {1}" -f $Mode, $i)
+        Set-ClipboardWithRetry ("clippin perf text sample {0} {1}" -f $Mode, $i)
         $ms = Wait-WalChange $stamp[0] $stamp[1] 5000
         if ($ms -lt 0) { throw ('text ingest WAL change timeout on sample ' + $i) }
         $textLat += [double]$ms
@@ -360,7 +360,7 @@ try {
     $dump = Start-Iso $dbDump '1'
     $null = $dump.WaitForExit(8000)
     try {
-        $rows = Get-Content -LiteralPath (Join-Path $dbDir 'myco.db') -ErrorAction SilentlyContinue
+        $rows = Get-Content -LiteralPath (Join-Path $dbDir 'clippin.db') -ErrorAction SilentlyContinue
     } catch { }
     Remove-Item -LiteralPath $bmpPath -Force -ErrorAction SilentlyContinue
 
@@ -422,7 +422,7 @@ try {
     if ($null -ne $daemonProc) {
         try { if (-not $daemonProc.HasExited) { $daemonProc.Kill() } } catch { }
     }
-    foreach ($n in @('myco-panel', 'myco-overlay', 'myco-pin', 'myco-ocr', 'myco-save', 'myco-daemon')) {
+    foreach ($n in @('clippin-panel', 'clippin-overlay', 'clippin-pin', 'clippin-ocr', 'clippin-save', 'clippin-daemon')) {
         foreach ($left in @(Get-Process -Name $n -ErrorAction SilentlyContinue)) {
             # only kill processes whose path is inside this worktree
             try {
@@ -435,9 +435,9 @@ try {
     # restore HKCU Run value
     try {
         if ($runHad) {
-            Set-ItemProperty -Path $runKey -Name 'myco' -Value $runValue -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $runKey -Name 'clippin' -Value $runValue -ErrorAction SilentlyContinue
         } else {
-            Remove-ItemProperty -Path $runKey -Name 'myco' -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $runKey -Name 'clippin' -ErrorAction SilentlyContinue
         }
     } catch { }
 }
@@ -466,7 +466,7 @@ $report = [ordered]@{
     notes       = @(
         'daemon idle CPU = process CPU time delta / 60s wall on a single-core basis',
         'private memory = Process.PrivateMemorySize64, ws = WorkingSet64',
-        'clipboard ingest latency = Set-Clipboard / CF_DIB until isolated myco.db-wal changed',
+        'clipboard ingest latency = Set-Clipboard / CF_DIB until isolated clippin.db-wal changed',
         'overlay_4k_first_frame_p95_ms equals overlay process-start to visible-window on the actual desktop; resolution is recorded in machine',
         'all processes ran with APPDATA/USERPROFILE/LOCALAPPDATA redirected to target/perf/isolated and start_with_windows=false'
     )

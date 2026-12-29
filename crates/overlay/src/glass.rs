@@ -1,4 +1,4 @@
-//! 浮层底：共享设计 token 的圆角 + 半透明，外加内嵌 `PickBoard Icons` 字体。
+//! 浮层底：共享设计 token 的圆角 + 半透明，外加内嵌 `ClipPin Icons` 字体。
 //!
 //! 为什么不用 GDI 的 AlphaBlend 做半透明：AC_SRC_ALPHA 要求源位图预乘，
 //! 而且对 32bpp DIB 的通道解释在不同驱动上并不一致（实测蓝色块被画成品红）。
@@ -16,13 +16,13 @@ use windows_sys::Win32::Graphics::Gdi::{
 
 pub type Rect = (i32, i32, i32, i32);
 
-pub const FAMILY: &str = pickboard_ui_kit::ICON_FAMILY;
-pub const BYTES: &[u8] = pickboard_ui_kit::ICON_FONT;
+pub const FAMILY: &str = clippin_ui_kit::ICON_FAMILY;
+pub const BYTES: &[u8] = clippin_ui_kit::ICON_FONT;
 
-/// 用到的字形：统一来自 `pickboard-ui-kit` 的 IconId，不再自带码位表。
+/// 用到的字形：统一来自 `clippin-ui-kit` 的 IconId，不再自带码位表。
 #[allow(dead_code)]
 pub mod ico {
-    use pickboard_ui_kit::IconId;
+    use clippin_ui_kit::IconId;
     pub const GRIP: char = IconId::Grip.code();
     pub const SQUARE: char = IconId::Rect.code();
     pub const CIRCLE: char = IconId::Ellipse.code();

@@ -1,13 +1,13 @@
 //! 存储层集成测试：拼音检索、老库迁移、置顶/删除。
 
-use myco_core::db::Store;
-use myco_core::model::ItemKind;
+use clippin_core::db::Store;
+use clippin_core::model::ItemKind;
 use rusqlite::Connection;
 
 fn tmp_db(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("myco-test-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("clippin-test-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("myco.db");
+    let path = dir.join("clippin.db");
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
@@ -153,7 +153,7 @@ fn blob_paths_rejects_bad_row_instead_of_returning_partial_results() {
 
 #[test]
 fn search_page_filters_kind_before_limit_and_paginates() {
-    use myco_core::model::ItemKind as K;
+    use clippin_core::model::ItemKind as K;
 
     let path = tmp_db("search-page");
     let store = Store::open(&path).unwrap();
@@ -218,7 +218,7 @@ fn search_page_filters_kind_before_limit_and_paginates() {
 
 #[test]
 fn pinned_items_stay_at_top_across_pages() {
-    use myco_core::model::ItemKind as K;
+    use clippin_core::model::ItemKind as K;
 
     let path = tmp_db("pinned-pages");
     let store = Store::open(&path).unwrap();

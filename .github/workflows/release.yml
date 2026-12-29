@@ -38,7 +38,7 @@ jobs:
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pickboard-win64
+          name: clippin-win64
           path: dist/*
 
       - name: Publish GitHub Release

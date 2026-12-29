@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    构建并打包 PickBoard Windows x64 发行产物（标准版 ZIP、便携版 ZIP、可选 Inno Setup 安装包与 SHA256 校验清单）。
+    构建并打包 ClipPin Windows x64 发行产物（标准版 ZIP、便携版 ZIP、可选 Inno Setup 安装包与 SHA256 校验清单）。
 #>
 [CmdletBinding()]
 param(
@@ -35,7 +35,7 @@ if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
     throw '无法从 Cargo.toml 解析版本号'
 }
 
-Write-Host "=== PickBoard v$version 发行构建 ===" -ForegroundColor Cyan
+Write-Host "=== ClipPin v$version 发行构建 ===" -ForegroundColor Cyan
 
 if (-not $SkipTests) {
     Write-Host '1/4 运行全工作区 release 测试...'
@@ -48,12 +48,12 @@ Write-Host '2/4 编译 release 二进制...'
 if ($LASTEXITCODE -ne 0) { throw "构建失败，退出码 $LASTEXITCODE" }
 
 $bins = @(
-    'myco-daemon.exe',
-    'myco-panel.exe',
-    'myco-overlay.exe',
-    'myco-pin.exe',
-    'myco-ocr.exe',
-    'myco-save.exe'
+    'clippin-daemon.exe',
+    'clippin-panel.exe',
+    'clippin-overlay.exe',
+    'clippin-pin.exe',
+    'clippin-ocr.exe',
+    'clippin-save.exe'
 )
 $releaseDir = Join-Path $root 'target\release'
 foreach ($exe in $bins) {
@@ -82,10 +82,10 @@ foreach ($doc in @('README.md', 'THIRD-PARTY-NOTICES.md')) {
         Copy-Item $dp $stagePort
     }
 }
-Set-Content -Path (Join-Path $stagePort 'portable.txt') -Value 'PickBoard 便携模式标记文件：删除此文件则恢复使用 %APPDATA%\PickBoard。' -Encoding UTF8
+Set-Content -Path (Join-Path $stagePort 'portable.txt') -Value 'ClipPin 便携模式标记文件：删除此文件则恢复使用 %APPDATA%\ClipPin。' -Encoding UTF8
 
-$stdZip = Join-Path $distDir "PickBoard-$version-win64.zip"
-$portZip = Join-Path $distDir "PickBoard-$version-win64-portable.zip"
+$stdZip = Join-Path $distDir "ClipPin-$version-win64.zip"
+$portZip = Join-Path $distDir "ClipPin-$version-win64-portable.zip"
 Remove-Item -Force -ErrorAction SilentlyContinue $stdZip, $portZip
 Compress-Archive -Path (Join-Path $stageStd '*') -DestinationPath $stdZip -CompressionLevel Optimal
 Compress-Archive -Path (Join-Path $stagePort '*') -DestinationPath $portZip -CompressionLevel Optimal
@@ -99,15 +99,15 @@ $iscc = @(
 
 if ($iscc) {
     Write-Host "4/4 使用 Inno Setup 编译安装包 ($iscc)..."
-    & $iscc "/DAppVersion=$version" (Join-Path $root 'packaging\pickboard.iss')
+    & $iscc "/DAppVersion=$version" (Join-Path $root 'packaging\clippin.iss')
     if ($LASTEXITCODE -ne 0) { throw "ISCC 打包失败，退出码 $LASTEXITCODE" }
 } else {
-    Write-Host '4/4 未检测到 Inno Setup (ISCC.exe)，已跳过 setup.exe，可稍后单独运行 packaging\pickboard.iss。' -ForegroundColor Yellow
+    Write-Host '4/4 未检测到 Inno Setup (ISCC.exe)，已跳过 setup.exe，可稍后单独运行 packaging\clippin.iss。' -ForegroundColor Yellow
 }
 
 # 生成 SHA256SUMS.txt
 $artifacts = Get-ChildItem -Path $distDir -File | Where-Object {
-    $_.Name -like "PickBoard-$version-*"
+    $_.Name -like "ClipPin-$version-*"
 } | Sort-Object Name
 
 $sums = foreach ($f in $artifacts) {

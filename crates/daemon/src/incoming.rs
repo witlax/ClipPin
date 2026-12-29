@@ -1,6 +1,6 @@
 //! 截图交接文件的归属校验与受理（daemon 侧）。
 //!
-//! - 只接受 `incoming` 目录内符合 `pickboard-in-<pid>-<seq>.png` 的普通文件；
+//! - 只接受 `incoming` 目录内符合 `clippin-in-<pid>-<seq>.png` 的普通文件；
 //! - 旧版按任意路径传图的 `SaveImage` 请求一律拒绝，且不读不删任何文件；
 //! - 成功入库后才删除交接文件；业务失败/未完成交接/重放保留文件并返回 Err；
 //! - 启动清理只处理符合自有命名且超过保护期的文件，不对整个目录做无差别删除。
@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, ensure, Context, Result};
 
-pub const PREFIX: &str = "pickboard-in-";
+pub const PREFIX: &str = "clippin-in-";
 pub const SUFFIX: &str = ".png";
 pub const PART_SUFFIX: &str = ".part";
 pub const MIN_AGE: Duration = Duration::from_secs(120);
@@ -129,7 +129,7 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let dir =
-            std::env::temp_dir().join(format!("pickboard-in-{tag}-{}-{nanos}", std::process::id()));
+            std::env::temp_dir().join(format!("clippin-in-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -142,19 +142,19 @@ mod tests {
             "x.png",
             "../x.png",
             "C:\\Windows\\System32\\x.png",
-            "pickboard-in-1-1.jpg",
-            "pickboard-in-1-1.png.part",
-            "pickboard-in-1-.png",
-            "pickboard-in-a-1.png",
-            "pickboard-in--1.png",
-            "pickboard-in-1-1.png.bak",
+            "clippin-in-1-1.jpg",
+            "clippin-in-1-1.png.part",
+            "clippin-in-1-.png",
+            "clippin-in-a-1.png",
+            "clippin-in--1.png",
+            "clippin-in-1-1.png.bak",
         ] {
             let err = accept_own(&dir, bad, 10, 10, |_b, _w, _h| Ok(())).unwrap_err();
             assert!(format!("{err:#}").contains("已拒绝"), "{bad}: {err:#}");
         }
         // 外部文件（哪怕名字看起来像自有文件）不能因为路径穿越被读到
         let external = dir.parent().unwrap().join(format!(
-            "pickboard-external-{}-{}.png",
+            "clippin-external-{}-{}.png",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn incoming_processes_own_file_once_and_deletes() {
         let dir = temp_dir("own");
-        let name = "pickboard-in-5150-3.png";
+        let name = "clippin-in-5150-3.png";
         fs::write(dir.join(name), b"png-data").unwrap();
         let mut seen = Vec::new();
         accept_own(&dir, name, 640, 480, |bytes, w, h| {
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn incoming_rejects_unfinished_handoff_and_keeps_part() {
         let dir = temp_dir("unfinished");
-        let name = "pickboard-in-6000-1.png";
+        let name = "clippin-in-6000-1.png";
         let part = format!("{name}{PART_SUFFIX}");
         fs::write(dir.join(&part), b"half-written").unwrap();
         let err = accept_own(&dir, name, 10, 10, |_b, _w, _h| Ok(())).unwrap_err();
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn incoming_rejects_replay_and_legacy_request() {
         let dir = temp_dir("replay");
-        let name = "pickboard-in-7000-9.png";
+        let name = "clippin-in-7000-9.png";
         fs::write(dir.join(name), b"data").unwrap();
         accept_own(&dir, name, 2, 2, |_b, _w, _h| Ok(())).unwrap();
         let err = accept_own(&dir, name, 2, 2, |_b, _w, _h| Ok(())).unwrap_err();
@@ -223,10 +223,10 @@ mod tests {
     #[test]
     fn incoming_cleanup_only_removes_old_own_files() {
         let dir = temp_dir("cleanup");
-        let old_own = "pickboard-in-8000-1.png";
-        let old_part = "pickboard-in-8001-1.png.part";
+        let old_own = "clippin-in-8000-1.png";
+        let old_part = "clippin-in-8001-1.png.part";
         let old_foreign = "202612151643.png";
-        let fresh_own = "pickboard-in-8002-1.png";
+        let fresh_own = "clippin-in-8002-1.png";
         for n in [old_own, old_part, old_foreign, fresh_own] {
             fs::write(dir.join(n), b"x").unwrap();
         }

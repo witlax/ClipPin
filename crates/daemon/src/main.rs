@@ -18,11 +18,11 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{bail, Context, Result};
-use myco_core::config::Config;
-use myco_core::db::Store;
-use myco_core::hotkey;
-use myco_core::ipc::{self, Request, Response};
-use myco_core::{autostart, clipboard, paths, sensitive, shell};
+use clippin_core::config::Config;
+use clippin_core::db::Store;
+use clippin_core::hotkey;
+use clippin_core::ipc::{self, Request, Response};
+use clippin_core::{autostart, clipboard, paths, sensitive, shell};
 
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -39,9 +39,9 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS_NAME: &str = "MycoDaemonWindow";
-const WINDOW_TITLE: &str = "PickBoard";
-const MUTEX_NAME: &str = "Global\\myco-daemon-single-instance";
+const CLASS_NAME: &str = "ClipPinDaemonWindow";
+const WINDOW_TITLE: &str = "ClipPin";
+const MUTEX_NAME: &str = "Global\\clippin-daemon-single-instance";
 
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_HOTKEY: u32 = 0x0312;
@@ -199,7 +199,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn main() -> Result<()> {
-    myco_core::logging::install_panic_hook("daemon");
+    clippin_core::logging::install_panic_hook("daemon");
     let _ = paths::ensure_dirs();
 
     // 单实例：先抢互斥体，再把已有窗口叫起来。
@@ -218,9 +218,9 @@ fn main() -> Result<()> {
     }
 
     // 配置读取：区分首次启动 / 有效 / 不可读或解析失败；绝不覆盖坏文件。
-    let (config, config_bad) = match myco_core::config::load_strict() {
-        myco_core::config::ConfigLoad::Loaded(cfg) => (cfg, None),
-        myco_core::config::ConfigLoad::FirstRun => {
+    let (config, config_bad) = match clippin_core::config::load_strict() {
+        clippin_core::config::ConfigLoad::Loaded(cfg) => (cfg, None),
+        clippin_core::config::ConfigLoad::FirstRun => {
             FIRST_RUN.store(true, Ordering::Relaxed);
             let cfg = Config::default();
             if let Err(err) = cfg.save() {
@@ -228,7 +228,7 @@ fn main() -> Result<()> {
             }
             (cfg, None)
         }
-        myco_core::config::ConfigLoad::Invalid(reason) => (Config::default(), Some(reason)),
+        clippin_core::config::ConfigLoad::Invalid(reason) => (Config::default(), Some(reason)),
     };
     if let Some(reason) = &config_bad {
         PAUSED.store(true, Ordering::Relaxed);
@@ -540,7 +540,7 @@ fn process_clipboard_image(job: image_worker::QueuedImage) {
         return;
     };
     let processed =
-        match myco_core::image_util::prepare_from_rgba(rgba, width, height, config.image_max_px) {
+        match clippin_core::image_util::prepare_from_rgba(rgba, width, height, config.image_max_px) {
             Ok(processed) => processed,
             Err(err) => {
                 log_line(&format!("剪贴板图片处理失败，未入历史: {err:?}"));
@@ -561,9 +561,9 @@ fn process_clipboard_image(job: image_worker::QueuedImage) {
 }
 
 fn spawn_panel(extra: &[&str]) {
-    let panel = paths::sibling_exe("myco-panel");
+    let panel = paths::sibling_exe("clippin-panel");
     if !panel.exists() {
-        log_line("找不到 myco-panel.exe");
+        log_line("找不到 clippin-panel.exe");
         return;
     }
     let foreground = unsafe { GetForegroundWindow() };
@@ -578,9 +578,9 @@ fn spawn_panel(extra: &[&str]) {
 }
 
 fn spawn_overlay() {
-    let overlay = paths::sibling_exe("myco-overlay");
+    let overlay = paths::sibling_exe("clippin-overlay");
     if !overlay.exists() {
-        log_line("找不到 myco-overlay.exe");
+        log_line("找不到 clippin-overlay.exe");
         return;
     }
     // 复制面板之前先把焦点还回去时用不到它，覆盖层自己会抢前台。
@@ -591,7 +591,7 @@ fn spawn_overlay() {
 fn start_delayed_capture(delay_secs: u8) {
     let secs = delay_secs.clamp(1, 30);
     queue_notify(
-        "PickBoard 延时截图".to_owned(),
+        "ClipPin 延时截图".to_owned(),
         format!("{secs} 秒后自动冻结屏幕并开始截图…"),
         None,
     );
@@ -603,9 +603,9 @@ fn start_delayed_capture(delay_secs: u8) {
 
 /// 把当前剪贴板内容（图片 / HEX 色值 / 文本）直接贴到桌面。
 fn spawn_pin_clipboard() {
-    let pin = paths::sibling_exe("myco-pin");
+    let pin = paths::sibling_exe("clippin-pin");
     if !pin.exists() {
-        log_line("找不到 myco-pin.exe");
+        log_line("找不到 clippin-pin.exe");
         return;
     }
     let _ = std::process::Command::new(pin).arg("--clipboard").spawn();
@@ -616,7 +616,7 @@ fn restore_last_pin() {
     let state = paths::last_pin_path();
     let Ok(raw) = std::fs::read_to_string(&state) else {
         queue_notify(
-            "PickBoard 贴图".to_owned(),
+            "ClipPin 贴图".to_owned(),
             "暂无可恢复的历史贴图".to_owned(),
             None,
         );
@@ -625,15 +625,15 @@ fn restore_last_pin() {
     let path = raw.trim();
     if path.is_empty() || !std::path::Path::new(path).exists() {
         queue_notify(
-            "PickBoard 贴图".to_owned(),
+            "ClipPin 贴图".to_owned(),
             "上次关闭的贴图文件已不存在".to_owned(),
             None,
         );
         return;
     }
-    let pin = paths::sibling_exe("myco-pin");
+    let pin = paths::sibling_exe("clippin-pin");
     if !pin.exists() {
-        log_line("找不到 myco-pin.exe");
+        log_line("找不到 clippin-pin.exe");
         return;
     }
     let _ = std::process::Command::new(pin).arg(path).spawn();
@@ -658,7 +658,7 @@ fn spawn_writer(store: Store, rx: mpsc::Receiver<history::HistoryCmd>) {
     let _ = history::spawn(store, rx, paths::blobs_dir(), |store| {
         let cfg = current_config();
         let _ = store.prune(cfg.max_items, cfg.max_days);
-        let now = myco_core::db::now_ts();
+        let now = clippin_core::db::now_ts();
         if now - LAST_SWEEP.load(Ordering::Relaxed) as i64 > 600 {
             sweep_orphans(store);
         }
@@ -667,7 +667,7 @@ fn spawn_writer(store: Store, rx: mpsc::Receiver<history::HistoryCmd>) {
 
 /// 清掉库里不再引用的旧原图和缩略图。引用查询异常时整批保留。
 fn sweep_orphans(store: &Store) {
-    let now = myco_core::db::now_ts();
+    let now = clippin_core::db::now_ts();
     LAST_SWEEP.store(now as isize, Ordering::Relaxed);
     match cleanup::sweep(
         &paths::blobs_dir(),
@@ -728,11 +728,11 @@ unsafe fn run_message_loop(config: &Config) -> Result<()> {
     register_hotkeys(hwnd, config);
     add_tray(hwnd);
     if CONFIG_ERROR.get().is_some() {
-        balloon(hwnd, "PickBoard 配置不可信", "已暂停记录，原配置文件未改动");
+        balloon(hwnd, "ClipPin 配置不可信", "已暂停记录，原配置文件未改动");
     } else if FIRST_RUN.load(Ordering::Relaxed) {
         balloon(
             hwnd,
-            "PickBoard 已就绪",
+            "ClipPin 已就绪",
             &format!(
                 "{} 剪贴板 · {} 截图 · {} 搜索",
                 config.hotkey, config.capture_hotkey, config.search_hotkey
@@ -976,7 +976,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 }
 
 unsafe fn on_clipboard_update() {
-    use myco_core::privacy::{ClipKind, Decision, PrivacyRules};
+    use clippin_core::privacy::{ClipKind, Decision, PrivacyRules};
 
     let config = current_config();
     let mut rules = PrivacyRules::from_config(&config);
@@ -998,7 +998,7 @@ unsafe fn on_clipboard_update() {
         }
         if let Some(files) = clipboard::read_files() {
             let joined = files.join("\n");
-            let hash = myco_core::hash::content_hash("files", joined.as_bytes());
+            let hash = clippin_core::hash::content_hash("files", joined.as_bytes());
             if eat_echo(&hash, &joined) {
                 return;
             }
@@ -1059,7 +1059,7 @@ unsafe fn on_clipboard_update() {
     let text = clipboard::read_rich_text().or_else(clipboard::read_text);
     if let Some(text) = text {
         if !text.is_empty() {
-            let hash = myco_core::hash::content_hash("text", text.as_bytes());
+            let hash = clippin_core::hash::content_hash("text", text.as_bytes());
             if eat_echo(&hash, &text) {
                 return;
             }
@@ -1084,7 +1084,7 @@ fn echo_store() -> &'static Mutex<EchoStore> {
 
 fn echo_register(hash: &str, text: &str) {
     if let Ok(mut store) = echo_store().lock() {
-        store.register(hash, text, myco_core::db::now_ts());
+        store.register(hash, text, clippin_core::db::now_ts());
     }
 }
 
@@ -1097,7 +1097,7 @@ fn echo_revoke(hash: &str, text: &str) {
 /// 这条剪贴板内容是不是「我们自己刚写进去的」：精确匹配，一次写入只吞一次。
 fn eat_echo(hash: &str, text: &str) -> bool {
     match echo_store().lock() {
-        Ok(mut store) => store.consume(hash, text, myco_core::db::now_ts()),
+        Ok(mut store) => store.consume(hash, text, clippin_core::db::now_ts()),
         Err(_) => false,
     }
 }
@@ -1115,9 +1115,9 @@ unsafe fn app_icon() -> HICON {
 
 unsafe fn tray_tip_text() -> &'static str {
     if PAUSED.load(Ordering::Relaxed) {
-        "PickBoard · 已暂停记录"
+        "ClipPin · 已暂停记录"
     } else {
-        "PickBoard · 剪贴板 + 截图"
+        "ClipPin · 剪贴板 + 截图"
     }
 }
 
@@ -1248,7 +1248,7 @@ unsafe fn append_menu(menu: HMENU, id: usize, text: &str) {
 }
 
 pub fn log_line(message: &str) {
-    myco_core::logging::log_line("daemon", message);
+    clippin_core::logging::log_line("daemon", message);
 }
 
 #[cfg(test)]

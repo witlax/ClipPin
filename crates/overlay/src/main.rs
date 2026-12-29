@@ -19,12 +19,12 @@ use std::sync::{Mutex, OnceLock};
 
 use annotate::{Shape, Tool, PALETTE};
 use anyhow::{Context, Result};
-use myco_capture::dib::Dib;
-use myco_capture::screen::{save_image, Frame};
-use myco_core::config::Config;
-use myco_core::paths;
-use myco_core::shot_actions::{BindingProfile, InputEvent, ShotAction};
-use myco_core::{clipboard, ipc};
+use clippin_capture::dib::Dib;
+use clippin_capture::screen::{save_image, Frame};
+use clippin_core::config::Config;
+use clippin_core::paths;
+use clippin_core::shot_actions::{BindingProfile, InputEvent, ShotAction};
+use clippin_core::{clipboard, ipc};
 
 use interaction::{
     FinishAction, FinishRules, LayerStep, Phase as UiPhase, ToolKindExt, UiSnapshot,
@@ -47,7 +47,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS_NAME: &str = "MycoOverlayWindow";
+const CLASS_NAME: &str = "ClipPinOverlayWindow";
 
 /// 工具栏收尾用：回投给自己，避免在按钮点击里直接销毁窗口。
 const WM_FINISH: u32 = WM_APP + 1;
@@ -222,6 +222,8 @@ struct App {
     pending_sticker: Option<annotate::Sticker>,
     /// 正在拖动某个贴纸：(shapes 下标, 上次指针位置)。
     sticker_drag: Option<(usize, (i32, i32))>,
+    /// 次级栏数值框内联编辑缓冲（直接键入字号/线宽/强度）。
+    size_edit: Option<String>,
     hint: Option<String>,
 }
 
@@ -249,8 +251,8 @@ impl App {
         if !self.sticker_src.is_empty() {
             return;
         }
-        for item in myco_core::emoji::list() {
-            if let Some((rgba, w, h)) = myco_core::emoji::load_rgba(&item.path) {
+        for item in clippin_core::emoji::list() {
+            if let Some((rgba, w, h)) = clippin_core::emoji::load_rgba(&item.path) {
                 let mut bgra = Vec::with_capacity(rgba.len());
                 for px in rgba.as_chunks::<4>().0 {
                     bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
@@ -573,7 +575,7 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn main() -> Result<()> {
-    myco_core::logging::install_panic_hook("overlay");
+    clippin_core::logging::install_panic_hook("overlay");
     let config = Config::load();
     unsafe {
         // 必须在建窗口之前：否则拿到的是缩放后的逻辑坐标，截出来会错位。
@@ -582,10 +584,10 @@ fn main() -> Result<()> {
 
     let frame = {
         let mut frame =
-            myco_capture::capture_screen_with_options(config.include_cursor).context("抓屏失败")?;
+            clippin_capture::capture_screen_with_options(config.include_cursor).context("抓屏失败")?;
         // HDR / 独占全屏时 BitBlt 会给一张全黑图：优先按 Z 序多窗合成整桌面，再退回前台窗口
-        if myco_capture::looks_blank(&frame) {
-            match myco_capture::capture_screen_wgc() {
+        if clippin_capture::looks_blank(&frame) {
+            match clippin_capture::capture_screen_wgc() {
                 Ok(iin) => {
                     log(&format!(
                         "BitBlt 拿到黑屏，已切到合成回退：{}x{}",
@@ -652,6 +654,7 @@ fn main() -> Result<()> {
         sticker_page: 0,
         pending_sticker: None,
         sticker_drag: None,
+        size_edit: None,
         hint: None,
     };
     let _ = APP.set(Mutex::new(app));
@@ -736,7 +739,7 @@ unsafe fn run(origin: (i32, i32), width: i32, height: i32) -> Result<()> {
         anyhow::bail!("RegisterClassW 失败: {}", GetLastError());
     }
 
-    let title = wide("myco overlay");
+    let title = wide("clippin overlay");
     // 只用 TOPMOST，不加 TOOLWINDOW：
     // TOOLWINDOW 的窗口永远当不了前台窗口，滚动长截图就没法把焦点交给下面的窗口，
     // 真实滚轮也就到不了它身上。代价是覆盖层在极短时间里会出现在 Alt+Tab 列表里。
@@ -957,6 +960,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             // 参考图没有单独握把：按住主条空白处即可拖动工具栏
                             if let Some(btn) = bar.hit(pt) {
                                 handled = true;
+                                if btn != Btn::Opt(toolbar::Opt::ValueEdit) {
+                                    commit_size_edit(&mut app);
+                                }
                                 if btn == Btn::Slider {
                                     if let Some(v) = toolbar::slider_value_at(&bar, pt.0) {
                                         app.width_px = v;
@@ -971,15 +977,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 && pt.1 >= bar.outer.1
                                 && pt.1 < bar.outer.3
                             {
+                                commit_size_edit(&mut app);
                                 app.bar_drag = Some(pt);
                                 handled = true;
                                 SetCapture(hwnd);
                             } else if bar.contains(pt) {
-                                // 点底板空白处：只吃掉，不动笔
+                                // 点底板空白处：提交数值输入并吃掉点击，不动笔
+                                commit_size_edit(&mut app);
                                 handled = true;
-                            } else if app.popup.is_some() {
-                                // 点别处收起二级弹层
-                                app.popup = None;
+                            } else {
+                                commit_size_edit(&mut app);
+                                if app.popup.is_some() {
+                                    // 点别处收起二级弹层
+                                    app.popup = None;
+                                }
                             }
                         }
                     }
@@ -1335,12 +1346,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     let key = iparam as u32;
                     let repeat = ((lparam >> 30) & 1) != 0;
                     let cfg = app.config.clone();
-                    if std::env::var("MYCO_KEY_DEBUG").is_ok() {
+                    if std::env::var("CLIPPIN_KEY_DEBUG").is_ok() {
                         use std::io::Write;
                         let _ = std::fs::OpenOptions::new()
                             .create(true)
                             .append(true)
-                            .open(std::env::temp_dir().join("myco-keys.log"))
+                            .open(std::env::temp_dir().join("clippin-keys.log"))
                             .and_then(|mut f| {
                                 writeln!(
                                     f,
@@ -1354,6 +1365,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         // 中文输入法组合期间所有按键（含候选回车/数字）都交给输入法窗口处理，
                         // 不能在这里吞掉，否则候选无法选、汉字永远上不了屏。
                         pass_to_def = true;
+                    } else if app.size_edit.is_some() {
+                        // 次级栏字号/线宽直接输入模式：Esc 取消、Enter 确认、数字/退格交给 WM_CHAR
+                        if key == KEY_ESCAPE {
+                            app.size_edit = None;
+                            app.hint = Some("已取消数值输入".to_owned());
+                        } else if key == KEY_RETURN {
+                            commit_size_edit(&mut app);
+                        } else {
+                            pass_to_def = true;
+                        }
                     } else if app.text_at.is_some() {
                         // 文字编辑：Esc 取消、回车提交；其余按键（字符、退格、方向键、输入法切换）
                         // 必须继续走 DefWindowProc -> TranslateMessage -> WM_CHAR，之前在这里
@@ -1575,7 +1596,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                         app.width_px = (app.width_px - 1).max(1);
                                     }
                                     KEY_BRACKET_RIGHT => {
-                                        app.width_px = (app.width_px + 1).min(12);
+                                        app.width_px = (app.width_px + 1).min(36);
                                     }
                                     _ => {}
                                 }
@@ -1620,7 +1641,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             let mut dirty = false;
             if let Some(app) = APP.get() {
                 if let Ok(mut app) = app.lock() {
-                    if app.text_at.is_some() {
+                    if let Some(buf) = app.size_edit.as_mut() {
+                        match ch {
+                            8 => {
+                                buf.pop();
+                                dirty = true;
+                            }
+                            13 => {
+                                commit_size_edit(&mut app);
+                                dirty = true;
+                            }
+                            b if (b'0' as u32..=b'9' as u32).contains(&b) && buf.len() < 3 => {
+                                buf.push(b as u8 as char);
+                                dirty = true;
+                            }
+                            _ => {}
+                        }
+                    } else if app.text_at.is_some() {
                         match ch {
                             8 => {
                                 app.text_buf.pop();
@@ -1664,7 +1701,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     match resolved.action {
                         ShotAction::WheelWidth => {
                             let step = if delta > 0 { 1 } else { -1 };
-                            app.width_px = (app.width_px + step).clamp(1, 12);
+                            app.width_px = (app.width_px + step).clamp(1, 36);
                         }
                         ShotAction::WheelZoom => {
                             // 移动工具滚轮缩放选区（以中心为轴，至少 8px，夹在画布内）
@@ -1954,6 +1991,21 @@ fn push_shape(app: &mut App, shape: Shape) {
     app.redo.clear();
 }
 
+fn commit_size_edit(app: &mut App) {
+    let Some(raw) = app.size_edit.take() else {
+        return;
+    };
+    let Ok(val) = raw.trim().parse::<i32>() else {
+        return;
+    };
+    if matches!(app.tool, Tool::Text | Tool::Number) {
+        // 字号 = width_px + 12，支持直接键入 13..=48
+        app.width_px = (val - 12).clamp(1, 36);
+    } else {
+        app.width_px = val.clamp(1, 36);
+    }
+}
+
 fn commit_text(app: &mut App) {
     let Some(at) = app.text_at.take() else {
         return;
@@ -2006,7 +2058,7 @@ fn text_extent(at: (i32, i32), text: &str, width: i32) -> (i32, i32) {
 }
 
 fn apply_btn(app: &mut App, btn: Btn) {
-    if std::env::var("MYCO_BAR_DEBUG").is_ok() {
+    if std::env::var("CLIPPIN_BAR_DEBUG").is_ok() {
         log(&format!("apply_btn: {btn:?} tool={:?}", app.tool));
     }
     match btn {
@@ -2114,15 +2166,28 @@ fn apply_btn(app: &mut App, btn: Btn) {
             app.spotlight_round = true;
             app.popup = None;
         }
+        Btn::Opt(toolbar::Opt::ValueEdit) => {
+            if app.size_edit.is_some() {
+                commit_size_edit(app);
+            } else {
+                let cur = if matches!(app.tool, Tool::Text | Tool::Number) {
+                    app.width_px + 12
+                } else {
+                    app.width_px
+                };
+                app.size_edit = Some(cur.to_string());
+                app.hint = Some("直接输入数字并按 Enter 确认，Esc 取消".to_owned());
+            }
+        }
         Btn::Opt(toolbar::Opt::Dec) => {
             app.width_px = (app.width_px - 1).max(1);
         }
         Btn::Opt(toolbar::Opt::Inc) => {
-            app.width_px = (app.width_px + 1).min(12);
+            app.width_px = (app.width_px + 1).min(36);
         }
         Btn::Width(dir) => {
             app.width_px = if dir > 0 {
-                (app.width_px + 1).min(12)
+                (app.width_px + 1).min(36)
             } else {
                 (app.width_px - 1).max(1)
             };
@@ -2185,9 +2250,9 @@ fn apply_btn(app: &mut App, btn: Btn) {
                     } else {
                         u32::MAX
                     };
-                    match myco_capture::screen::to_png_bytes(&frame)
+                    match clippin_capture::screen::to_png_bytes(&frame)
                         .ok()
-                        .map(|bytes| myco_core::emoji::import_png(&bytes, max, None))
+                        .map(|bytes| clippin_core::emoji::import_png(&bytes, max, None))
                     {
                         Some(Ok(_)) => app.hint = Some("已收藏到表情包".to_owned()),
                         Some(Err(err)) => app.hint = Some(format!("收藏失败: {err}")),
@@ -2380,15 +2445,15 @@ fn scroll_forward(app: &mut App, _hwnd: HWND, delta: i32) {
     scroll_step(app);
 }
 
-/// 滚动长截图期间的诊断日志：只有设了 MYCO_SCROLL_DEBUG=1 才写文件。
+/// 滚动长截图期间的诊断日志：只有设了 CLIPPIN_SCROLL_DEBUG=1 才写文件。
 fn scroll_dbg(line: String) {
-    if std::env::var("MYCO_SCROLL_DEBUG").is_err() {
+    if std::env::var("CLIPPIN_SCROLL_DEBUG").is_err() {
         return;
     }
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(std::env::temp_dir().join("myco-scroll.log"))
+        .open(std::env::temp_dir().join("clippin-scroll.log"))
         .and_then(|mut f| {
             use std::io::Write;
             writeln!(f, "{line}")
@@ -2978,7 +3043,7 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
         copy_path_after_save: config.copy_path_after_save,
         store_images: config.store_images,
         quick_dir_ready: interaction::validate_quick_save_dir(&save_dir).is_ok(),
-        save_dialog_available: paths::sibling_exe("myco-save").exists(),
+        save_dialog_available: paths::sibling_exe("clippin-save").exists(),
     };
     let plan = match interaction::plan_finish(action, rules) {
         Ok(plan) => plan,
@@ -3080,7 +3145,7 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
         let mut echo_hash: Option<String> = None;
         if config.store_images && frame.width > 0 && frame.height > 0 {
             let hash =
-                myco_core::image_util::fingerprint_bgra(&frame.bgra, frame.width, frame.height);
+                clippin_core::image_util::fingerprint_bgra(&frame.bgra, frame.width, frame.height);
             if matches!(
                 ipc::call(&ipc::Request::EchoRegister {
                     hash: hash.clone(),
@@ -3107,7 +3172,7 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
     if plan.pin_after {
         if let Some(path) = &saved {
             if !spawn_pin(path, Some((frame.x, frame.y))) {
-                errors.push("贴图失败：找不到 myco-pin.exe".to_owned());
+                errors.push("贴图失败：找不到 clippin-pin.exe".to_owned());
             }
         }
     }
@@ -3154,7 +3219,7 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
 }
 
 pub(crate) fn log(message: &str) {
-    myco_core::logging::log_line("overlay", message);
+    clippin_core::logging::log_line("overlay", message);
 }
 
 /// 「★ → 存到收藏夹」：不走保存窗口，按设置里的收藏夹目录直接落一张 PNG。
@@ -3181,45 +3246,45 @@ fn save_to_file(config: &Config, frame: &Frame) -> Result<String> {
     Ok(path_str)
 }
 
-/// 手动保存：拉起 myco-save 那个 PixPin 式的保存窗口，让它选路径 / 格式 / 缩放。
+/// 手动保存：拉起 clippin-save 那个 PixPin 式的保存窗口，让它选路径 / 格式 / 缩放。
 /// 返回 Ok(None) 表示用户点了取消。
-/// 用专属目录独占写临时 PNG 交给 `myco-ocr.exe`；启动失败时父进程立即回收。
+/// 用专属目录独占写临时 PNG 交给 `clippin-ocr.exe`；启动失败时父进程立即回收。
 /// OCR 窗口只回收符合自有命名与归属的文件，外部命令行传入的文件保持只读。
 fn spawn_ocr(frame: &Frame) -> Result<()> {
-    let exe = paths::sibling_exe("myco-ocr");
+    let exe = paths::sibling_exe("clippin-ocr");
     if !exe.exists() {
-        return Err(anyhow::anyhow!("找不到 myco-ocr.exe"));
+        return Err(anyhow::anyhow!("找不到 clippin-ocr.exe"));
     }
     static OCR_SEQ: AtomicU64 = AtomicU64::new(1);
-    let dir = myco_core::temp_image::ocr_temp_dir();
-    let bytes = myco_capture::screen::to_png_bytes(frame)?;
+    let dir = clippin_core::temp_image::ocr_temp_dir();
+    let bytes = clippin_capture::screen::to_png_bytes(frame)?;
     let seq = OCR_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = myco_core::temp_image::create_owned(&dir, std::process::id(), seq, &bytes)
+    let tmp = clippin_core::temp_image::create_owned(&dir, std::process::id(), seq, &bytes)
         .context("写临时 PNG 失败")?;
     match std::process::Command::new(&exe).arg(&tmp).spawn() {
         Ok(_) => Ok(()),
         Err(err) => {
-            let _ = myco_core::temp_image::release_owned(&dir, &tmp);
+            let _ = clippin_core::temp_image::release_owned(&dir, &tmp);
             Err(err).context("启动识别窗口失败")
         }
     }
 }
 
 fn save_with_dialog(hwnd: HWND, frame: &Frame) -> Result<Option<String>> {
-    let exe = paths::sibling_exe("myco-save");
+    let exe = paths::sibling_exe("clippin-save");
     if !exe.exists() {
         // 保存窗口缺失时绝不静默快速落盘，保持覆盖层让用户看到错误
-        return Err(anyhow::anyhow!("找不到 myco-save.exe，未保存"));
+        return Err(anyhow::anyhow!("找不到 clippin-save.exe，未保存"));
     }
 
-    let stamp = myco_core::timefmt::now()
+    let stamp = clippin_core::timefmt::now()
         .iso_minute()
         .replace([':', '-', ' '], "");
     let tmp =
-        std::env::temp_dir().join(format!("pickboard-save-{stamp}-{}.png", std::process::id()));
+        std::env::temp_dir().join(format!("clippin-save-{stamp}-{}.png", std::process::id()));
     let out =
-        std::env::temp_dir().join(format!("pickboard-save-{stamp}-{}.txt", std::process::id()));
-    let bytes = myco_capture::screen::to_png_bytes(frame)?;
+        std::env::temp_dir().join(format!("clippin-save-{stamp}-{}.txt", std::process::id()));
+    let bytes = clippin_capture::screen::to_png_bytes(frame)?;
     std::fs::write(&tmp, &bytes).context("写临时 PNG 失败")?;
     let _ = std::fs::remove_file(&out);
 
@@ -3250,7 +3315,7 @@ fn save_with_dialog(hwnd: HWND, frame: &Frame) -> Result<Option<String>> {
 /// 失败时由 handoff 清理自己的文件并返回错误供界面提示“已复制、未入历史”。
 fn push_to_daemon(frame: &Frame) -> Result<()> {
     let dir = paths::incoming_dir();
-    let bytes = myco_capture::screen::to_png_bytes(frame)?;
+    let bytes = clippin_capture::screen::to_png_bytes(frame)?;
     let name = handoff::unique_name(std::process::id(), handoff::next_seq());
     handoff::deliver(
         &dir,
@@ -3269,7 +3334,7 @@ fn push_to_daemon(frame: &Frame) -> Result<()> {
 }
 
 fn spawn_pin(path: &str, pos: Option<(i32, i32)>) -> bool {
-    let exe = paths::sibling_exe("myco-pin");
+    let exe = paths::sibling_exe("clippin-pin");
     if !exe.exists() {
         return false;
     }
@@ -3480,11 +3545,11 @@ unsafe fn draw_image_scaled(
     w: u32,
     h: u32,
 ) {
-    let Ok(src) = myco_capture::dib::Dib::new(w.max(1), h.max(1)) else {
+    let Ok(src) = clippin_capture::dib::Dib::new(w.max(1), h.max(1)) else {
         return;
     };
     let mut premul = bgra.to_vec();
-    myco_capture::dib::premultiply(&mut premul);
+    clippin_capture::dib::premultiply(&mut premul);
     src.copy_from(&premul);
     let blend = windows_sys::Win32::Graphics::Gdi::BLENDFUNCTION {
         BlendOp: 0,

@@ -1,8 +1,8 @@
-# PickBoard
+# ClipPin
 
 高性能、零 WebView、极轻常驻的 Windows 剪贴板管理 + 截图贴图二合一工具（Rust + Win32 + SQLite）。
 
-- **极低常驻占用**：后台常驻进程 `myco-daemon.exe` 私有内存约 **2–3 MB**，空闲 CPU **0%**，不引入 Electron / WebView / async runtime；所有界面按需拉起、用完即退。
+- **极低常驻占用**：后台常驻进程 `clippin-daemon.exe` 私有内存约 **2–3 MB**，空闲 CPU **0%**，不引入 Electron / WebView / async runtime；所有界面按需拉起、用完即退。
 - **剪贴板 + 截图无缝一体**：支持文本（含 HTML/RTF 提取）、文件列表、图片历史记录、来源应用识别与排除、拼音首字母搜索、表情图库，历史图片可一键贴图或 OCR；截图支持自动窗口识别、放大镜像素取色、8 向选区微调、10 种标注 + 表情贴纸、纵向/横向滚动长截图、离线系统 OCR 与全功能桌面贴图。
 - **离线隐私优先**：默认零网络请求；自动跳过密码管理器/系统历史排除标记/疑似私钥与 Token；支持标准模式与零安装**便携模式**。
 
@@ -26,7 +26,7 @@
 - **离线文字识别（OCR）**：调用 Windows 系统自带 `Windows.Media.Ocr`（零模型体积），左图右文、支持保留换行 / 合并段落 / 去多余空格排版、一键复制或另存为 `.txt`。
 - **保存对话框**：左预览右设置，支持 PNG / JPG / BMP、像素或百分比缩放、锁定比例、JPG 质量与实时体积预估。
 
-### 桌面贴图（`myco-pin.exe`）
+### 桌面贴图（`clippin-pin.exe`）
 - **原位贴图**：截图贴图自动落在原始选区位置；支持从历史面板图片一键贴图、从托盘/面板直接把当前剪贴板（图片 / `#RRGGBB` 色值 / 纯文本）贴成悬浮卡片，以及**恢复上次关闭的贴图**。
 - **丰富操作**：光标锚点滚轮缩放（0.1×–5×）、`Ctrl+滚轮` 调不透明度（15%–100%）、`1/2` 或 `R/Shift+R` 旋转 90°、`3/4` 水平/垂直翻转、`0/Space` 原始大小、`L` 锁定位置与缩放、`O` 贴图内 OCR、鼠标穿透、窗口置顶开关、双击或 `Esc` 关闭。
 
@@ -53,10 +53,10 @@ crates/
 ```
 
 6 个发行程序均嵌入应用图标与 Windows `VERSIONINFO` 元数据：
-`myco-daemon.exe`、`myco-panel.exe`、`myco-overlay.exe`、`myco-pin.exe`、`myco-ocr.exe`、`myco-save.exe`。
+`clippin-daemon.exe`、`clippin-panel.exe`、`clippin-overlay.exe`、`clippin-pin.exe`、`clippin-ocr.exe`、`clippin-save.exe`。
 
 数据目录：
-- 标准模式：`%APPDATA%\PickBoard\`（`myco.db`、`blobs\`、`thumbs\`、`incoming\`、`pins\`、`emoji\`、`config.toml`、`myco.log`）
+- 标准模式：`%APPDATA%\ClipPin\`（`clippin.db`、`blobs\`、`thumbs\`、`incoming\`、`pins\`、`emoji\`、`config.toml`、`clippin.log`）
 - 便携模式：`<程序目录>\data\`（存在 `<程序目录>\portable.txt` 时启用）
 
 ---

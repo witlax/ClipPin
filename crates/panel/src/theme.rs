@@ -5,8 +5,8 @@
 //! 的观感，又不至于让文字发虚。
 
 use eframe::egui;
-use myco_core::config::Config;
-use pickboard_ui_kit::{Metrics, Role, Theme};
+use clippin_core::config::Config;
+use clippin_ui_kit::{Metrics, Role, Theme};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -92,7 +92,7 @@ pub fn apply_look(ctx: &egui::Context, config: &Config) {
     let dark = match config.theme.to_ascii_lowercase().as_str() {
         "light" => false,
         "dark" => true,
-        _ => !myco_core::shell::system_uses_light_theme(),
+        _ => !clippin_core::shell::system_uses_light_theme(),
     };
     let p = palette(dark);
 
@@ -196,6 +196,74 @@ pub fn dress_window() {
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
         let _ = SetLayeredWindowAttributes(hwnd, 0, WINDOW_ALPHA, 0x0000_0002);
+    }
+}
+
+/// 在首帧真实 Win32 物理坐标系下二次校准窗口位置：
+/// 彻底消除高 DPI / 混合多屏 / 任务栏位置变化导致的屏幕边缘半遮挡或越界问题。
+pub fn clamp_window_to_cursor_work_area(anchor_cursor: bool) {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    unsafe {
+        let hwnd = find_own_window();
+        if hwnd.is_null() {
+            return;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return;
+        }
+        let pw = (rect.right - rect.left).max(1);
+        let ph = (rect.bottom - rect.top).max(1);
+
+        let mut pt = POINT { x: 0, y: 0 };
+        let have_cursor = GetCursorPos(&mut pt) != 0;
+        let monitor = if anchor_cursor && have_cursor {
+            MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        };
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let w = info.rcWork;
+        let (nx, ny) = if anchor_cursor && have_cursor {
+            crate::place_popup_in_work_area(
+                (pt.x, pt.y),
+                (w.left, w.top, w.right, w.bottom),
+                (pw, ph),
+                12,
+            )
+        } else {
+            let margin = 12;
+            let min_x = w.left + margin;
+            let max_x = (w.right - pw - margin).max(w.left);
+            let min_y = w.top + margin;
+            let max_y = (w.bottom - ph - margin).max(w.top);
+            (
+                rect.left.clamp(min_x, max_x),
+                rect.top.clamp(min_y, max_y),
+            )
+        };
+        if (nx - rect.left).abs() > 1 || (ny - rect.top).abs() > 1 {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                nx,
+                ny,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
     }
 }
 

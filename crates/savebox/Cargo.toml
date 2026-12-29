@@ -1,11 +1,11 @@
 [package]
-name = "myco-save"
+name = "clippin-save"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "myco-save"
+name = "clippin-save"
 path = "src/main.rs"
 
 [dependencies]
@@ -14,6 +14,6 @@ image.workspace = true
 egui.workspace = true
 eframe.workspace = true
 windows-sys.workspace = true
-myco-core.workspace = true
-pickboard-ui-kit.workspace = true
-myco-capture.workspace = true
+clippin-core.workspace = true
+clippin-ui-kit.workspace = true
+clippin-capture.workspace = true

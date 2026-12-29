@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-PickBoard is licensed under the Apache License, Version 2.0.
+ClipPin is licensed under the Apache License, Version 2.0.
 
 ## Embedded Icon Font
 
@@ -8,7 +8,7 @@ PickBoard is licensed under the Apache License, Version 2.0.
   - Copyright (c) Microsoft Corporation
   - License: MIT License
   - Source: https://github.com/microsoft/fluentui-system-icons
-  - Usage: 74 Regular/Filled 20px icons compiled offline into a compact TrueType subset (`crates/ui-kit/assets/icons.ttf`, family `PickBoard Icons`) by `tools/icons/build_font.py`. Exact glyph manifest and SHA-256 are recorded in `tools/icons/upstream.lock.json`.
+  - Usage: 74 Regular/Filled 20px icons compiled offline into a compact TrueType subset (`crates/ui-kit/assets/icons.ttf`, family `ClipPin Icons`) by `tools/icons/build_font.py`. Exact glyph manifest and SHA-256 are recorded in `tools/icons/upstream.lock.json`.
 
 ## Rust Crates
 

@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use anyhow::Result;
-use myco_core::config::{self, Config};
+use clippin_core::config::{self, Config};
 
 /// 应用配置的结果（错误分类，便于调用方决定是否合并重试）。
 #[derive(Debug)]
@@ -217,7 +217,7 @@ mod tests {
                 current_toml,
             } => {
                 assert_eq!(current_rev, 3);
-                let snap: Config = myco_core::config::from_toml(&current_toml).unwrap();
+                let snap: Config = clippin_core::config::from_toml(&current_toml).unwrap();
                 assert_eq!(snap, Config::default());
             }
             other => panic!("应返回冲突快照: {other:?}"),

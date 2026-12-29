@@ -2,529 +2,529 @@
   "upstream": "@fluentui/svg-icons",
   "version": "1.1.348",
   "license": "MIT",
-  "family": "PickBoard Icons",
-  "fontBytes": 16728,
-  "fontSha256": "12450b62b5af2439c9e8e0aa8deeedde23d9c135d4afc4266c00d7f634b3844b",
-  "fontFnv1a64": "0x07490f0e87794d85",
+  "family": "ClipPin Icons",
+  "fontBytes": 16368,
+  "fontSha256": "2eb4c4b07676a965b1e9b942757b10a016d0bdd9398e1c7e73e1233f57387837",
+  "fontFnv1a64": "0x584826df490d799d",
   "glyphCount": 74,
   "icons": [
     {
       "variant": "Move",
       "codepoint": "U+F0000",
-      "svg": "cursor_20_regular.svg",
+      "svg": "cursor_16_regular.svg",
       "description": "鼠标指针（移动选区）",
       "contours": 2
     },
     {
       "variant": "Shapes",
       "codepoint": "U+F0001",
-      "svg": "shapes_20_regular.svg",
+      "svg": "shapes_16_regular.svg",
       "description": "形状（矩形/椭圆/聚光灯）",
       "contours": 3
     },
     {
       "variant": "Pen",
       "codepoint": "U+F0002",
-      "svg": "pen_20_regular.svg",
+      "svg": "pen_16_regular.svg",
       "description": "画笔",
       "contours": 2
     },
     {
       "variant": "Highlight",
       "codepoint": "U+F0003",
-      "svg": "highlight_20_regular.svg",
+      "svg": "highlight_16_regular.svg",
       "description": "高亮",
       "contours": 3
     },
     {
       "variant": "Mosaic",
       "codepoint": "U+F0004",
-      "svg": "grid_20_regular.svg",
+      "svg": "grid_16_regular.svg",
       "description": "马赛克",
       "contours": 8
     },
     {
       "variant": "Text",
       "codepoint": "U+F0005",
-      "svg": "text_t_20_regular.svg",
+      "svg": "text_t_16_regular.svg",
       "description": "文字标注",
       "contours": 1
     },
     {
       "variant": "Number",
       "codepoint": "U+F0006",
-      "svg": "number_circle_1_20_regular.svg",
+      "svg": "number_circle_1_16_regular.svg",
       "description": "序号标注",
       "contours": 3
     },
     {
       "variant": "Picker",
       "codepoint": "U+F0007",
-      "svg": "eyedropper_20_regular.svg",
+      "svg": "eyedropper_16_regular.svg",
       "description": "取色器",
       "contours": 3
     },
     {
       "variant": "Palette",
       "codepoint": "U+F0008",
-      "svg": "color_20_regular.svg",
+      "svg": "color_16_regular.svg",
       "description": "颜色",
       "contours": 7
     },
     {
       "variant": "Undo",
       "codepoint": "U+F0009",
-      "svg": "arrow_undo_20_regular.svg",
+      "svg": "arrow_undo_16_regular.svg",
       "description": "撤销",
       "contours": 1
     },
     {
       "variant": "Redo",
       "codepoint": "U+F000A",
-      "svg": "arrow_redo_20_regular.svg",
+      "svg": "arrow_redo_16_regular.svg",
       "description": "重做",
       "contours": 1
     },
     {
       "variant": "Copy",
       "codepoint": "U+F000B",
-      "svg": "copy_20_regular.svg",
+      "svg": "copy_16_regular.svg",
       "description": "复制",
       "contours": 3
     },
     {
       "variant": "Save",
       "codepoint": "U+F000C",
-      "svg": "save_20_regular.svg",
+      "svg": "save_16_regular.svg",
       "description": "保存",
       "contours": 4
     },
     {
       "variant": "Ocr",
       "codepoint": "U+F000D",
-      "svg": "scan_text_20_regular.svg",
+      "svg": "scan_text_16_regular.svg",
       "description": "识别文字（OCR）",
       "contours": 7
     },
     {
       "variant": "Smile",
       "codepoint": "U+F000E",
-      "svg": "emoji_20_regular.svg",
+      "svg": "emoji_16_regular.svg",
       "description": "表情",
       "contours": 5
     },
     {
       "variant": "Pin",
       "codepoint": "U+F000F",
-      "svg": "pin_20_regular.svg",
+      "svg": "pin_16_regular.svg",
       "description": "置顶（未选中）",
       "contours": 2
     },
     {
       "variant": "PinFilled",
       "codepoint": "U+F0010",
-      "svg": "pin_20_filled.svg",
+      "svg": "pin_16_filled.svg",
       "description": "置顶（已选中）",
       "contours": 1
     },
     {
       "variant": "PinWindow",
       "codepoint": "U+F0011",
-      "svg": "picture_in_picture_20_regular.svg",
+      "svg": "picture_in_picture_16_regular.svg",
       "description": "贴图到屏幕",
       "contours": 2
     },
     {
       "variant": "Star",
       "codepoint": "U+F0012",
-      "svg": "star_20_filled.svg",
+      "svg": "star_16_filled.svg",
       "description": "收藏到图库",
       "contours": 1
     },
     {
       "variant": "StarOutline",
       "codepoint": "U+F0013",
-      "svg": "star_20_regular.svg",
+      "svg": "star_16_regular.svg",
       "description": "收藏（未选中）",
       "contours": 2
     },
     {
       "variant": "Scroll",
       "codepoint": "U+F0014",
-      "svg": "arrow_autofit_height_20_regular.svg",
+      "svg": "arrow_autofit_height_20_filled.svg",
       "description": "长截图",
       "contours": 3
     },
     {
       "variant": "Close",
       "codepoint": "U+F0015",
-      "svg": "dismiss_20_regular.svg",
+      "svg": "dismiss_16_regular.svg",
       "description": "关闭",
       "contours": 1
     },
     {
       "variant": "Search",
       "codepoint": "U+F0016",
-      "svg": "search_20_regular.svg",
+      "svg": "search_16_regular.svg",
       "description": "搜索",
       "contours": 2
     },
     {
       "variant": "Layout",
       "codepoint": "U+F0017",
-      "svg": "apps_list_20_regular.svg",
+      "svg": "apps_16_regular.svg",
       "description": "切换布局",
-      "contours": 9
+      "contours": 6
     },
     {
       "variant": "More",
       "codepoint": "U+F0018",
-      "svg": "more_horizontal_20_regular.svg",
+      "svg": "more_horizontal_16_regular.svg",
       "description": "更多",
       "contours": 3
     },
     {
       "variant": "Settings",
       "codepoint": "U+F0019",
-      "svg": "settings_20_regular.svg",
+      "svg": "settings_16_regular.svg",
       "description": "设置",
       "contours": 4
     },
     {
       "variant": "Paste",
       "codepoint": "U+F001A",
-      "svg": "clipboard_paste_20_regular.svg",
+      "svg": "clipboard_paste_16_regular.svg",
       "description": "粘贴",
       "contours": 4
     },
     {
       "variant": "Delete",
       "codepoint": "U+F001B",
-      "svg": "delete_20_regular.svg",
+      "svg": "delete_16_regular.svg",
       "description": "删除",
       "contours": 5
     },
     {
       "variant": "Image",
       "codepoint": "U+F001C",
-      "svg": "image_20_regular.svg",
+      "svg": "image_16_regular.svg",
       "description": "图片",
-      "contours": 5
+      "contours": 4
     },
     {
       "variant": "Files",
       "codepoint": "U+F001D",
-      "svg": "folder_20_regular.svg",
+      "svg": "folder_16_regular.svg",
       "description": "文件",
       "contours": 3
     },
     {
       "variant": "FolderOpen",
       "codepoint": "U+F001E",
-      "svg": "folder_open_20_regular.svg",
+      "svg": "folder_open_16_regular.svg",
       "description": "打开文件夹",
       "contours": 3
     },
     {
       "variant": "Grip",
       "codepoint": "U+F001F",
-      "svg": "re_order_dots_vertical_20_regular.svg",
+      "svg": "re_order_dots_vertical_16_regular.svg",
       "description": "拖动工具栏",
       "contours": 6
     },
     {
       "variant": "Plus",
       "codepoint": "U+F0020",
-      "svg": "add_20_regular.svg",
+      "svg": "add_16_regular.svg",
       "description": "加粗/变大",
       "contours": 1
     },
     {
       "variant": "Minus",
       "codepoint": "U+F0021",
-      "svg": "subtract_20_regular.svg",
+      "svg": "subtract_16_regular.svg",
       "description": "变细/变小",
       "contours": 1
     },
     {
       "variant": "ChevronDown",
       "codepoint": "U+F0022",
-      "svg": "chevron_down_20_regular.svg",
+      "svg": "chevron_down_16_regular.svg",
       "description": "展开",
       "contours": 1
     },
     {
       "variant": "ChevronUp",
       "codepoint": "U+F0023",
-      "svg": "chevron_up_20_regular.svg",
+      "svg": "chevron_up_16_regular.svg",
       "description": "收起",
       "contours": 1
     },
     {
       "variant": "ChevronRight",
       "codepoint": "U+F0024",
-      "svg": "chevron_right_20_regular.svg",
+      "svg": "chevron_right_16_regular.svg",
       "description": "返回/前进",
       "contours": 1
     },
     {
       "variant": "ArrowLeft",
       "codepoint": "U+F0025",
-      "svg": "arrow_left_20_regular.svg",
+      "svg": "arrow_left_16_regular.svg",
       "description": "返回",
       "contours": 1
     },
     {
       "variant": "ArrowUpRight",
       "codepoint": "U+F0026",
-      "svg": "arrow_up_right_20_regular.svg",
+      "svg": "arrow_up_right_16_regular.svg",
       "description": "箭头",
       "contours": 1
     },
     {
       "variant": "ArrowDownUp",
       "codepoint": "U+F0027",
-      "svg": "arrow_sort_20_regular.svg",
+      "svg": "arrow_sort_16_regular.svg",
       "description": "排序/上下",
       "contours": 2
     },
     {
       "variant": "Check",
       "codepoint": "U+F0028",
-      "svg": "checkmark_20_regular.svg",
+      "svg": "checkmark_16_regular.svg",
       "description": "成功/勾选",
       "contours": 1
     },
     {
       "variant": "CheckCircle",
       "codepoint": "U+F0029",
-      "svg": "checkmark_circle_20_regular.svg",
+      "svg": "checkmark_circle_16_regular.svg",
       "description": "已完成",
       "contours": 3
     },
     {
       "variant": "Camera",
       "codepoint": "U+F002A",
-      "svg": "camera_20_regular.svg",
+      "svg": "camera_16_regular.svg",
       "description": "截图",
       "contours": 4
     },
     {
       "variant": "Keyboard",
       "codepoint": "U+F002B",
-      "svg": "keyboard_20_regular.svg",
+      "svg": "keyboard_16_regular.svg",
       "description": "快捷键",
       "contours": 10
     },
     {
       "variant": "Display",
       "codepoint": "U+F002C",
-      "svg": "desktop_20_regular.svg",
+      "svg": "desktop_16_regular.svg",
       "description": "显示器",
       "contours": 3
     },
     {
       "variant": "Database",
       "codepoint": "U+F002D",
-      "svg": "database_20_regular.svg",
+      "svg": "database_16_regular.svg",
       "description": "历史数据",
       "contours": 3
     },
     {
       "variant": "Tools",
       "codepoint": "U+F002E",
-      "svg": "wrench_20_regular.svg",
+      "svg": "wrench_16_regular.svg",
       "description": "工具",
       "contours": 2
     },
     {
       "variant": "Reload",
       "codepoint": "U+F002F",
-      "svg": "arrow_clockwise_20_regular.svg",
+      "svg": "arrow_clockwise_16_regular.svg",
       "description": "刷新",
       "contours": 1
     },
     {
       "variant": "Record",
       "codepoint": "U+F0030",
-      "svg": "record_20_regular.svg",
+      "svg": "record_16_regular.svg",
       "description": "录制/状态",
       "contours": 3
     },
     {
       "variant": "Sun",
       "codepoint": "U+F0031",
-      "svg": "weather_sunny_20_regular.svg",
+      "svg": "weather_sunny_16_regular.svg",
       "description": "浅色主题",
       "contours": 10
     },
     {
       "variant": "Moon",
       "codepoint": "U+F0032",
-      "svg": "weather_moon_20_regular.svg",
+      "svg": "weather_moon_16_regular.svg",
       "description": "深色主题",
       "contours": 2
     },
     {
       "variant": "Half",
       "codepoint": "U+F0033",
-      "svg": "dark_theme_20_regular.svg",
+      "svg": "dark_theme_20_filled.svg",
       "description": "跟随系统",
       "contours": 2
     },
     {
       "variant": "Warn",
       "codepoint": "U+F0034",
-      "svg": "warning_20_regular.svg",
+      "svg": "warning_16_regular.svg",
       "description": "警告",
       "contours": 4
     },
     {
       "variant": "Info",
       "codepoint": "U+F0035",
-      "svg": "info_20_regular.svg",
+      "svg": "info_16_regular.svg",
       "description": "信息",
       "contours": 4
     },
     {
       "variant": "Power",
       "codepoint": "U+F0036",
-      "svg": "power_20_regular.svg",
+      "svg": "power_20_filled.svg",
       "description": "常驻/退出",
       "contours": 2
     },
     {
       "variant": "Scissors",
       "codepoint": "U+F0037",
-      "svg": "cut_20_regular.svg",
+      "svg": "cut_16_regular.svg",
       "description": "裁剪",
       "contours": 4
     },
     {
       "variant": "Crop",
       "codepoint": "U+F0038",
-      "svg": "crop_20_regular.svg",
+      "svg": "crop_16_regular.svg",
       "description": "区域选择",
       "contours": 2
     },
     {
       "variant": "Fullscreen",
       "codepoint": "U+F0039",
-      "svg": "full_screen_maximize_20_regular.svg",
+      "svg": "full_screen_maximize_16_regular.svg",
       "description": "全屏/虚拟桌面",
       "contours": 4
     },
     {
       "variant": "Mouse",
       "codepoint": "U+F003A",
-      "svg": "cursor_20_regular.svg",
+      "svg": "cursor_16_regular.svg",
       "description": "鼠标操作",
       "contours": 2
     },
     {
       "variant": "TextCursor",
       "codepoint": "U+F003B",
-      "svg": "textbox_20_regular.svg",
+      "svg": "textbox_16_regular.svg",
       "description": "文本输入",
       "contours": 5
     },
     {
       "variant": "Window",
       "codepoint": "U+F003C",
-      "svg": "window_20_regular.svg",
+      "svg": "window_16_regular.svg",
       "description": "窗口",
       "contours": 3
     },
     {
       "variant": "BoundingBox",
       "codepoint": "U+F003D",
-      "svg": "select_object_20_regular.svg",
+      "svg": "select_object_16_regular.svg",
       "description": "边界框",
       "contours": 8
     },
     {
       "variant": "ZoomIn",
       "codepoint": "U+F003E",
-      "svg": "zoom_in_20_regular.svg",
+      "svg": "zoom_in_16_regular.svg",
       "description": "放大",
       "contours": 3
     },
     {
       "variant": "Download",
       "codepoint": "U+F003F",
-      "svg": "arrow_download_20_regular.svg",
+      "svg": "arrow_download_20_filled.svg",
       "description": "保存到目录",
       "contours": 2
     },
     {
       "variant": "Clock",
       "codepoint": "U+F0040",
-      "svg": "history_20_regular.svg",
+      "svg": "history_16_regular.svg",
       "description": "时间",
       "contours": 2
     },
     {
       "variant": "Tag",
       "codepoint": "U+F0041",
-      "svg": "tag_20_regular.svg",
+      "svg": "tag_16_regular.svg",
       "description": "标签",
       "contours": 3
     },
     {
       "variant": "Translate",
       "codepoint": "U+F0042",
-      "svg": "translate_20_regular.svg",
+      "svg": "translate_16_regular.svg",
       "description": "识别/翻译",
       "contours": 5
     },
     {
       "variant": "GripDots",
       "codepoint": "U+F0043",
-      "svg": "re_order_dots_vertical_20_regular.svg",
+      "svg": "re_order_dots_vertical_16_regular.svg",
       "description": "拖动",
       "contours": 6
     },
     {
       "variant": "Rect",
       "codepoint": "U+F0044",
-      "svg": "square_20_regular.svg",
+      "svg": "square_16_regular.svg",
       "description": "矩形工具",
       "contours": 2
     },
     {
       "variant": "Ellipse",
       "codepoint": "U+F0045",
-      "svg": "circle_20_regular.svg",
+      "svg": "circle_16_regular.svg",
       "description": "椭圆工具",
       "contours": 2
     },
     {
       "variant": "Arrow",
       "codepoint": "U+F0046",
-      "svg": "arrow_up_right_20_regular.svg",
+      "svg": "arrow_up_right_16_regular.svg",
       "description": "箭头工具",
       "contours": 1
     },
     {
       "variant": "Eraser",
       "codepoint": "U+F0047",
-      "svg": "eraser_20_regular.svg",
+      "svg": "eraser_20_filled.svg",
       "description": "橡皮擦工具",
-      "contours": 3
+      "contours": 2
     },
     {
       "variant": "Spotlight",
       "codepoint": "U+F0048",
-      "svg": "lightbulb_20_regular.svg",
+      "svg": "lightbulb_16_regular.svg",
       "description": "聚光灯工具",
       "contours": 3
     },
     {
       "variant": "Blur",
       "codepoint": "U+F0049",
-      "svg": "blur_20_regular.svg",
+      "svg": "blur_16_regular.svg",
       "description": "平滑模糊工具",
-      "contours": 7
+      "contours": 5
     }
   ]
 }

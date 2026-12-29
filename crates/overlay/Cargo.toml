@@ -1,16 +1,16 @@
 [package]
-name = "myco-overlay"
+name = "clippin-overlay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "myco-overlay"
+name = "clippin-overlay"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-myco-core.workspace = true
-myco-capture.workspace = true
-pickboard-ui-kit.workspace = true
+clippin-core.workspace = true
+clippin-capture.workspace = true
+clippin-ui-kit.workspace = true
 windows-sys.workspace = true

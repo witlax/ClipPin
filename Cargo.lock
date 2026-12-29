@@ -211,6 +211,105 @@ dependencies = [
 ]
 
 [[package]]
+name = "clippin-capture"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "clippin-core"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "postcard",
+ "rusqlite",
+ "serde",
+ "toml",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "clippin-daemon"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clippin-core",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "clippin-ocr"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clippin-capture",
+ "clippin-core",
+ "clippin-ui-kit",
+ "eframe",
+ "egui",
+ "image",
+ "windows",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "clippin-overlay"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clippin-capture",
+ "clippin-core",
+ "clippin-ui-kit",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "clippin-panel"
+version = "0.4.0"
+dependencies = [
+ "clippin-core",
+ "clippin-ui-kit",
+ "eframe",
+ "egui",
+ "epaint",
+ "image",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "clippin-pin"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clippin-capture",
+ "clippin-core",
+ "clippin-ui-kit",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "clippin-save"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clippin-capture",
+ "clippin-core",
+ "clippin-ui-kit",
+ "eframe",
+ "egui",
+ "image",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "clippin-ui-kit"
+version = "0.4.0"
+
+[[package]]
 name = "cobs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1078,101 +1177,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "myco-capture"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "image",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "myco-core"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "image",
- "postcard",
- "rusqlite",
- "serde",
- "toml",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "myco-daemon"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "myco-core",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "myco-ocr"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "eframe",
- "egui",
- "image",
- "myco-capture",
- "myco-core",
- "pickboard-ui-kit",
- "windows",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "myco-overlay"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "myco-capture",
- "myco-core",
- "pickboard-ui-kit",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "myco-panel"
-version = "0.4.0"
-dependencies = [
- "eframe",
- "egui",
- "epaint",
- "image",
- "myco-core",
- "pickboard-ui-kit",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "myco-pin"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "myco-capture",
- "myco-core",
- "pickboard-ui-kit",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "myco-save"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "eframe",
- "egui",
- "image",
- "myco-capture",
- "myco-core",
- "pickboard-ui-kit",
- "windows-sys 0.101.0",
-]
-
-[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1556,10 +1560,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "pickboard-ui-kit"
-version = "0.4.0"
 
 [[package]]
 name = "pin-project"

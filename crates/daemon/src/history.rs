@@ -11,8 +11,8 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::Result;
-use myco_core::db::Store;
-use myco_core::model::ItemKind;
+use clippin_core::db::Store;
+use clippin_core::model::ItemKind;
 
 pub enum HistoryCmd {
     Text {
@@ -79,8 +79,8 @@ pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
 /// 指纹由调用方传入，避免在写库路径上重复解码计算。
 fn save_blob_hashed(blobs_dir: &Path, fingerprint: &str, png: &[u8]) -> Option<String> {
     let hash = if fingerprint.trim().is_empty() {
-        myco_core::image_util::png_fingerprint(png)
-            .unwrap_or_else(|| myco_core::hash::content_hash("image", png))
+        clippin_core::image_util::png_fingerprint(png)
+            .unwrap_or_else(|| clippin_core::hash::content_hash("image", png))
     } else {
         fingerprint.trim().to_owned()
     };
@@ -90,7 +90,7 @@ fn save_blob_hashed(blobs_dir: &Path, fingerprint: &str, png: &[u8]) -> Option<S
         let tmp = blobs_dir.join(format!(
             ".{hash}.{}.{}.tmp",
             std::process::id(),
-            myco_core::db::now_ts()
+            clippin_core::db::now_ts()
         ));
         let mut file = match std::fs::OpenOptions::new()
             .write(true)
@@ -126,7 +126,7 @@ pub fn store_image(
     height: u32,
     max_px: u32,
 ) -> Result<()> {
-    match myco_core::image_util::prepare_history_image(png, max_px) {
+    match clippin_core::image_util::prepare_history_image(png, max_px) {
         Ok(processed) => {
             let stored = save_blob_hashed(blobs_dir, &processed.stored_fingerprint, &processed.png)
                 .ok_or_else(|| anyhow::anyhow!("存 blobs 失败"))?;
@@ -139,7 +139,7 @@ pub fn store_image(
             )
         }
         Err(_) => {
-            let fingerprint = myco_core::hash::content_hash("image", png);
+            let fingerprint = clippin_core::hash::content_hash("image", png);
             let stored = save_blob_hashed(blobs_dir, &fingerprint, png)
                 .ok_or_else(|| anyhow::anyhow!("存 blobs 失败"))?;
             store.insert_image_prehashed(&fingerprint, png.len() as i64, &stored, width, height)
@@ -231,7 +231,7 @@ where
     F: FnMut(&Store) + Send + 'static,
 {
     thread::Builder::new()
-        .name("myco-writer".into())
+        .name("clippin-writer".into())
         .spawn(move || {
             while let Ok(cmd) = rx.recv() {
                 let is_sync = matches!(cmd, HistoryCmd::Sync { .. });
@@ -269,7 +269,7 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!(
-            "pickboard-hist-{tag}-{}-{nanos}",
+            "clippin-hist-{tag}-{}-{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn history_serializes_concurrent_pin_and_delete() {
         let dir = temp_dir("concurrent-ops");
-        let store = Store::open(&dir.join("myco.db")).unwrap();
+        let store = Store::open(&dir.join("clippin.db")).unwrap();
         let h = Harness::new("ops", store, None);
         h.tx.send(HistoryCmd::Text {
             text: "alpha".into(),
@@ -339,7 +339,7 @@ mod tests {
         h.sync();
 
         // 从外部拿到 id：写线程串行后，用只读连接读库
-        let ro = Store::open_readonly(&dir.join("myco.db")).unwrap();
+        let ro = Store::open_readonly(&dir.join("clippin.db")).unwrap();
         let items = ro.recent(10).unwrap();
         assert_eq!(items.len(), 2);
         let alpha = items
@@ -374,7 +374,7 @@ mod tests {
         });
         t1.join().unwrap();
         t2.join().unwrap();
-        let ro = Store::open_readonly(&dir.join("myco.db")).unwrap();
+        let ro = Store::open_readonly(&dir.join("clippin.db")).unwrap();
         let items = ro.recent(10).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, alpha);
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn history_concurrent_same_image_keeps_single_row() {
         let dir = temp_dir("same-image");
-        let store = Store::open(&dir.join("myco.db")).unwrap();
+        let store = Store::open(&dir.join("clippin.db")).unwrap();
         let h = Harness::new("same-image", store, None);
         let png = b"identical-content-bytes".to_vec();
         for _ in 0..2 {
@@ -402,7 +402,7 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         }
         h.sync();
-        let ro = Store::open_readonly(&dir.join("myco.db")).unwrap();
+        let ro = Store::open_readonly(&dir.join("clippin.db")).unwrap();
         assert_eq!(ro.count().unwrap(), 1, "同图并发写入只保留一条");
         drop(ro);
     }
@@ -410,7 +410,7 @@ mod tests {
     #[test]
     fn history_sweep_runs_after_each_write_in_order() {
         let dir = temp_dir("sweep-order");
-        let store = Store::open(&dir.join("myco.db")).unwrap();
+        let store = Store::open(&dir.join("clippin.db")).unwrap();
         let log = Arc::new(Mutex::new(Vec::<usize>::new()));
         let h = Harness::new("sweep", store, Some(log.clone()));
         h.tx.send(HistoryCmd::Text {
@@ -436,7 +436,7 @@ mod tests {
     #[test]
     fn history_write_failure_propagates_error() {
         let dir = temp_dir("write-fail");
-        let db = dir.join("myco.db");
+        let db = dir.join("clippin.db");
         {
             let _store = Store::open(&db).unwrap();
         }
@@ -458,7 +458,7 @@ mod tests {
     #[test]
     fn history_pin_delete_many_and_clear() {
         let dir = temp_dir("pin-delete");
-        let db = dir.join("myco.db");
+        let db = dir.join("clippin.db");
         let store = Store::open(&db).unwrap();
         let h = Harness::new("pin-delete", store, None);
         for t in ["a", "b", "c"] {
@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn history_clear_before_respects_pinned_flag() {
         let dir = temp_dir("clear-before");
-        let db = dir.join("myco.db");
+        let db = dir.join("clippin.db");
         let store = Store::open(&db).unwrap();
         let h = Harness::new("clear", store, None);
         for t in ["keep", "drop1", "drop2"] {

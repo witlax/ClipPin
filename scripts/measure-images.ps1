@@ -1,6 +1,6 @@
 #requires -Version 5.1
 <#
-  PickBoard image pipeline benchmark (work package 005).
+  ClipPin image pipeline benchmark (work package 005).
   Modes:
     -Mode Baseline  -> measures this build, writes target\perf\images-baseline.json
     -Mode Current   -> measures this build, writes target\perf\images-current.json
@@ -75,24 +75,24 @@ $appData = Join-Path $isoRoot 'appdata'
 $localData = Join-Path $isoRoot 'localappdata'
 $homeDir = Join-Path $isoRoot 'home'
 $tmpDir = Join-Path $isoRoot 'temp'
-$dbDir = Join-Path $appData 'PickBoard'
-$walFile = Join-Path $dbDir 'myco.db-wal'
+$dbDir = Join-Path $appData 'ClipPin'
+$walFile = Join-Path $dbDir 'clippin.db-wal'
 
-$daemonExe = Join-Path $releaseDir 'myco-daemon.exe'
+$daemonExe = Join-Path $releaseDir 'clippin-daemon.exe'
 $ipcCli = Join-Path $examplesDir 'ipc_cli.exe'
 $imgCli = Join-Path $examplesDir 'image_clipboard.exe'
 
 Write-Host ('[measure-images] mode=' + $Mode + ' root=' + $root)
 Write-Host ('[measure-images] cargo=' + $cargoExe)
 
-$running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'myco-*' })
+$running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'clippin-*' })
 if ($running.Count -gt 0) {
-    throw ('myco processes already running, close them first: ' + ((($running | ForEach-Object { $_.ProcessName + '#' + $_.Id })) -join ', '))
+    throw ('clippin processes already running, close them first: ' + ((($running | ForEach-Object { $_.ProcessName + '#' + $_.Id })) -join ', '))
 }
 
 & $cargoExe build --locked --release --workspace
 if ($LASTEXITCODE -ne 0) { throw ('cargo build --release failed: ' + $LASTEXITCODE) }
-& $cargoExe build --locked --release -p myco-core --example ipc_cli --example image_clipboard
+& $cargoExe build --locked --release -p clippin-core --example ipc_cli --example image_clipboard
 if ($LASTEXITCODE -ne 0) { throw ('cargo build examples failed: ' + $LASTEXITCODE) }
 foreach ($p in @($daemonExe, $ipcCli, $imgCli)) {
     if (-not (Test-Path -LiteralPath $p)) { throw ('missing binary: ' + $p) }
@@ -108,8 +108,8 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runHad = $false
 $runValue = $null
 try {
-    $prop = Get-ItemProperty -Path $runKey -Name 'myco' -ErrorAction SilentlyContinue
-    if ($null -ne $prop) { $runHad = $true; $runValue = $prop.'myco' }
+    $prop = Get-ItemProperty -Path $runKey -Name 'clippin' -ErrorAction SilentlyContinue
+    if ($null -ne $prop) { $runHad = $true; $runValue = $prop.'clippin' }
 } catch { }
 
 function Start-Iso {
@@ -148,7 +148,7 @@ function Stop-DaemonGracefully {
     } catch { }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt 4000) {
-        $left = @(Get-Process -Name 'myco-daemon' -ErrorAction SilentlyContinue)
+        $left = @(Get-Process -Name 'clippin-daemon' -ErrorAction SilentlyContinue)
         if ($left.Count -eq 0) { break }
         Start-Sleep -Milliseconds 40
     }
@@ -256,7 +256,7 @@ try {
     $metrics['screenshot_4k_encode_p95_ms'] = Get-P95 $big
     Write-Host ('[measure-images] 4K ingest/encode p95={0}ms median={1}ms' -f $metrics['screenshot_4k_encode_p95_ms'], (Get-Median $big))
     Stop-DaemonGracefully
-    foreach ($left in @(Get-Process -Name 'myco-daemon' -ErrorAction SilentlyContinue)) {
+    foreach ($left in @(Get-Process -Name 'clippin-daemon' -ErrorAction SilentlyContinue)) {
         try { if ($left.Path -and $left.Path.StartsWith($releaseDir, [System.StringComparison]::OrdinalIgnoreCase)) { Stop-Process -Id $left.Id -Force -ErrorAction SilentlyContinue } } catch { }
     }
 
@@ -266,7 +266,7 @@ try {
     for ($i = 0; $i -lt 50; $i++) {
         # keep the isolated database clean per sample so the image insert is a real cold write
         foreach ($suffix in @('', '-wal', '-shm')) {
-            Remove-Item -LiteralPath (Join-Path $dbDir ('myco.db' + $suffix)) -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $dbDir ('clippin.db' + $suffix)) -Force -ErrorAction SilentlyContinue
         }
         $sw0 = [System.Diagnostics.Stopwatch]::StartNew()
         $d = Start-Iso $daemonExe ''
@@ -287,7 +287,7 @@ try {
     Write-Host ('[measure-images] ERROR: ' + $_.Exception.Message)
     throw
 } finally {
-    foreach ($n in @('myco-panel', 'myco-overlay', 'myco-pin', 'myco-ocr', 'myco-save', 'myco-daemon')) {
+    foreach ($n in @('clippin-panel', 'clippin-overlay', 'clippin-pin', 'clippin-ocr', 'clippin-save', 'clippin-daemon')) {
         foreach ($left in @(Get-Process -Name $n -ErrorAction SilentlyContinue)) {
             try {
                 if ($left.Path -and $left.Path.StartsWith($releaseDir, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -298,9 +298,9 @@ try {
     }
     try {
         if ($runHad) {
-            Set-ItemProperty -Path $runKey -Name 'myco' -Value $runValue -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $runKey -Name 'clippin' -Value $runValue -ErrorAction SilentlyContinue
         } else {
-            Remove-ItemProperty -Path $runKey -Name 'myco' -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $runKey -Name 'clippin' -ErrorAction SilentlyContinue
         }
     } catch { }
 }
@@ -323,7 +323,7 @@ $report = [ordered]@{
         'hot p95: one warm daemon, same frame 50 times (dedupe update path, full decode each time)',
         'cold p95: fresh daemon process and fresh isolated DB per sample, first 1080p ingest, 50 samples',
         'screenshot_4k_encode_p95_ms: 3840x2160 frame ingest (decode + PNG encode + store), 10 samples, warm daemon',
-        'latency measured from before starting image_clipboard until isolated myco.db-wal changed',
+        'latency measured from before starting image_clipboard until isolated clippin.db-wal changed',
         'all processes ran with APPDATA/USERPROFILE/LOCALAPPDATA redirected to target/perf/isolated-images and start_with_windows=false'
     )
 }

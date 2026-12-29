@@ -5,9 +5,9 @@
 - Windows 11 x64（NT 10.0.27858），16 核，虚拟显示器，Rust 1.100.1 MSVC。
 - 脚本 `scripts/measure-perf.ps1`（`-Mode Baseline|Current`）与 `scripts/measure-images.ps1`（`-Mode Baseline|Current|Compare`）；
   启动任何程序前把子进程 `APPDATA` / `LOCALAPPDATA` / `USERPROFILE` 重定向到 `target/perf/isolated*`，
-  并预置 `start_with_windows = false`；运行结束后恢复真实 `HKCU\...\Run\myco` 值。
+  并预置 `start_with_windows = false`；运行结束后恢复真实 `HKCU\...\Run\clippin` 值。
 - 触发热键路径使用仓库自带 `ipc_cli open-panel / capture`（与 hotkey 走同一 spawn 分支；本机不注入系统按键）。
-- 时延为 `Set-Clipboard` / 写入 CF_DIB 到隔离 `myco.db-wal` 发生变化；内存为 `PrivateMemorySize64` / `WorkingSet64`。
+- 时延为 `Set-Clipboard` / 写入 CF_DIB 到隔离 `clippin.db-wal` 发生变化；内存为 `PrivateMemorySize64` / `WorkingSet64`。
 
 ## 首轮基线（005 之前，`target/perf/baseline-pre005.json`）
 

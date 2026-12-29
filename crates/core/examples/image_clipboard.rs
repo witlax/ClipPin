@@ -6,7 +6,7 @@ fn main() {
         eprintln!("用法: image_clipboard <png 路径>");
         std::process::exit(2);
     };
-    match myco_core::clipboard::write_image_file(&path) {
+    match clippin_core::clipboard::write_image_file(&path) {
         Ok(()) => println!("OK 已写入剪贴板: {path}"),
         Err(err) => {
             eprintln!("失败: {err}");

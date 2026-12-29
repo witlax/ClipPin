@@ -1,11 +1,11 @@
 [package]
-name = "myco-ocr"
+name = "clippin-ocr"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "myco-ocr"
+name = "clippin-ocr"
 path = "src/main.rs"
 
 [dependencies]
@@ -15,6 +15,6 @@ egui.workspace = true
 eframe.workspace = true
 windows-sys.workspace = true
 windows.workspace = true
-myco-core.workspace = true
-pickboard-ui-kit.workspace = true
-myco-capture.workspace = true
+clippin-core.workspace = true
+clippin-ui-kit.workspace = true
+clippin-capture.workspace = true

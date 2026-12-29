@@ -2,7 +2,7 @@
 
 //! 截图 OCR 窗口（PixPin 风格）：左边原图，右边识别结果。
 //!
-//! 由覆盖层在按下「识别文字」时拉起：`myco-ocr <源PNG>`。
+//! 由覆盖层在按下「识别文字」时拉起：`clippin-ocr <源PNG>`。
 //! 识别用 Windows 自带的 `Windows.Media.Ocr`，不额外打包模型，
 //! 不联网、不占体积；系统没装语言包时会退回英文引擎。
 
@@ -11,7 +11,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
-use myco_capture::screen::load_png;
+use clippin_capture::screen::load_png;
 
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-use pickboard_ui_kit::{action, ActionId, IconId, Metrics, Role, Theme};
+use clippin_ui_kit::{action, ActionId, IconId, Metrics, Role, Theme};
 
 #[derive(Clone, Copy)]
 struct OcrColors {
@@ -57,7 +57,7 @@ impl OcrColors {
     }
 }
 
-/// 图标 + 文字同排（图标用内嵌 `PickBoard Icons`，文字用系统中文字体）。
+/// 图标 + 文字同排（图标用内嵌 `ClipPin Icons`，文字用系统中文字体）。
 fn icon_text(icon: IconId, text: &str, size: f32, color: egui::Color32) -> egui::text::LayoutJob {
     use egui::text::{LayoutJob, TextFormat};
     let mut job = LayoutJob::default();
@@ -67,7 +67,7 @@ fn icon_text(icon: IconId, text: &str, size: f32, color: egui::Color32) -> egui:
         TextFormat {
             font_id: egui::FontId::new(
                 size,
-                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+                egui::FontFamily::Name(clippin_ui_kit::ICON_FAMILY.into()),
             ),
             color,
             ..Default::default()
@@ -116,12 +116,12 @@ impl Layout {
 }
 
 fn main() -> Result<()> {
-    myco_core::logging::install_panic_hook("ocr");
+    clippin_core::logging::install_panic_hook("ocr");
     let path = std::env::args()
         .nth(1)
-        .context("用法：myco-ocr <图片路径>")?;
-    let cfg = myco_core::config::Config::load();
-    let ui_theme = if myco_core::shell::resolve_dark_theme(&cfg.theme) {
+        .context("用法：clippin-ocr <图片路径>")?;
+    let cfg = clippin_core::config::Config::load();
+    let ui_theme = if clippin_core::shell::resolve_dark_theme(&cfg.theme) {
         Theme::Dark
     } else {
         Theme::Light
@@ -129,13 +129,13 @@ fn main() -> Result<()> {
     let colors = OcrColors::from_theme(ui_theme);
     // 临时图归属：只有专属目录内符合自有命名的文件才由本程序负责回收；
     // 命令行传入的外部图片一律只读，绝不删除。
-    let temp_dir = myco_core::temp_image::ocr_temp_dir();
-    let _ = myco_core::temp_image::cleanup_idle(
+    let temp_dir = clippin_core::temp_image::ocr_temp_dir();
+    let _ = clippin_core::temp_image::cleanup_idle(
         &temp_dir,
         std::time::SystemTime::now(),
-        &myco_core::temp_image::process_alive,
+        &clippin_core::temp_image::process_alive,
     );
-    let owned = myco_core::temp_image::is_owned_path(&temp_dir, std::path::Path::new(&path));
+    let owned = clippin_core::temp_image::is_owned_path(&temp_dir, std::path::Path::new(&path));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
@@ -148,9 +148,9 @@ fn main() -> Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([W * scale, H * scale])
         .with_min_inner_size([520.0 * scale, 360.0 * scale])
-        .with_title("PickBoard 文字识别")
+        .with_title("ClipPin 文字识别")
         .with_decorations(true);
-    if let Some((rgba, w, h)) = myco_core::shell::load_exe_icon_rgba(64) {
+    if let Some((rgba, w, h)) = clippin_core::shell::load_exe_icon_rgba(64) {
         viewport = viewport.with_icon(std::sync::Arc::new(egui::IconData {
             rgba,
             width: w,
@@ -163,7 +163,7 @@ fn main() -> Result<()> {
     };
     let app = OcrApp::new(path, owned, colors);
     eframe::run_native(
-        "PickBoard 文字识别",
+        "ClipPin 文字识别",
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_pixels_per_point(1.0);
@@ -192,12 +192,12 @@ fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     // 与面板/覆盖层同一份内嵌图标字体
     fonts.font_data.insert(
-        pickboard_ui_kit::ICON_FAMILY.to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(pickboard_ui_kit::ICON_FONT)),
+        clippin_ui_kit::ICON_FAMILY.to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(clippin_ui_kit::ICON_FONT)),
     );
     fonts.families.insert(
-        egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
-        vec![pickboard_ui_kit::ICON_FAMILY.to_owned()],
+        egui::FontFamily::Name(clippin_ui_kit::ICON_FAMILY.into()),
+        vec![clippin_ui_kit::ICON_FAMILY.to_owned()],
     );
     let candidates = [
         "C:\\Windows\\Fonts\\msyh.ttc",
@@ -407,8 +407,8 @@ struct OcrApp {
 impl Drop for OcrApp {
     fn drop(&mut self) {
         if self.owned_temp {
-            let dir = myco_core::temp_image::ocr_temp_dir();
-            let _ = myco_core::temp_image::release_owned(&dir, &self.path);
+            let dir = clippin_core::temp_image::ocr_temp_dir();
+            let _ = clippin_core::temp_image::release_owned(&dir, &self.path);
         }
     }
 }
@@ -515,7 +515,7 @@ impl eframe::App for OcrApp {
                         egui::RichText::new(IconId::Ocr.code().to_string())
                             .font(egui::FontId::new(
                                 sc(18.0),
-                                egui::FontFamily::Name(pickboard_ui_kit::ICON_FAMILY.into()),
+                                egui::FontFamily::Name(clippin_ui_kit::ICON_FAMILY.into()),
                             ))
                             .color(c.accent),
                     );
@@ -843,7 +843,7 @@ fn pick_txt_save_path(default_name: &str) -> Option<PathBuf> {
     let def_ext: Vec<u16> = "txt".encode_utf16().chain(std::iter::once(0)).collect();
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-    ofn.hwndOwner = myco_core::shell::foreground_window();
+    ofn.hwndOwner = clippin_core::shell::foreground_window();
     ofn.lpstrFilter = filter.as_ptr();
     ofn.lpstrDefExt = def_ext.as_ptr();
     ofn.lpstrFile = buf.as_mut_ptr();

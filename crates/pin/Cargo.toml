@@ -1,16 +1,16 @@
 [package]
-name = "myco-pin"
+name = "clippin-pin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "myco-pin"
+name = "clippin-pin"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-myco-core.workspace = true
-pickboard-ui-kit.workspace = true
-myco-capture.workspace = true
+clippin-core.workspace = true
+clippin-ui-kit.workspace = true
+clippin-capture.workspace = true
 windows-sys.workspace = true

@@ -1,7 +1,7 @@
 //! 截图临时文件交接（覆盖层侧）。
 //!
 //! 交接规则：
-//! 1. 文件名 = `pickboard-in-{pid}-{seq}.png`，pid + 进程内单调序号保证唯一；
+//! 1. 文件名 = `clippin-in-{pid}-{seq}.png`，pid + 进程内单调序号保证唯一；
 //! 2. 先独占创建 `.part`（create_new，绝不覆盖已有文件），写完关闭后 rename 成正式名；
 //! 3. 通过 IPC v2 `HandoffImage` 只传文件名；daemon 成功入库才返回 Ok；
 //! 4. 任何失败（服务断开 / 业务拒绝）都返回 Err 给调用方展示“已复制，未入历史”，
@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
-use myco_core::ipc::Response;
+use clippin_core::ipc::Response;
 
-pub const PREFIX: &str = "pickboard-in-";
+pub const PREFIX: &str = "clippin-in-";
 pub const SUFFIX: &str = ".png";
 const PART_SUFFIX: &str = ".part";
 
@@ -114,7 +114,7 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!(
-            "pickboard-exp-{tag}-{}-{nanos}",
+            "clippin-exp-{tag}-{}-{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -188,7 +188,7 @@ mod tests {
         let bgra: Vec<u8> = (0..12u32)
             .flat_map(|i| [(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, 255u8])
             .collect();
-        let frame = myco_capture::screen::Frame {
+        let frame = clippin_capture::screen::Frame {
             x: 0,
             y: 0,
             width: 4,
@@ -196,9 +196,9 @@ mod tests {
             bgra,
         };
         let echo_hash =
-            myco_core::image_util::fingerprint_bgra(&frame.bgra, frame.width, frame.height);
-        let png = myco_capture::screen::to_png_bytes(&frame).unwrap();
-        let clip_hash = myco_core::image_util::png_fingerprint(&png).unwrap();
+            clippin_core::image_util::fingerprint_bgra(&frame.bgra, frame.width, frame.height);
+        let png = clippin_capture::screen::to_png_bytes(&frame).unwrap();
+        let clip_hash = clippin_core::image_util::png_fingerprint(&png).unwrap();
         assert_eq!(
             echo_hash, clip_hash,
             "覆盖层回声指纹必须与 daemon 从剪贴板回读（PNG 解码）的像素指纹一致，才能精确吞掉回声"

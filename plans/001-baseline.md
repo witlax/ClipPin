@@ -1,11 +1,11 @@
 # 001 建立可重复构建、测试与版本基线
 
 P0 · M · 低风险 · 工程与测试 · 无依赖  
-计划基线：2026-12-15，PickBoard 0.1.0，本地目录无 Git HEAD。交接文件：`plans/001-baseline.md`。
+计划基线：2026-12-15，ClipPin 0.1.0，本地目录无 Git HEAD。交接文件：`plans/001-baseline.md`。
 
 ## 执行边界与漂移检查
 
-在 Windows PowerShell 5.1 下从 `D:\desktop111\myco` 的隔离开发副本执行。顺序完成，每步都核对输出；不向远端提交，不碰真实历史、个人剪贴板或开机项。只允许修改下述范围及计划索引状态。已有仓库时用隔离分支 `advisor/001-baseline`，无仓库则保留基线副本，不自动初始化。
+在 Windows PowerShell 5.1 下从 `D:\desktop111\clippin` 的隔离开发副本执行。顺序完成，每步都核对输出；不向远端提交，不碰真实历史、个人剪贴板或开机项。只允许修改下述范围及计划索引状态。已有仓库时用隔离分支 `advisor/001-baseline`，无仓库则保留基线副本，不自动初始化。
 
 根 README.md、.gitignore、新建 scripts/verify.ps1、docs/RELEASE-CHECK.md；清单和锁文件只读。未经确认不得初始化仓库、上传代码、改版本、搬动旧文件或批量格式化。
 
@@ -20,7 +20,7 @@ P0 · M · 低风险 · 工程与测试 · 无依赖
 
 ## 现状与约束
 
-README.md:49–53 写的是 `cargo test --workspace`、15 个测试和四个程序；Cargo.toml:3–12 另有 `"crates/savebox"` 与 `"crates/ocrbox"`。本次扫描计 28 个测试标记，core 22、overlay 6；它是起点，不代表本次跑过。实际数据根见 crates/core/src/paths.rs:4–8：`PathBuf::from(appdata).join("PickBoard")`，数据库名仍为 myco.db。先能复现，再修改高风险路径。
+README.md:49–53 写的是 `cargo test --workspace`、15 个测试和四个程序；Cargo.toml:3–12 另有 `"crates/savebox"` 与 `"crates/ocrbox"`。本次扫描计 28 个测试标记，core 22、overlay 6；它是起点，不代表本次跑过。实际数据根见 crates/core/src/paths.rs:4–8：`PathBuf::from(appdata).join("ClipPin")`，数据库名仍为 clippin.db。先能复现，再修改高风险路径。
 
 源码路径省略的 crate 前缀均从 `crates/` 起算。遵循现有 Rust 2021、snake_case、Result 传播和中文用户提示；参考 `crates/core/src/db.rs:28–42` 的 `Store::open`，不要把失败默认为业务成功。设计约束见 `docs/技术栈与功能清单.md:195–204`：常驻私有内存 ≤15 MB，默认不联网，72 小时稳定性独立验收。
 
@@ -28,7 +28,7 @@ README.md:49–53 写的是 `cargo test --workspace`、15 个测试和四个程�
 
 1. 在隔离的 Windows 开发副本登记 rustc、cargo、工具链、系统版本、分辨率与 DPI。按 .gitignore 现有逐行模式补忽略 *.rs.broken、运行日志和本机验收产物；不删 docs 旧材料。记录无 Git 的事实，若已有仓库则沿用；确认后才建立本地版本基线，默认不推送。验：`(cargo metadata --no-deps --locked --offline --format-version 1 | ConvertFrom-Json).packages.Count` 输出 8。
 2. 编写 Windows PowerShell 5.1 兼容的 scripts/verify.ps1。逐个检查原生命令退出码，任一构建或测试失败即非零返回；包含 check、release 测试、release 构建和六个 exe 存在性校验。将格式与 Clippy 单列，首轮登记存量，严禁用改代码绕过失败。验：`powershell -NoProfile -File scripts/verify.ps1` 退出 0；基线至少 28 项通过，0 失败；故意给测试桩设置非零退出码时脚本非零，不改业务源码。
-3. 同步 README 的快捷键、实际数据位置、包清单、OCR 前置条件和旧版测量日期。发布清单列明六个 myco- 前缀程序 daemon/panel/overlay/pin/ocr/save；安装、升级、卸载保留数据、第三方许可、签名与还原分别留证。验：`(Get-ChildItem target/release/myco-*.exe | Measure-Object).Count` 在干净构建中为 6；`Select-String README.md -SimpleMatch 'myco-ocr.exe','myco-save.exe','%APPDATA%\PickBoard'` 三项均命中。
+3. 同步 README 的快捷键、实际数据位置、包清单、OCR 前置条件和旧版测量日期。发布清单列明六个 clippin- 前缀程序 daemon/panel/overlay/pin/ocr/save；安装、升级、卸载保留数据、第三方许可、签名与还原分别留证。验：`(Get-ChildItem target/release/clippin-*.exe | Measure-Object).Count` 在干净构建中为 6；`Select-String README.md -SimpleMatch 'clippin-ocr.exe','clippin-save.exe','%APPDATA%\ClipPin'` 三项均命中。
 
 ## 测试与交付门槛
 

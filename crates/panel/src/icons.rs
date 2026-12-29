@@ -1,15 +1,15 @@
-//! 图标：统一走 `pickboard-ui-kit` 的嵌入式 `PickBoard Icons` 字体。
+//! 图标：统一走 `clippin-ui-kit` 的嵌入式 `ClipPin Icons` 字体。
 //!
 //! 同一动作在所有界面共用同一个 [`IconId`]，这里保留旧常量名只是为了让
-//! 面板各处调用点先迁移过来；新代码请直接使用 `pickboard_ui_kit::action`。
+//! 面板各处调用点先迁移过来；新代码请直接使用 `clippin_ui_kit::action`。
 
 #![allow(dead_code)]
 
 use eframe::egui;
-use pickboard_ui_kit::{IconId, ICON_FONT};
+use clippin_ui_kit::{IconId, ICON_FONT};
 
 pub const BYTES: &[u8] = ICON_FONT;
-pub const FAMILY: &str = pickboard_ui_kit::ICON_FAMILY;
+pub const FAMILY: &str = clippin_ui_kit::ICON_FAMILY;
 
 pub const CAMERA: char = IconId::Camera.code();
 pub const GEAR: char = IconId::Settings.code();
@@ -139,7 +139,7 @@ pub fn glyph(ch: char, size: f32) -> egui::RichText {
 
 /// 只有图标的方形按钮（32 DIP 命中区、20 DIP 图标，透明底、悬停浅底）。
 pub fn icon_button(ui: &mut egui::Ui, ch: char, tip: &str) -> egui::Response {
-    use pickboard_ui_kit::Metrics;
+    use clippin_ui_kit::Metrics;
     let p = crate::theme::current(ui);
     let side = Metrics::HIT_MIN;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());

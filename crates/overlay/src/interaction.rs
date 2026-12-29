@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use myco_core::shot_actions::{
+use clippin_core::shot_actions::{
     resolve, BindingProfile, InputContext, InputEvent, Resolved, ShotAction, ShotPhase, ToolKind,
 };
 
@@ -357,7 +357,7 @@ pub fn enter_scroll_state(s: &mut UiSnapshot) -> VisualState {
     visual
 }
 
-/// 把界面快照转成输入上下文，交给 `myco_core::shot_actions::resolve`。
+/// 把界面快照转成输入上下文，交给 `clippin_core::shot_actions::resolve`。
 pub fn input_context(s: &UiSnapshot, tool: ToolKindExt) -> InputContext {
     let phase = s.phase.to_shot();
     InputContext {
@@ -551,7 +551,7 @@ pub fn plan_finish(action: FinishAction, rules: FinishRules) -> Result<FinishPla
         FinishAction::SaveAs => {
             if !rules.save_dialog_available {
                 // 保存窗口缺失时不得静默快速落盘
-                return Err("保存窗口缺失，未保存；请修复 myco-save.exe 后重试".to_owned());
+                return Err("保存窗口缺失，未保存；请修复 clippin-save.exe 后重试".to_owned());
             }
             plan.save = SaveMode::Dialog;
             plan.copy_path = rules.copy_path_after_save;
@@ -1046,7 +1046,7 @@ mod interaction_tests {
 
     #[test]
     fn finish_action_quick_dir_validation() {
-        let dir = std::env::temp_dir().join(format!("pickboard-quick-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("clippin-quick-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(validate_quick_save_dir(&dir).is_ok());
         assert!(validate_quick_save_dir(&dir.join("missing-subdir")).is_err());

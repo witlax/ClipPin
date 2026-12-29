@@ -11,8 +11,8 @@ use crate::annotate::{Tool, PALETTE};
 use crate::glass;
 use crate::glass::ico;
 use crate::App;
-use myco_core::shot_actions::{BindingProfile, ShotAction};
-use pickboard_ui_kit::{action, ActionId, Metrics, Role, Theme};
+use clippin_core::shot_actions::{BindingProfile, ShotAction};
+use clippin_ui_kit::{action, ActionId, Metrics, Role, Theme};
 
 pub type Rect = (i32, i32, i32, i32);
 
@@ -44,12 +44,14 @@ pub enum Group {
     Sticker,
 }
 
-/// 次级设置行里的一项（颜色、粗细）。
+/// 次级设置行里的一项（颜色、粗细、直接输入数值）。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opt {
     Dec,
     Inc,
+    /// 可点击直接键入字号/线宽/强度的数值框
+    ValueEdit,
     /// 调色板第 n 个；等于 `PALETTE.len()` 时是取色器抓到的自定义色
     Color(usize),
     /// 矩形 / 椭圆：空心描边
@@ -69,6 +71,7 @@ pub enum Opt {
 pub struct OptRow {
     pub outer: Rect,
     pub items: Vec<(Btn, Rect)>,
+    #[allow(dead_code)]
     pub label: Option<(Rect, String)>,
 }
 
@@ -117,6 +120,7 @@ impl Btn {
             Btn::Slider => "拖动调整粗细 / 字号".into(),
             Btn::Opt(Opt::Dec) => "变细 / 变小  [".into(),
             Btn::Opt(Opt::Inc) => "加粗 / 变大  ]".into(),
+            Btn::Opt(Opt::ValueEdit) => "点击直接输入具体字号 / 线宽数值".into(),
             Btn::Opt(Opt::Color(i)) => match PALETTE.get(i) {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
                 None => "取色器抓到的颜色".into(),
@@ -214,28 +218,63 @@ struct Slot {
 const GROUP_DIP: f32 = 38.0;
 const GRIP_DIP: f32 = 16.0;
 
-/// PixPin 风格紧凑分组主栏：
-/// 握把 | 形状▾ | 画笔▾ | 箭头 | 文字 | 序号 | 马赛克▾ | 橡皮擦 | 撤销 重做 | 长截图 OCR 贴图 保存 关闭 复制(主) 更多▾
-fn full_slots(_keys: &[String]) -> Vec<Slot> {
+/// PixPin 风格紧凑分组主栏：尊重用户在设置里拖拽调整后的顺序与显隐偏好。
+fn full_slots(keys: &[String]) -> Vec<Slot> {
     let tool = |t: Tool| Btn::Tool(index_of(t));
-    vec![
-        Slot { btn: Btn::Group(Group::Shapes), dip: GROUP_DIP, sep_after: false },
-        Slot { btn: Btn::Group(Group::Brushes), dip: GROUP_DIP, sep_after: false },
-        Slot { btn: tool(Tool::Arrow), dip: BTN_DIP, sep_after: false },
-        Slot { btn: tool(Tool::Text), dip: BTN_DIP, sep_after: false },
-        Slot { btn: tool(Tool::Number), dip: BTN_DIP, sep_after: false },
-        Slot { btn: Btn::Group(Group::Mosaic), dip: GROUP_DIP, sep_after: false },
-        Slot { btn: tool(Tool::Eraser), dip: BTN_DIP, sep_after: true },
-        Slot { btn: Btn::Undo, dip: BTN_DIP, sep_after: false },
-        Slot { btn: Btn::Redo, dip: BTN_DIP, sep_after: true },
-        Slot { btn: Btn::Scroll, dip: BTN_DIP, sep_after: false },
-        Slot { btn: Btn::Ocr, dip: BTN_DIP, sep_after: false },
-        Slot { btn: Btn::Pin, dip: BTN_DIP, sep_after: false },
-        Slot { btn: Btn::Save, dip: BTN_DIP, sep_after: false },
-        Slot { btn: Btn::Close, dip: BTN_DIP, sep_after: false },
-        Slot { btn: Btn::Copy, dip: BTN_DIP, sep_after: false },
-        Slot { btn: Btn::Group(Group::More), dip: BTN_DIP, sep_after: false },
-    ]
+    let mut out: Vec<Slot> = Vec::with_capacity(18);
+    let mut push_unique = |btn: Btn, dip: f32| {
+        if !out.iter().any(|s| s.btn == btn) {
+            out.push(Slot {
+                btn,
+                dip,
+                sep_after: false,
+            });
+        }
+    };
+    let mut has_more_item = false;
+    for k in keys {
+        match k.as_str() {
+            "rect" | "ellipse" | "spotlight" => push_unique(Btn::Group(Group::Shapes), GROUP_DIP),
+            "pen" | "highlight" => push_unique(Btn::Group(Group::Brushes), GROUP_DIP),
+            "arrow" => push_unique(tool(Tool::Arrow), BTN_DIP),
+            "text" => push_unique(tool(Tool::Text), BTN_DIP),
+            "number" => push_unique(tool(Tool::Number), BTN_DIP),
+            "mosaic" => push_unique(Btn::Group(Group::Mosaic), GROUP_DIP),
+            "eraser" => push_unique(tool(Tool::Eraser), BTN_DIP),
+            "undo" => push_unique(Btn::Undo, BTN_DIP),
+            "redo" => push_unique(Btn::Redo, BTN_DIP),
+            "scroll" => push_unique(Btn::Scroll, BTN_DIP),
+            "ocr" => push_unique(Btn::Ocr, BTN_DIP),
+            "pin" => push_unique(Btn::Pin, BTN_DIP),
+            "save" => push_unique(Btn::Save, BTN_DIP),
+            "close" => push_unique(Btn::Close, BTN_DIP),
+            "copy" => push_unique(Btn::Copy, BTN_DIP),
+            "move" | "picker" | "sticker" | "collect_emoji" | "collect_folder" => {
+                has_more_item = true;
+            }
+            _ => {}
+        }
+    }
+    // 核心兜底项：确保形状、关闭、复制、更多永远可达
+    let _ = has_more_item;
+    push_unique(Btn::Group(Group::Shapes), GROUP_DIP);
+    push_unique(Btn::Close, BTN_DIP);
+    push_unique(Btn::Copy, BTN_DIP);
+    push_unique(Btn::Group(Group::More), BTN_DIP);
+    // 在绘制区 / 历史区 / 动作区边界补细分隔线
+    let section_of = |b: Btn| -> u8 {
+        match b {
+            Btn::Group(Group::Shapes | Group::Brushes | Group::Mosaic) | Btn::Tool(_) => 0,
+            Btn::Undo | Btn::Redo => 1,
+            _ => 2,
+        }
+    };
+    for i in 0..out.len().saturating_sub(1) {
+        if section_of(out[i].btn) != section_of(out[i + 1].btn) {
+            out[i].sep_after = true;
+        }
+    }
+    out
 }
 
 /// 窄屏折叠顺序：次要功能先收起；复制 / 关闭 / 更多 / 形状组永不移除。
@@ -483,17 +522,24 @@ pub fn compute_layout(
     }
     .map(|slot_defs| {
         let label = opt_label(tool, width_px);
-        let char_w = m.px(8.0);
-        let label_w = label.chars().count() as i32 * char_w + m.px(8.0);
-        let has_mode = slot_defs
-            .iter()
-            .any(|(b, _)| !matches!(b, Btn::Slider | Btn::Opt(Opt::Color(_))));
-        let has_color = slot_defs
-            .iter()
-            .any(|(b, _)| matches!(b, Btn::Opt(Opt::Color(_))));
-        let seps_count = (if has_mode { 1 } else { 0 }) + (if has_color { 1 } else { 0 });
+        let group_of = |b: Btn| -> u8 {
+            match b {
+                Btn::Slider | Btn::Opt(Opt::Dec | Opt::Inc | Opt::ValueEdit) => 2,
+                Btn::Opt(Opt::Color(_)) => 3,
+                _ => 1,
+            }
+        };
+        let mut seps_count = 0;
+        let mut prev_g = 0u8;
+        for (b, _) in &slot_defs {
+            let g = group_of(*b);
+            if prev_g != 0 && g != prev_g {
+                seps_count += 1;
+            }
+            prev_g = g;
+        }
         let content: i32 = slot_defs.iter().map(|(_, w)| m.px(*w)).sum();
-        let ow = pad + label_w + content + seps_count * sep_w + pad;
+        let ow = pad + content + seps_count * sep_w + pad;
         let opt_h = m.px(OPT_H);
         let mut oy = by + bar_h + m.px(8.0);
         if oy + opt_h > wb - safe {
@@ -502,22 +548,14 @@ pub fn compute_layout(
         oy = oy.clamp(wt + safe, (wb - opt_h - safe).max(wt + safe));
         let ox_min = wl + safe;
         let ox_max = (wr - ow - safe).max(ox_min);
-        // 相对主条居中，夹在工作区内
         let centered = bx + (bw - ow) / 2;
         let ox = centered.clamp(ox_min, ox_max);
         let outer = (ox, oy, ox + ow, oy + opt_h);
         let mut items = Vec::with_capacity(slot_defs.len());
         let mut x = ox + pad;
-        let mut label_rect = (x, oy, x + label_w, oy + opt_h);
-        let _ = &mut label_rect;
-        x += label_w;
-        let mut prev_group = 0u8; // 1=mode, 2=slider, 3=color
+        let mut prev_group = 0u8;
         for (btn, w) in slot_defs {
-            let group = match btn {
-                Btn::Slider => 2,
-                Btn::Opt(Opt::Color(_)) => 3,
-                _ => 1,
-            };
+            let group = group_of(btn);
             if prev_group != 0 && group != prev_group {
                 x += sep_w;
             }
@@ -529,7 +567,7 @@ pub fn compute_layout(
         OptRow {
             outer: (ox, outer.1, x + pad, outer.3),
             items,
-            label: Some((label_rect, label)),
+            label: Some(((ox, oy, ox, oy), label)),
         }
     });
 
@@ -549,6 +587,9 @@ fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
             let mut slots = vec![
                 (Btn::Opt(Opt::ShapeHollow), 44.0),
                 (Btn::Opt(Opt::ShapeFilled), 44.0),
+                (Btn::Opt(Opt::Dec), 32.0),
+                (Btn::Opt(Opt::ValueEdit), 54.0),
+                (Btn::Opt(Opt::Inc), 32.0),
                 (Btn::Slider, 52.0),
             ];
             for i in 0..PALETTE.len() {
@@ -557,23 +598,34 @@ fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
             Some(slots)
         }
         Tool::Arrow | Tool::Pen | Tool::Highlight | Tool::Text | Tool::Number => {
-            let mut slots = vec![(Btn::Slider, 52.0)];
+            let mut slots = vec![
+                (Btn::Opt(Opt::Dec), 32.0),
+                (Btn::Opt(Opt::ValueEdit), 60.0),
+                (Btn::Opt(Opt::Inc), 32.0),
+                (Btn::Slider, 52.0),
+            ];
             for i in 0..PALETTE.len() {
                 slots.push((Btn::Opt(Opt::Color(i)), 32.0));
             }
             Some(slots)
         }
-        // 马赛克 / 模糊：只提供模式切换与强度滑杆，绝不显示颜色选择器
+        // 马赛克 / 模糊：只提供模式切换、步进/直接输入与强度滑杆，绝不显示颜色选择器
         Tool::Mosaic => Some(vec![
             (Btn::Opt(Opt::MosaicPixel), 50.0),
             (Btn::Opt(Opt::MosaicBlur), 46.0),
-            (Btn::Slider, 64.0),
+            (Btn::Opt(Opt::Dec), 32.0),
+            (Btn::Opt(Opt::ValueEdit), 56.0),
+            (Btn::Opt(Opt::Inc), 32.0),
+            (Btn::Slider, 56.0),
         ]),
-        // 聚光灯：只提供形状切换与压暗强度滑杆，不显示颜色选择器
+        // 聚光灯：只提供形状切换、步进/直接输入与压暗强度滑杆，不显示颜色选择器
         Tool::Spotlight => Some(vec![
             (Btn::Opt(Opt::SpotRect), 46.0),
             (Btn::Opt(Opt::SpotEllipse), 46.0),
-            (Btn::Slider, 64.0),
+            (Btn::Opt(Opt::Dec), 32.0),
+            (Btn::Opt(Opt::ValueEdit), 56.0),
+            (Btn::Opt(Opt::Inc), 32.0),
+            (Btn::Slider, 56.0),
         ]),
         Tool::Move | Tool::Picker | Tool::Sticker | Tool::Eraser => None,
     }
@@ -751,9 +803,9 @@ pub fn build(app: &App) -> Option<Draw> {
     let m = Metrics::new(bar.scale);
     let radius_btn = m.px(7.0);
     let radius_surface = m.px(12.0);
-    let glyph_size = m.px(Metrics::ICON);
-    let glyph_small = m.px(Metrics::ICON_SMALL);
-    if std::env::var("MYCO_BAR_DEBUG").is_ok() {
+    let glyph_size = m.px(Metrics::ICON + 1.5);
+    let glyph_small = m.px(Metrics::ICON_SMALL + 1.0);
+    if std::env::var("CLIPPIN_BAR_DEBUG").is_ok() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let mut line = format!(
@@ -1017,19 +1069,11 @@ pub fn build(app: &App) -> Option<Draw> {
     if let Some(row) = &bar.opts {
         let r_o = row.outer;
         widget_box(&mut d, r_o, radius_surface - 1, 12);
-        if let Some((lr, label)) = &row.label {
-            d.texts.push(Text {
-                rect: *lr,
-                body: label.clone(),
-                size: m.px(12.5),
-                rgb: FG_DIM,
-            });
-        }
-        // 模式按钮、滑杆、色点之间的分隔竖线
+        // 模式按钮、数值/滑杆、色点之间的分隔竖线
         let mut prev_group = 0u8;
         for (btn, r) in &row.items {
             let group = match btn {
-                Btn::Slider => 2,
+                Btn::Slider | Btn::Opt(Opt::Dec | Opt::Inc | Opt::ValueEdit) => 2,
                 Btn::Opt(Opt::Color(_)) => 3,
                 _ => 1,
             };
@@ -1048,6 +1092,43 @@ pub fn build(app: &App) -> Option<Draw> {
             let hovered = app.hover == Some(*btn);
             let c = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
             match btn {
+                Btn::Opt(Opt::Dec) => {
+                    let pill = (r.0 + m.px(3.0), r.1 + m.px(5.0), r.2 - m.px(3.0), r.3 - m.px(5.0));
+                    if hovered {
+                        d.tint(pill, m.px(6.0), [0, 0, 0], 14);
+                    }
+                    d.glyph(ico::DASH, pill, m.px(14.0), if hovered { ACCENT } else { FG });
+                }
+                Btn::Opt(Opt::Inc) => {
+                    let pill = (r.0 + m.px(3.0), r.1 + m.px(5.0), r.2 - m.px(3.0), r.3 - m.px(5.0));
+                    if hovered {
+                        d.tint(pill, m.px(6.0), [0, 0, 0], 14);
+                    }
+                    d.glyph(ico::PLUS, pill, m.px(14.0), if hovered { ACCENT } else { FG });
+                }
+                Btn::Opt(Opt::ValueEdit) => {
+                    let editing = app.size_edit.is_some();
+                    let pill = (r.0 + m.px(1.0), r.1 + m.px(5.0), r.2 - m.px(1.0), r.3 - m.px(5.0));
+                    let border_col = if editing || hovered { ACCENT } else { BORDER };
+                    d.tint(pill, m.px(6.0), border_col, 255);
+                    d.tint(
+                        shrink(pill, 1),
+                        m.px(5.0),
+                        if editing { SELECTED_FILL } else { CARD },
+                        255,
+                    );
+                    let body = if let Some(buf) = &app.size_edit {
+                        format!("{buf}|")
+                    } else {
+                        opt_label(app.tool, app.width_px)
+                    };
+                    d.texts.push(Text {
+                        rect: pill,
+                        body,
+                        size: m.px(12.0),
+                        rgb: if editing || hovered { ACCENT } else { FG },
+                    });
+                }
                 Btn::Opt(
                     mode @ (Opt::ShapeHollow
                     | Opt::ShapeFilled
@@ -1113,7 +1194,7 @@ pub fn build(app: &App) -> Option<Draw> {
                         // 选中色点：白色对勾（参考图蓝点里的 ✓）
                         let ck = m.px(8.0);
                         d.glyph(
-                            pickboard_ui_kit::IconId::Check.code(),
+                            clippin_ui_kit::IconId::Check.code(),
                             (c.0 - ck, c.1 - ck, c.0 + ck, c.1 + ck),
                             m.px(12.0),
                             [255, 255, 255],
@@ -1303,7 +1384,7 @@ mod tests {
         tool: Tool,
         popup: Option<Group>,
     ) -> Bar {
-        let keys: Vec<String> = myco_core::config::TOOLBAR_ITEM_KEYS
+        let keys: Vec<String> = clippin_core::config::TOOLBAR_ITEM_KEYS
             .iter()
             .map(|s| (*s).to_string())
             .collect();
@@ -1444,10 +1525,22 @@ mod tests {
             .items
             .iter()
             .any(|(b, _)| matches!(b, Btn::Opt(Opt::Color(0)))));
+        assert!(row
+            .items
+            .iter()
+            .any(|(b, _)| matches!(b, Btn::Opt(Opt::ValueEdit))));
+        assert!(row
+            .items
+            .iter()
+            .any(|(b, _)| matches!(b, Btn::Opt(Opt::Dec))));
+        assert!(row
+            .items
+            .iter()
+            .any(|(b, _)| matches!(b, Btn::Opt(Opt::Inc))));
         assert_eq!(
             row.items
                 .iter()
-                .filter(|(b, _)| matches!(b, Btn::Opt(_)))
+                .filter(|(b, _)| matches!(b, Btn::Opt(Opt::Color(_))))
                 .count(),
             5
         );
@@ -1545,13 +1638,13 @@ mod tests {
 
     #[test]
     fn toolbar_gdi_font_family_matches_ui_kit() {
-        assert_eq!(glass::FAMILY, pickboard_ui_kit::ICON_FAMILY);
-        assert_eq!(glass::BYTES, pickboard_ui_kit::ICON_FONT);
+        assert_eq!(glass::FAMILY, clippin_ui_kit::ICON_FAMILY);
+        assert_eq!(glass::BYTES, clippin_ui_kit::ICON_FONT);
         // 码位两端映射相同：工具栏 ico 别名来自 IconId
-        assert_eq!(ico::GRIP, pickboard_ui_kit::IconId::Grip.code());
+        assert_eq!(ico::GRIP, clippin_ui_kit::IconId::Grip.code());
         assert_eq!(
-            pickboard_ui_kit::IconId::from_code(ico::SQUARE),
-            Some(pickboard_ui_kit::IconId::Rect)
+            clippin_ui_kit::IconId::from_code(ico::SQUARE),
+            Some(clippin_ui_kit::IconId::Rect)
         );
         // 主按钮/关闭使用规范动作表图形，不混用字符星号
         assert!(Btn::Copy.tip().chars().next().is_some());
@@ -1599,7 +1692,7 @@ mod tests {
             ReleaseDC(std::ptr::null_mut(), hdc);
             assert_eq!(
                 got,
-                pickboard_ui_kit::ICON_FAMILY,
+                clippin_ui_kit::ICON_FAMILY,
                 "GDI face mismatch: {got:?}"
             );
         }

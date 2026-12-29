@@ -1,14 +1,14 @@
 [package]
-name = "myco-daemon"
+name = "clippin-daemon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "myco-daemon"
+name = "clippin-daemon"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-myco-core.workspace = true
+clippin-core.workspace = true
 windows-sys.workspace = true

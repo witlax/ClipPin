@@ -5,7 +5,7 @@
 //! cargo run -q --release --example db_dump -- 20
 //! ```
 
-use myco_core::{db::Store, paths};
+use clippin_core::{db::Store, paths};
 
 fn main() -> anyhow::Result<()> {
     let limit = std::env::args()

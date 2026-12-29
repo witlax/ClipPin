@@ -1,4 +1,4 @@
-//! Semantic icon ids backed by the embedded `PickBoard Icons` font.
+//! Semantic icon ids backed by the embedded `ClipPin Icons` font.
 //!
 //! Every action maps to exactly one [`IconId`]. The generated manifest
 //! (`src/generated.rs`) is produced by `tools/icons/build_font.py` together
@@ -234,10 +234,10 @@ mod icons_tests {
         assert_eq!(ICON_FONT.len(), ICON_FONT_BYTES_LEN);
         assert_eq!(font_fnv1a64(ICON_FONT), ICON_FONT_FNV1A64);
         assert_eq!(ICON_FONT_SHA256.len(), 64);
-        assert!(ICON_SET_VERSION.starts_with("pickboard-icon-set "));
+        assert!(ICON_SET_VERSION.starts_with("clippin-icon-set "));
         // TrueType sfnt magic.
         assert_eq!(&ICON_FONT[0..4], &[0x00, 0x01, 0x00, 0x00]);
-        assert_eq!(FAMILY, "PickBoard Icons");
+        assert_eq!(FAMILY, "ClipPin Icons");
         assert!(
             contains_utf16be(ICON_FONT, FAMILY),
             "family name must be present in the name table"

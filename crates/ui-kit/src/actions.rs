@@ -2,7 +2,7 @@
 //!
 //! Same action => same Chinese name, same [`IconId`] and same tooltip text in
 //! every surface. The table is data only; keyboard/mouse resolution lives in
-//! `myco_core::shot_actions` (core cannot depend on this crate because the
+//! `clippin_core::shot_actions` (core cannot depend on this crate because the
 //! daemon must stay free of UI crates).
 
 use crate::icons::IconId;

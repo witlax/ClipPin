@@ -1,4 +1,4 @@
-# PickBoard 0.2.0 工程重构与统一交互实施方案
+# ClipPin 0.2.0 工程重构与统一交互实施方案
 
 2026-12-15 · Windows 优先 · 0.2.0 单轮交付（000/002a/002/003/004/005）已通过自动门禁；0.3.0 的 006/007 已交付并通过自动门禁
 
@@ -6,7 +6,7 @@
 
 延续 Rust、Win32、SQLite、按需进程和现有 egui/GDI 分工。先守住历史记录和剪贴板，再优化热键延迟；视觉样板可同步评审，行为变更需等回归基线完成。真正要统一的是一项操作的名称、图形、快捷键、反馈和失败处理，不是让每个窗口都长得一样。
 
-独立基线 `2d2f3aa`。001 在 `work-001` 已验收；002 第 1 步（清理保护）与 000/002a/002/003/004/005 在 `work-002` 单轮完成并通过 `PickBoard-dev\plan-v2\gates.json` 自动门禁（范围、测试下限、负向检查、公共构建/测试、诊断棘轮、性能阈值/不回归对比），状态见 `plan-v2/STATUS.md` 与各 `reports/<id>.json`。目标阈值修订与原始性能数据见 `plan-v2/PLAN.md` §4.3、`plans/000-perf.md` 与 `target/perf/*.json`。
+独立基线 `2d2f3aa`。001 在 `work-001` 已验收；002 第 1 步（清理保护）与 000/002a/002/003/004/005 在 `work-002` 单轮完成并通过 `ClipPin-dev\plan-v2\gates.json` 自动门禁（范围、测试下限、负向检查、公共构建/测试、诊断棘轮、性能阈值/不回归对比），状态见 `plan-v2/STATUS.md` 与各 `reports/<id>.json`。目标阈值修订与原始性能数据见 `plan-v2/PLAN.md` §4.3、`plans/000-perf.md` 与 `target/perf/*.json`。
 
 |编号与本地文件|交付结果|优先级|前置|状态|
 |---|---|---|---|---|
@@ -16,7 +16,7 @@
 |[003-config.md](003-config.md)|设置即时生效，写入失败可恢复|P0|依赖 001、002|DONE：config_io_ 5、config_apply_ 7、settings_live_ 5、面板无直接配置写入，门禁 11/11|
 |[004-privacy.md](004-privacy.md)|尊重历史排除意图，避免误粘贴和临时图残留|P0|依赖 002、003|DONE：privacy_ 7、paste_ 7、echo_ 4、temp_image_ 6、ocr+overlay 检查，门禁 12/12|
 |[005-images.md](005-images.md)|缩短热键等待，合并截图与剪贴板图片处理|P1|依赖 002、003、004|DONE：image_queue_ 6、image_flow_ 7、export_ 6、图片对比与性能阈值通过，门禁 14/14|
-|[006-design.md](006-design.md)|统一 PickBoard 的视觉语言、图标和六个交互表面|P1|依赖 001；历史筛选接 002，设置落地接 003|DONE（0.3.0 含参考图视觉修订）：tokens_ 9（含 48 格矩阵）、icons_ 4、toolbar_ 9（含 GDI family 实测、滑杆）、view_ 7；ui-kit 为第 9 个包，daemon 树无 UI 依赖；图标因离线改用自绘字形集（记录见 006-design.md 与 tools/icons/README.md）|
+|[006-design.md](006-design.md)|统一 ClipPin 的视觉语言、图标和六个交互表面|P1|依赖 001；历史筛选接 002，设置落地接 003|DONE（0.3.0 含参考图视觉修订）：tokens_ 9（含 48 格矩阵）、icons_ 4、toolbar_ 9（含 GDI family 实测、滑杆）、view_ 7；ui-kit 为第 9 个包，daemon 树无 UI 依赖；图标因离线改用自绘字形集（记录见 006-design.md 与 tools/icons/README.md）|
 |[007-capture.md](007-capture.md)|让快捷键、鼠标、工具栏使用同一套截图动作|P1|依赖 003、005、006|DONE（0.3.0）：shot_profile_ 14、selection_ 15、interaction_ 23（模块筛选，含 12 个 interaction_ 用例）、finish_action_ 11、shot_bindings_ 4；旧配置按 legacy 迁移保留自定义键，新装 quick；人工多屏/IME/取消另存项待发布前实机验收（见 007-capture.md）|
 
 ## 分批验收
