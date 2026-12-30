@@ -134,6 +134,8 @@ pub struct SettingsState {
     pub scheme_preview: Option<SwitchPlan>,
     /// 截图工具栏拖拽排序：正在拖动的行下标（对应设置页当前展示顺序）。
     drag_toolbar: Option<usize>,
+    /// 剪贴板截图显示信息拖拽排序：正在拖动的行下标。
+    drag_info_field: Option<usize>,
     /// 本机已安装的全部 Windows 字体缓存（首次进截图设置时枚举）。
     system_fonts: Option<Vec<String>>,
     /// 本地字体搜索过滤关键词。
@@ -167,6 +169,7 @@ impl SettingsState {
             rec_start: None,
             scheme_preview: None,
             drag_toolbar: None,
+            drag_info_field: None,
             system_fonts: None,
             font_filter: String::new(),
             bg_preview_tex: None,
@@ -299,7 +302,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut SettingsState) {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_width((content_w - 10.0).max(260.0));
+                    let inner_scroll_w = (content_w - 14.0).max(280.0);
+                    ui.set_min_width(inner_scroll_w);
+                    ui.set_max_width(inner_scroll_w);
                     ui.spacing_mut().item_spacing.y = 12.0;
                     match state.tab {
                         Tab::General => general(ui, state),
@@ -726,11 +731,15 @@ fn fluent_toggle(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
     resp
 }
 
-/// Fluent 分组卡片：外部小标题 + 独立圆角白卡/深卡。
+/// Fluent 分组卡片：外部小标题 + 独立圆角白卡/深卡（严格锁定卡片宽度，绝不向右溢出）。
 fn card_group(ui: &mut egui::Ui, icon: char, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     let p = theme::current(ui);
     let size = icons::current_size(ui);
+    let outer_w = ui.available_width().max(260.0);
+    let inner_w = (outer_w - 30.0).max(220.0);
     ui.vertical(|ui| {
+        ui.set_min_width(outer_w);
+        ui.set_max_width(outer_w);
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal(|ui| {
             ui.add_space(2.0);
@@ -743,7 +752,8 @@ fn card_group(ui: &mut egui::Ui, icon: char, title: &str, add: impl FnOnce(&mut 
             .corner_radius(10)
             .inner_margin(egui::Margin::symmetric(14, 12))
             .show(ui, |ui| {
-                ui.set_width((ui.available_width()).max(200.0));
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 add(ui);
             });
@@ -758,45 +768,79 @@ fn row_divider(ui: &mut egui::Ui) {
     ui.painter().rect_filled(rect, 0.0, p.line);
 }
 
-/// 开关型设置行：左侧标题+说明，右侧 Fluent Toggle。
+/// 开关型设置行：左侧标题+自动换行说明，右侧固定宽 Fluent Toggle，严格右对齐。
 fn toggle_row(ui: &mut egui::Ui, title: &str, desc: &str, value: &mut bool) -> egui::Response {
     let p = theme::current(ui);
+    let row_w = ui.available_width().max(220.0);
+    let right_w = 46.0;
+    let left_w = (row_w - right_w - 12.0).max(120.0);
     let mut toggle_resp = None;
     ui.horizontal(|ui| {
-        let text_w = (ui.available_width() - 56.0).max(120.0);
+        ui.set_min_width(row_w);
+        ui.set_max_width(row_w);
         ui.allocate_ui_with_layout(
-            egui::vec2(text_w, 0.0),
+            egui::vec2(left_w, 0.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
+                ui.set_max_width(left_w);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(egui::RichText::new(title).color(p.text));
+                ui.add(egui::Label::new(egui::RichText::new(title).color(p.text)).wrap());
                 if !desc.is_empty() {
-                    ui.label(egui::RichText::new(desc).small().color(p.weak));
+                    ui.add(egui::Label::new(egui::RichText::new(desc).small().color(p.weak)).wrap());
                 }
             },
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            toggle_resp = Some(fluent_toggle(ui, value));
-        });
+        ui.allocate_ui_with_layout(
+            egui::vec2(right_w, 0.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                toggle_resp = Some(fluent_toggle(ui, value));
+            },
+        );
     });
     toggle_resp.expect("toggle_row always renders fluent_toggle")
 }
 
-/// 控件型设置行：左侧标题+说明，右侧控件。
-fn control_row(ui: &mut egui::Ui, title: &str, desc: &str, add: impl FnOnce(&mut egui::Ui)) {
+/// 控件型设置行：严格双栏定宽分配（左侧自动换行、右侧精准靠右对齐，绝不撑破或越界）。
+fn control_row_w(
+    ui: &mut egui::Ui,
+    title: &str,
+    desc: &str,
+    right_w: f32,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     let p = theme::current(ui);
+    let row_w = ui.available_width().max(220.0);
+    let rw = right_w.min((row_w * 0.62).max(120.0));
+    let left_w = (row_w - rw - 14.0).max(110.0);
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(egui::RichText::new(title).color(p.text));
-            if !desc.is_empty() {
-                ui.label(egui::RichText::new(desc).small().color(p.weak));
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            add(ui);
-        });
+        ui.set_min_width(row_w);
+        ui.set_max_width(row_w);
+        ui.allocate_ui_with_layout(
+            egui::vec2(left_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_max_width(left_w);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(egui::Label::new(egui::RichText::new(title).color(p.text)).wrap());
+                if !desc.is_empty() {
+                    ui.add(egui::Label::new(egui::RichText::new(desc).small().color(p.weak)).wrap());
+                }
+            },
+        );
+        ui.allocate_ui_with_layout(
+            egui::vec2(rw, 0.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                add(ui);
+            },
+        );
     });
+}
+
+/// 默认控件型设置行（适配 154px 统一 NumberBox 及标准紧凑控件）。
+fn control_row(ui: &mut egui::Ui, title: &str, desc: &str, add: impl FnOnce(&mut egui::Ui)) {
+    control_row_w(ui, title, desc, 160.0, add);
 }
 
 /// 分段胶囊选择器（主题 / 格式等互斥选项）。
@@ -844,7 +888,11 @@ fn segmented_pills(
         });
 }
 
-/// Fluent NumberBox 统一数值修改框（`−` `[ 可直接输入 ]` `+`，无拖动条，视觉整齐利落）。
+/// Fluent NumberBox 统一固定宽度（148px）数值修改框（`−` `[ 可直接输入 ]` `+`），
+/// 每一行右对齐严丝合缝，绝不拉宽撑破父容器。
+const NUMBER_BOX_INNER_W: f32 = 142.0;
+const NUMBER_BOX_FIELD_W: f32 = 86.0;
+
 fn stepper_frame(ui: &mut egui::Ui, p: &theme::Palette, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(p.bg)
@@ -852,10 +900,16 @@ fn stepper_frame(ui: &mut egui::Ui, p: &theme::Palette, add: impl FnOnce(&mut eg
         .corner_radius(7)
         .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                add(ui);
-            });
+            ui.allocate_ui_with_layout(
+                egui::vec2(NUMBER_BOX_INNER_W, 24.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(NUMBER_BOX_INNER_W);
+                    ui.set_max_width(NUMBER_BOX_INNER_W);
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    add(ui);
+                },
+            );
         });
 }
 
@@ -865,7 +919,7 @@ fn stepper_btn(ui: &mut egui::Ui, p: &theme::Palette, symbol: &str) -> bool {
             .fill(p.card)
             .stroke(egui::Stroke::NONE)
             .corner_radius(5.0)
-            .min_size(egui::vec2(24.0, 24.0)),
+            .min_size(egui::vec2(26.0, 24.0)),
     )
     .clicked()
 }
@@ -884,7 +938,7 @@ fn number_box_f32(
             *value = (*value - step).clamp(*range.start(), *range.end());
         }
         ui.add_sized(
-            [74.0, 24.0],
+            [NUMBER_BOX_FIELD_W, 24.0],
             egui::DragValue::new(value)
                 .range(range.clone())
                 .speed(step * 0.5)
@@ -912,7 +966,7 @@ fn number_box_u32(
             *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
         }
         ui.add_sized(
-            [82.0, 24.0],
+            [NUMBER_BOX_FIELD_W, 24.0],
             egui::DragValue::new(value)
                 .range(range.clone())
                 .speed(step.max(1) as f64 * 0.25)
@@ -939,7 +993,7 @@ fn number_box_u8(
             *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
         }
         ui.add_sized(
-            [74.0, 24.0],
+            [NUMBER_BOX_FIELD_W, 24.0],
             egui::DragValue::new(value)
                 .range(range.clone())
                 .speed(1.0)
@@ -966,7 +1020,7 @@ fn number_box_usize(
             *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
         }
         ui.add_sized(
-            [86.0, 24.0],
+            [NUMBER_BOX_FIELD_W, 24.0],
             egui::DragValue::new(value)
                 .range(range.clone())
                 .speed(step.max(1) as f64 * 0.25)
@@ -993,7 +1047,7 @@ fn number_box_i64(
             *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
         }
         ui.add_sized(
-            [82.0, 24.0],
+            [NUMBER_BOX_FIELD_W, 24.0],
             egui::DragValue::new(value)
                 .range(range.clone())
                 .speed(1.0)
@@ -1017,10 +1071,11 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
     let p = theme::current(ui);
     card_group(ui, icons::PALETTE, "外观与显示", |ui| {
-        control_row(
+        control_row_w(
             ui,
             "主题模式",
             "浅色贴近 Win11 开始菜单观感，深色自动压暗所有窗口",
+            246.0,
             |ui| {
                 segmented_pills(
                     ui,
@@ -1054,10 +1109,11 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
 
     card_group(ui, icons::IMAGE, "主题色与剪贴板背景", |ui| {
         // 1. 主题强调色
-        control_row(
+        control_row_w(
             ui,
             "主题强调色",
             "影响按钮、激活分类、选中指示条与开关的高亮主色",
+            274.0,
             |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -1119,10 +1175,11 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
         row_divider(ui);
 
         // 3. 剪贴板自定义纯色背景
-        control_row(
+        control_row_w(
             ui,
             "剪贴板纯色背景",
             "自定义面板底色，系统会自动适配文字明暗保证清晰对比度",
+            274.0,
             |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -1498,7 +1555,7 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
     card_group(ui, icons::TOOLS, "工具栏功能顺序（支持拖拽排序）", |ui| {
         hint(
             ui,
-            "按住左侧 ⋮⋮ 握把上下拖动即可调整截图工具栏顺序，右侧开关控制显示/隐藏（仍保留 ↑↓ 微调）。",
+            "按住左侧拖拽握把上下拖动即可调整截图工具栏顺序，右侧开关控制显示/隐藏（仍保留 ↑↓ 微调）。",
         );
         let enabled = state.draft.toolbar_items();
         let mut order = enabled.clone();
@@ -1760,13 +1817,14 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
     });
 
     card_group(ui, icons::FILE_IMAGE, "命名与格式", |ui| {
-        control_row(
+        control_row_w(
             ui,
             "文件名模板",
             "可用占位：{date} {time} {w} {h}",
+            224.0,
             |ui| {
                 ui.add_sized(
-                    [230.0, 28.0],
+                    [220.0, 28.0],
                     egui::TextEdit::singleline(&mut state.draft.save_filename)
                         .hint_text("clippin_{date}_{time}"),
                 );
@@ -1783,10 +1841,11 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
 
         row_divider(ui);
 
-        control_row(
+        control_row_w(
             ui,
             "默认图像格式",
             "普通截图推荐无损 PNG；长截图与照片可用 JPG 节省体积",
+            210.0,
             |ui| {
                 segmented_pills(
                     ui,
@@ -1810,11 +1869,12 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
 
 fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
     let p = theme::current(ui);
-    card_group(ui, icons::IMAGE, "展示与悬浮放大预览", |ui| {
-        control_row(
+    card_group(ui, icons::IMAGE, "悬浮放大预览", |ui| {
+        control_row_w(
             ui,
             "悬浮放大预览触发方式",
             "支持高清放大图片与完整长文本，不抢焦点、不关闭剪贴板",
+            312.0,
             |ui| {
                 segmented_pills(
                     ui,
@@ -1829,59 +1889,244 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
                 );
             },
         );
-        row_divider(ui);
-        let mut selected = state.draft.image_info_list();
+    });
+
+    card_group(ui, icons::TOOLS, "截图条目显示信息（拖拽排序 · 开启 2~3 项）", |ui| {
+        let enabled = state.draft.image_info_list();
+        let hdr_w = ui.available_width().max(220.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("截图条目显示信息（多选 2~3 项）").color(p.text));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(format!("已选 {} / 3 项", selected.len()))
-                        .small()
-                        .color(p.accent),
-                );
-            });
+            ui.set_min_width(hdr_w);
+            ui.set_max_width(hdr_w);
+            let txt_w = (hdr_w - 86.0).max(120.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(txt_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(txt_w);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "按住左侧拖拽握把调整显示顺序，右侧开关控制显隐（前 2 项显示在标题，第 3 项显示在副标题）。",
+                            )
+                            .small()
+                            .color(p.weak),
+                        )
+                        .wrap(),
+                    );
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(76.0, 0.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    egui::Frame::new()
+                        .fill(p.sel)
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(format!("已选 {} / 3", enabled.len()))
+                                    .small()
+                                    .strong()
+                                    .color(p.accent),
+                            );
+                        });
+                },
+            );
         });
-        hint(
-            ui,
-            "勾选 2 或 3 项信息组合展示在剪贴板列表标题与副标题中；每日自动编号按当天顺序显示「截图1、截图2…」。",
-        );
-        const INFO_OPTS: [(&str, &str); 6] = [
-            ("daily_seq", "每日自动编号 (截图1/2…)"),
-            ("time", "截图时间 (14:23:05)"),
-            ("dims", "分辨率尺寸 (1,920×1,080)"),
-            ("source", "来源应用 (Chrome / 微信)"),
-            ("size", "文件体积 (142 KB)"),
-            ("ratio", "画幅比例 (16:9)"),
-        ];
-        let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(14.0, 6.0);
-            for (key, label) in INFO_OPTS {
-                let is_on = selected.iter().any(|k| k == key);
-                let mut checked = is_on;
-                let can_toggle = if is_on {
-                    selected.len() > 2
+
+        let mut order = enabled.clone();
+        for key in clippin_core::config::IMAGE_INFO_FIELD_KEYS {
+            if !order.iter().any(|k| k == key) {
+                order.push(key.to_owned());
+            }
+        }
+        let field_meta = |k: &str| -> (&'static str, &'static str) {
+            match k {
+                "daily_seq" => ("每日自动编号", "按每天截图顺序显示「截图1、截图2…」"),
+                "time" => ("截图时间", "精确到秒（14:23:05 / 跨天含日期）"),
+                "dims" => ("分辨率尺寸", "显示宽高像素（1,920×1,080）"),
+                "source" => ("来源应用", "记录截图时前景窗口名称（Chrome / 微信）"),
+                "size" => ("文件体积", "显示图片占用大小（186 KB）"),
+                "ratio" => ("画幅比例", "常见标准比例（16:9 / 4:3 / 1:1）"),
+                _ => ("未知字段", ""),
+            }
+        };
+
+        let mut changed_fields: Option<Vec<String>> = None;
+        let pointer_y = ui.ctx().input(|i| i.pointer.interact_pos().map(|pos| pos.y));
+        let pointer_down = ui.ctx().input(|i| i.pointer.primary_down());
+        let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(order.len());
+        let mut target_slot: Option<usize> = None;
+
+        for (idx_row, key) in order.iter().enumerate() {
+            if idx_row > 0 {
+                row_divider(ui);
+            }
+            let on = enabled.iter().any(|k| k == key);
+            let mut flag = on;
+            let can_toggle = if on {
+                enabled.len() > 2
+            } else {
+                enabled.len() < 3
+            };
+            let (title, sub) = field_meta(key);
+            let is_dragging = state.drag_info_field == Some(idx_row);
+
+            let row_frame = egui::Frame::new()
+                .fill(if is_dragging {
+                    p.sel
                 } else {
-                    selected.len() < 3
-                };
-                ui.add_enabled_ui(can_toggle, |ui| {
-                    if ui.checkbox(&mut checked, label).changed() {
-                        if checked && !is_on && selected.len() < 3 {
-                            selected.push(key.to_owned());
-                            changed = true;
-                        } else if !checked && is_on && selected.len() > 2 {
-                            selected.retain(|k| k != key);
-                            changed = true;
+                    egui::Color32::TRANSPARENT
+                })
+                .stroke(if is_dragging {
+                    egui::Stroke::new(1.0, p.accent)
+                } else {
+                    egui::Stroke::NONE
+                })
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(6, 4));
+            let inner = row_frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (grip_rect, grip_resp) =
+                        ui.allocate_exact_size(egui::vec2(22.0, 24.0), egui::Sense::drag());
+                    ui.painter().text(
+                        grip_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        clippin_ui_kit::IconId::Grip.code().to_string(),
+                        icons::font(16.0),
+                        if is_dragging || grip_resp.hovered() {
+                            p.accent
+                        } else {
+                            p.weak
+                        },
+                    );
+                    let label_resp = ui.add(
+                        egui::Label::new(egui::RichText::new(title).color(if on {
+                            p.text
+                        } else {
+                            p.weak
+                        }))
+                        .sense(egui::Sense::drag()),
+                    );
+                    ui.label(egui::RichText::new(sub).small().color(p.weak));
+                    if grip_resp.hovered() || label_resp.hovered() {
+                        ui.ctx().set_cursor_icon(if is_dragging {
+                            egui::CursorIcon::Grabbing
+                        } else {
+                            egui::CursorIcon::Grab
+                        });
+                    }
+                    if grip_resp.drag_started() || label_resp.drag_started() {
+                        state.drag_info_field = Some(idx_row);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(can_toggle, |ui| {
+                            if fluent_toggle(ui, &mut flag).changed() {
+                                let mut next_enabled = enabled.clone();
+                                if flag && next_enabled.len() < 3 {
+                                    if !next_enabled.iter().any(|k| k == key) {
+                                        next_enabled.push(key.clone());
+                                    }
+                                    changed_fields = Some(next_enabled);
+                                } else if !flag && next_enabled.len() > 2 {
+                                    next_enabled.retain(|k| k != key);
+                                    changed_fields = Some(next_enabled);
+                                }
+                            }
+                        });
+                        let enabled_idx = enabled.iter().position(|k| k == key);
+                        if ui
+                            .add_enabled(
+                                enabled_idx.is_some_and(|idx| idx + 1 < enabled.len()),
+                                egui::Button::new("↓").frame(false),
+                            )
+                            .clicked()
+                        {
+                            if let Some(idx) = enabled_idx {
+                                let mut r = enabled.clone();
+                                r.swap(idx, idx + 1);
+                                changed_fields = Some(r);
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                enabled_idx.is_some_and(|idx| idx > 0),
+                                egui::Button::new("↑").frame(false),
+                            )
+                            .clicked()
+                        {
+                            if let Some(idx) = enabled_idx {
+                                let mut r = enabled.clone();
+                                r.swap(idx - 1, idx);
+                                changed_fields = Some(r);
+                            }
+                        }
+                    });
+                });
+            });
+            row_rects.push(inner.response.rect);
+        }
+
+        if let Some(from_idx) = state.drag_info_field {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if let Some(py) = pointer_y {
+                let mut slot = row_rects.len();
+                for (i, r) in row_rects.iter().enumerate() {
+                    if py < r.center().y {
+                        slot = i;
+                        break;
+                    }
+                }
+                target_slot = Some(slot);
+                if !row_rects.is_empty() {
+                    let y_line = if slot < row_rects.len() {
+                        row_rects[slot].top() - 1.0
+                    } else {
+                        row_rects[row_rects.len() - 1].bottom() + 1.0
+                    };
+                    let x0 = row_rects[0].left();
+                    let x1 = row_rects[0].right();
+                    ui.painter().line_segment(
+                        [egui::pos2(x0, y_line), egui::pos2(x1, y_line)],
+                        egui::Stroke::new(2.5, p.accent),
+                    );
+                    ui.painter()
+                        .circle_filled(egui::pos2(x0 + 3.0, y_line), 3.5, p.accent);
+                }
+            }
+            if !pointer_down {
+                if let Some(slot) = target_slot {
+                    if from_idx < order.len() {
+                        let moved = order.remove(from_idx);
+                        let insert_at = if slot > from_idx {
+                            (slot - 1).min(order.len())
+                        } else {
+                            slot.min(order.len())
+                        };
+                        order.insert(insert_at, moved);
+                        let next_enabled: Vec<String> = order
+                            .iter()
+                            .filter(|k| enabled.iter().any(|e| e == *k))
+                            .cloned()
+                            .collect();
+                        if next_enabled != enabled {
+                            changed_fields = Some(next_enabled);
                         }
                     }
-                });
+                }
+                state.drag_info_field = None;
             }
-        });
-        if changed {
-            state.draft.set_image_info_list(&selected);
         }
-        // 实时效果预览
-        let sample_parts: Vec<&str> = selected
+
+        if let Some(next_list) = changed_fields {
+            state.draft.set_image_info_list(&next_list);
+        }
+
+        row_divider(ui);
+        let active_now = state.draft.image_info_list();
+        let sample_parts: Vec<&str> = active_now
             .iter()
             .map(|k| match k.as_str() {
                 "daily_seq" => "截图3",
@@ -1900,7 +2145,18 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         sub_parts.push("PNG");
         sub_parts.push("刚刚");
         let preview_sub = sub_parts.join(" · ");
-        hint(ui, &format!("预览效果：{preview_title}   |   {preview_sub}"));
+        egui::Frame::new()
+            .fill(p.bg)
+            .stroke(egui::Stroke::new(1.0, p.line))
+            .corner_radius(7)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("预览").small().color(p.accent));
+                    ui.label(icons::bold_text(&preview_title, 12.5, p.text));
+                    ui.label(egui::RichText::new(format!("·  {preview_sub}")).small().color(p.weak));
+                });
+            });
     });
 
     card_group(ui, icons::DATABASE, "历史容量", |ui| {
@@ -1951,13 +2207,14 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             &mut state.draft.privacy_strict,
         );
         row_divider(ui);
-        control_row(
+        control_row_w(
             ui,
             "排除来源应用",
             "逗号或分号分隔进程名（不区分大小写，可省略 .exe）",
+            224.0,
             |ui| {
                 ui.add_sized(
-                    [240.0, 28.0],
+                    [220.0, 28.0],
                     egui::TextEdit::singleline(&mut state.draft.exclude_apps)
                         .hint_text("KeePass.exe, 1Password.exe"),
                 );
@@ -3032,7 +3289,11 @@ fn about(ui: &mut egui::Ui) {
             if idx > 0 {
                 row_divider(ui);
             }
-            control_row(ui, name, desc, |_| {});
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(egui::RichText::new(*name).color(p.text));
+                ui.add(egui::Label::new(egui::RichText::new(*desc).small().color(p.weak)).wrap());
+            });
         }
     });
 }
