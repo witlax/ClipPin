@@ -142,9 +142,17 @@ pub struct SettingsState {
 
 impl SettingsState {
     pub fn new(config: &Config, rev: u64) -> Self {
+        // 确保保存目录与收藏夹目录在设置页始终显示真实默认路径，绝不留空
+        let mut normalized = config.clone();
+        if normalized.save_dir.trim().is_empty() {
+            normalized.save_dir = config.save_dir().to_string_lossy().into_owned();
+        }
+        if normalized.collect_dir.trim().is_empty() {
+            normalized.collect_dir = config.collect_dir().to_string_lossy().into_owned();
+        }
         Self {
-            draft: config.clone(),
-            saved: config.clone(),
+            draft: normalized.clone(),
+            saved: normalized,
             status: None,
             recording: None,
             tab: Tab::General,
@@ -521,6 +529,12 @@ fn reset_tab(state: &mut SettingsState, tab: Tab) {
         Tab::General => {
             state.draft.theme = d.theme;
             state.draft.panel_font_size = d.panel_font_size;
+            state.draft.panel_animations = d.panel_animations;
+            state.draft.theme_accent = d.theme_accent;
+            state.draft.panel_bg_color = d.panel_bg_color;
+            state.draft.panel_opacity = d.panel_opacity;
+            state.draft.panel_bg_image = d.panel_bg_image;
+            state.draft.panel_bg_image_opacity = d.panel_bg_image_opacity;
             state.draft.start_with_windows = d.start_with_windows;
         }
         Tab::Capture => {
@@ -556,6 +570,7 @@ fn reset_tab(state: &mut SettingsState, tab: Tab) {
             state.draft.panel_view = d.panel_view;
             state.draft.preview_trigger = d.preview_trigger;
             state.draft.image_title_style = d.image_title_style;
+            state.draft.image_info_fields = d.image_info_fields;
         }
         Tab::Hotkey => {
             state.draft.hotkey = d.hotkey;
@@ -962,6 +977,176 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
                 slider_with_input_f32(ui, &mut state.draft.panel_font_size, 11.0..=20.0, 0, 1.0, " px");
             },
         );
+        row_divider(ui);
+        toggle_row(
+            ui,
+            "启用剪贴板切换与过渡动画",
+            "分类滑块、行选中高亮与搜索框展开带 150ms 平滑过渡；仅在切换瞬间重绘，静止零 CPU 占用",
+            &mut state.draft.panel_animations,
+        );
+    });
+
+    card_group(ui, icons::IMAGE, "主题色与剪贴板背景", |ui| {
+        // 1. 主题强调色
+        control_row(
+            ui,
+            "主题强调色",
+            "影响按钮、激活分类、选中指示条与开关的高亮主色",
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if subtle_pill_button(ui, &p, icons::UNDO, "默认", "恢复默认主题蓝")
+                        .clicked()
+                    {
+                        state.draft.theme_accent.clear();
+                    }
+                    let mut rgb = clippin_core::config::parse_hex_rgb(&state.draft.theme_accent)
+                        .unwrap_or([p.accent.r(), p.accent.g(), p.accent.b()]);
+                    if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+                        state.draft.theme_accent = clippin_core::config::format_hex_rgb(rgb);
+                    }
+                    const ACCENT_PRESETS: [(&str, [u8; 3]); 6] = [
+                        ("经典蓝", [0x15, 0x5B, 0xD7]),
+                        ("青碧", [0x08, 0x91, 0xB2]),
+                        ("翡翠绿", [0x10, 0xB9, 0x81]),
+                        ("琥珀橙", [0xEA, 0x58, 0x0C]),
+                        ("玫瑰红", [0xE1, 0x1D, 0x48]),
+                        ("靛紫", [0x7C, 0x3A, 0xED]),
+                    ];
+                    for (name, c) in ACCENT_PRESETS.iter().rev() {
+                        let hex = clippin_core::config::format_hex_rgb(*c);
+                        let picked = state.draft.theme_accent.eq_ignore_ascii_case(&hex);
+                        let (r, resp) =
+                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+                        ui.painter().circle_filled(
+                            r.center(),
+                            8.5,
+                            egui::Color32::from_rgb(c[0], c[1], c[2]),
+                        );
+                        if picked {
+                            ui.painter().circle_stroke(
+                                r.center(),
+                                10.0,
+                                egui::Stroke::new(2.0, p.text),
+                            );
+                        }
+                        if resp.on_hover_text(*name).clicked() {
+                            state.draft.theme_accent = hex;
+                        }
+                    }
+                });
+            },
+        );
+
+        row_divider(ui);
+
+        // 2. 剪贴板窗口整体不透明度
+        control_row(
+            ui,
+            "剪贴板背景不透明度",
+            "调节窗口透底程度（55%~100%，实时生效；建议 85%~96% 兼顾通透与可读）",
+            |ui| {
+                slider_with_input_u8(ui, &mut state.draft.panel_opacity, 55..=100, 2, " %");
+            },
+        );
+
+        row_divider(ui);
+
+        // 3. 剪贴板自定义纯色背景
+        control_row(
+            ui,
+            "剪贴板纯色背景",
+            "自定义面板底色，系统会自动适配文字明暗保证清晰对比度",
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if subtle_pill_button(ui, &p, icons::UNDO, "跟随主题", "恢复浅色/深色默认底色")
+                        .clicked()
+                    {
+                        state.draft.panel_bg_color.clear();
+                    }
+                    let mut bg_rgb =
+                        clippin_core::config::parse_hex_rgb(&state.draft.panel_bg_color)
+                            .unwrap_or([p.card.r(), p.card.g(), p.card.b()]);
+                    if egui::color_picker::color_edit_button_srgb(ui, &mut bg_rgb).changed() {
+                        state.draft.panel_bg_color = clippin_core::config::format_hex_rgb(bg_rgb);
+                    }
+                    const BG_PRESETS: [(&str, [u8; 3]); 5] = [
+                        ("纯白", [0xFF, 0xFF, 0xFF]),
+                        ("冰雾灰", [0xF2, 0xF5, 0xFA]),
+                        ("暖羊皮", [0xFA, 0xF6, 0xEE]),
+                        ("夜海蓝", [0x14, 0x1C, 0x2B]),
+                        ("石墨黑", [0x18, 0x1A, 0x1F]),
+                    ];
+                    for (name, c) in BG_PRESETS.iter().rev() {
+                        let hex = clippin_core::config::format_hex_rgb(*c);
+                        let picked = state.draft.panel_bg_color.eq_ignore_ascii_case(&hex);
+                        let (r, resp) =
+                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+                        ui.painter().circle_filled(
+                            r.center(),
+                            8.5,
+                            egui::Color32::from_rgb(c[0], c[1], c[2]),
+                        );
+                        ui.painter().circle_stroke(
+                            r.center(),
+                            8.5,
+                            egui::Stroke::new(1.0, p.line),
+                        );
+                        if picked {
+                            ui.painter().circle_stroke(
+                                r.center(),
+                                10.0,
+                                egui::Stroke::new(2.0, p.accent),
+                            );
+                        }
+                        if resp.on_hover_text(*name).clicked() {
+                            state.draft.panel_bg_color = hex;
+                        }
+                    }
+                });
+            },
+        );
+
+        row_divider(ui);
+
+        // 4. 剪贴板自定义图片背景
+        ui.label(egui::RichText::new("剪贴板自定义图片背景").color(p.text));
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [(ui.available_width() - 176.0).max(120.0), 28.0],
+                egui::TextEdit::singleline(&mut state.draft.panel_bg_image)
+                    .hint_text("未设置（点击右侧选择本地 PNG / JPG / BMP 图片）"),
+            );
+            if subtle_pill_button(ui, &p, icons::IMAGE, "选择图片…", "选取本地图片作为剪贴板壁纸")
+                .clicked()
+            {
+                if let Some(path) = pick_bg_image_file() {
+                    state.draft.panel_bg_image = path.to_string_lossy().into_owned();
+                }
+            }
+            if subtle_pill_button(ui, &p, icons::X_LG, "清除", "移除自定义图片背景")
+                .clicked()
+            {
+                state.draft.panel_bg_image.clear();
+            }
+        });
+        if !state.draft.panel_bg_image.trim().is_empty() {
+            control_row(
+                ui,
+                "背景图显现度",
+                "自动叠加半透明磨砂遮罩保护文字清晰度（推荐 20%~40%）",
+                |ui| {
+                    slider_with_input_u8(
+                        ui,
+                        &mut state.draft.panel_bg_image_opacity,
+                        5..=85,
+                        3,
+                        " %",
+                    );
+                },
+            );
+        }
     });
 
     card_group(ui, icons::POWER, "系统启动", |ui| {
@@ -1445,8 +1630,7 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         ui.horizontal(|ui| {
             ui.add_sized(
                 [(ui.available_width() - 168.0).max(120.0), 28.0],
-                egui::TextEdit::singleline(&mut state.draft.save_dir)
-                    .hint_text("留空 = 图片\\ClipPin"),
+                egui::TextEdit::singleline(&mut state.draft.save_dir),
             );
             if subtle_pill_button(ui, &p, icons::FOLDER_OPEN, "选择…", "调系统对话框选目录")
                 .clicked()
@@ -1466,7 +1650,7 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         });
         hint(
             ui,
-            &format!("实际路径：{}", state.draft.save_dir().display()),
+            &format!("支持自定义任意文件夹；当前落盘路径：{}", state.draft.save_dir().display()),
         );
 
         row_divider(ui);
@@ -1475,8 +1659,7 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         ui.horizontal(|ui| {
             ui.add_sized(
                 [(ui.available_width() - 168.0).max(120.0), 28.0],
-                egui::TextEdit::singleline(&mut state.draft.collect_dir)
-                    .hint_text("留空 = 图片\\ClipPin\\收藏"),
+                egui::TextEdit::singleline(&mut state.draft.collect_dir),
             );
             if subtle_pill_button(
                 ui,
@@ -1580,24 +1763,77 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             },
         );
         row_divider(ui);
-        control_row(
-            ui,
-            "截图条目显示信息",
-            "在剪贴板列表里直观区分每张截图的时间、尺寸或来源应用",
-            |ui| {
-                segmented_pills(
-                    ui,
-                    &p,
-                    &mut state.draft.image_title_style,
-                    &[
-                        ("时间+尺寸", "time_size", None),
-                        ("来源+时间", "source_time", None),
-                        ("尺寸+比例", "size_ratio", None),
-                        ("简洁名称", "simple", None),
-                    ],
+        let mut selected = state.draft.image_info_list();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("截图条目显示信息（多选 2~3 项）").color(p.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("已选 {} / 3 项", selected.len()))
+                        .small()
+                        .color(p.accent),
                 );
-            },
+            });
+        });
+        hint(
+            ui,
+            "勾选 2 或 3 项信息组合展示在剪贴板列表标题与副标题中；每日自动编号按当天顺序显示「截图1、截图2…」。",
         );
+        const INFO_OPTS: [(&str, &str); 6] = [
+            ("daily_seq", "每日自动编号 (截图1/2…)"),
+            ("time", "截图时间 (14:23:05)"),
+            ("dims", "分辨率尺寸 (1,920×1,080)"),
+            ("source", "来源应用 (Chrome / 微信)"),
+            ("size", "文件体积 (142 KB)"),
+            ("ratio", "画幅比例 (16:9)"),
+        ];
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(14.0, 6.0);
+            for (key, label) in INFO_OPTS {
+                let is_on = selected.iter().any(|k| k == key);
+                let mut checked = is_on;
+                let can_toggle = if is_on {
+                    selected.len() > 2
+                } else {
+                    selected.len() < 3
+                };
+                ui.add_enabled_ui(can_toggle, |ui| {
+                    if ui.checkbox(&mut checked, label).changed() {
+                        if checked && !is_on && selected.len() < 3 {
+                            selected.push(key.to_owned());
+                            changed = true;
+                        } else if !checked && is_on && selected.len() > 2 {
+                            selected.retain(|k| k != key);
+                            changed = true;
+                        }
+                    }
+                });
+            }
+        });
+        if changed {
+            state.draft.set_image_info_list(&selected);
+        }
+        // 实时效果预览
+        let sample_parts: Vec<&str> = selected
+            .iter()
+            .map(|k| match k.as_str() {
+                "daily_seq" => "截图3",
+                "time" => "14:23:05",
+                "dims" => "1,920×1,080",
+                "source" => "Chrome",
+                "size" => "186 KB",
+                "ratio" => "16:9",
+                _ => "",
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        let split = sample_parts.len().min(2);
+        let preview_title = sample_parts[..split].join(" · ");
+        let mut sub_parts = sample_parts[split..].to_vec();
+        sub_parts.push("PNG");
+        sub_parts.push("刚刚");
+        let preview_sub = sub_parts.join(" · ");
+        hint(ui, &format!("预览效果：{preview_title}   |   {preview_sub}"));
     });
 
     card_group(ui, icons::DATABASE, "历史容量", |ui| {
@@ -2360,6 +2596,36 @@ fn pick_config_file(save: bool) -> Option<std::path::PathBuf> {
         }
     };
     if ok == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
+    let path = String::from_utf16_lossy(&buf[..end]);
+    (!path.is_empty()).then(|| std::path::PathBuf::from(path))
+}
+
+fn pick_bg_image_file() -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST,
+    };
+    let mut buf = vec![0u16; 1024];
+    let filter: Vec<u16> =
+        "图片文件 (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0所有文件\0*.*\0"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+    let title: Vec<u16> = "选择剪贴板自定义背景图片"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = shell::foreground_window();
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
         return None;
     }
     let end = buf.iter().position(|c| *c == 0).unwrap_or(0);

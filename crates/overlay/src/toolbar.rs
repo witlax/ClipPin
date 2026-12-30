@@ -55,6 +55,10 @@ pub enum Group {
     NumberStyle,
     /// 文字字体下拉（显示用户在设置中配置的常用系统字体列表）
     TextFont,
+    /// 文字描边弹层（开关 + 描边大小滑块 + 6 色点，对齐 PixPin）
+    TextOutline,
+    /// 文本框弹层（开关 + 不透明度/圆角/内边距滑块 + 6 背景色点，对齐 PixPin）
+    TextBox,
 }
 
 impl Group {
@@ -67,11 +71,23 @@ impl Group {
                 | Group::LineStyle
                 | Group::NumberStyle
                 | Group::TextFont
+                | Group::TextOutline
+                | Group::TextBox
         )
     }
 }
 
-/// 次级设置行里的一项（颜色、粗细、图形下拉、文字样式、直接输入数值）。
+/// 文字描边与文本框 6 枚快捷色（对齐 PixPin 参考图）。
+pub const TEXT_DECO_COLORS: [[u8; 3]; 6] = [
+    [0x11, 0x18, 0x27],
+    [0xD6, 0x47, 0x50],
+    [0xEF, 0xA9, 0x3F],
+    [0x27, 0x96, 0x6B],
+    [0x15, 0x5B, 0xD7],
+    [0xFF, 0xFF, 0xFF],
+];
+
+/// 次级设置行里的一项（颜色、粗细、图形下拉、文字样式、序号步进、直接输入数值）。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opt {
@@ -91,6 +107,10 @@ pub enum Opt {
     LineStyleDrop,
     /// 序号样式图形下拉触发按钮
     NumberStyleDrop,
+    /// 序号起始值手动减一 / 直接输入 / 加一（对齐 PixPin 手动设序号）
+    NumberSeqDec,
+    NumberSeqVal,
+    NumberSeqInc,
     /// 矩形/椭圆下拉项：空心直角 / 空心圆角 / 实心直角 / 实心圆角
     ShapeHollow,
     ShapeHollowRound,
@@ -100,16 +120,18 @@ pub enum Opt {
     LineSolid,
     LineDashed,
     LineDotted,
-    /// 箭头样式下拉项：实心 / 折线 / 双向
-    ArrowSolid,
-    ArrowOpen,
-    ArrowDouble,
-    /// 文字字体循环切换（雅黑 / 黑体 / 宋体 / 楷体 / 等宽）
+    /// 箭头/纯直线 9 种样式下拉项
+    ArrowKind(ArrowStyle),
+    /// 文字字体下拉触发按钮
     TextFont,
     /// 文字加粗开关
     TextBold,
     /// 文字斜体开关
     TextItalic,
+    /// 文字描边弹层触发按钮
+    TextOutlineDrop,
+    /// 文本框弹层触发按钮
+    TextBoxDrop,
     /// 序号样式下拉项：实心 / 空心
     NumberSolid,
     NumberHollow,
@@ -149,6 +171,16 @@ pub enum Btn {
     PickerHex,
     PickerOk,
     PickerCancel,
+    /// 文字描边弹层控件
+    TextOutlineToggle,
+    TextOutlineSlider,
+    TextOutlineColor(usize),
+    /// 文本框弹层控件
+    TextBoxToggle,
+    TextBoxOpacitySlider,
+    TextBoxRadiusSlider,
+    TextBoxPadSlider,
+    TextBoxColor(usize),
     Opt(Opt),
     /// 参数行里的粗细/字号滑杆（拖动或点击轨道）
     Slider,
@@ -186,7 +218,17 @@ impl Btn {
             Btn::Group(Group::LineStyle) => "选择线条样式".into(),
             Btn::Group(Group::NumberStyle) => "选择序号样式".into(),
             Btn::Group(Group::TextFont) => "选择文字字体".into(),
+            Btn::Group(Group::TextOutline) => "文字描边设置".into(),
+            Btn::Group(Group::TextBox) => "文本框设置".into(),
             Btn::PopFont(_) => "切换此字体".into(),
+            Btn::TextOutlineToggle => "开关文字描边".into(),
+            Btn::TextOutlineSlider => "拖动调整描边粗细（1~6）".into(),
+            Btn::TextOutlineColor(_) => "选择描边颜色".into(),
+            Btn::TextBoxToggle => "开关文本框背景".into(),
+            Btn::TextBoxOpacitySlider => "拖动调整文本框不透明度（0~100%）".into(),
+            Btn::TextBoxRadiusSlider => "拖动调整文本框圆角（0~20）".into(),
+            Btn::TextBoxPadSlider => "拖动调整文本框内边距（2~24）".into(),
+            Btn::TextBoxColor(_) => "选择文本框背景色".into(),
             Btn::PopColor(i) => match PALETTE.get(i) {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
                 None => "取色器抓到的颜色".into(),
@@ -222,12 +264,25 @@ impl Btn {
             Btn::Opt(Opt::LineSolid) => "实线".into(),
             Btn::Opt(Opt::LineDashed) => "虚线".into(),
             Btn::Opt(Opt::LineDotted) => "点线".into(),
-            Btn::Opt(Opt::ArrowSolid) => "实心箭头".into(),
-            Btn::Opt(Opt::ArrowOpen) => "空心折线箭头".into(),
-            Btn::Opt(Opt::ArrowDouble) => "双向箭头".into(),
+            Btn::Opt(Opt::ArrowKind(st)) => match st {
+                ArrowStyle::PlainLine => "纯直线（不含箭头）".into(),
+                ArrowStyle::Solid => "实心单箭头".into(),
+                ArrowStyle::DoubleSolid => "实心双向箭头".into(),
+                ArrowStyle::Open => "折线单箭头".into(),
+                ArrowStyle::DoubleOpen => "折线双向箭头".into(),
+                ArrowStyle::HollowTaper => "空心锥形箭头".into(),
+                ArrowStyle::SolidTaper => "实心锥形箭头".into(),
+                ArrowStyle::Dimension => "标尺线段".into(),
+                ArrowStyle::DoubleDimension => "双向标尺箭头".into(),
+            },
+            Btn::Opt(Opt::NumberSeqDec) => "下一个序号减 1".into(),
+            Btn::Opt(Opt::NumberSeqVal) => "点击直接设置下一个序号数值".into(),
+            Btn::Opt(Opt::NumberSeqInc) => "下一个序号加 1".into(),
             Btn::Opt(Opt::TextFont) => "点击展开常用字体下拉框（可在设置中自定义）".into(),
             Btn::Opt(Opt::TextBold) => "文字加粗".into(),
             Btn::Opt(Opt::TextItalic) => "文字斜体".into(),
+            Btn::Opt(Opt::TextOutlineDrop) => "文字描边（大小与颜色）".into(),
+            Btn::Opt(Opt::TextBoxDrop) => "文本框背景（不透明度/圆角/内边距/颜色）".into(),
             Btn::Opt(Opt::NumberSolid) => "实心圆序号".into(),
             Btn::Opt(Opt::NumberHollow) => "空心圈序号".into(),
             Btn::Opt(Opt::MosaicPixel) => "像素马赛克".into(),
@@ -592,6 +647,8 @@ pub fn compute_layout(
             Group::LineStyle => find_opt_x(Btn::Opt(Opt::LineStyleDrop)),
             Group::NumberStyle => find_opt_x(Btn::Opt(Opt::NumberStyleDrop)),
             Group::TextFont => find_opt_x(Btn::Opt(Opt::TextFont)),
+            Group::TextOutline => find_opt_x(Btn::Opt(Opt::TextOutlineDrop)) - m.px(32.0),
+            Group::TextBox => find_opt_x(Btn::Opt(Opt::TextBoxDrop)) - m.px(42.0),
             Group::Sticker => items
                 .iter()
                 .find(|(b, _)| *b == Btn::Group(Group::More))
@@ -664,14 +721,14 @@ pub fn compute_layout(
                 (m.px(66.0), h, btns)
             }
             Group::ArrowStyle => {
-                let btns = vec![
-                    Btn::Opt(Opt::ArrowSolid),
-                    Btn::Opt(Opt::ArrowOpen),
-                    Btn::Opt(Opt::ArrowDouble),
-                ];
-                let dr_h = m.px(30.0);
+                let btns: Vec<Btn> = ArrowStyle::ALL
+                    .iter()
+                    .copied()
+                    .map(|s| Btn::Opt(Opt::ArrowKind(s)))
+                    .collect();
+                let dr_h = m.px(28.0);
                 let h = pop_pad * 2 + btns.len() as i32 * dr_h + (btns.len() as i32 - 1) * row_gap;
-                (m.px(82.0), h, btns)
+                (m.px(88.0), h, btns)
             }
             Group::LineStyle => {
                 let btns = vec![
@@ -696,6 +753,8 @@ pub fn compute_layout(
                 let h = pop_pad * 2 + btns.len() as i32 * dr_h + (btns.len() as i32 - 1) * row_gap;
                 (m.px(164.0), h, btns)
             }
+            Group::TextOutline => (m.px(244.0), m.px(114.0), Vec::new()),
+            Group::TextBox => (m.px(252.0), m.px(178.0), Vec::new()),
             Group::ColorPalette => (m.px(252.0), m.px(314.0), Vec::new()),
         };
 
@@ -809,12 +868,61 @@ pub fn compute_layout(
                 Btn::PickerCancel,
                 (cancel_x0, foot_y, cancel_x0 + btn_w, foot_y + foot_h),
             ));
+        } else if group == Group::TextOutline {
+            let p = m.px(12.0);
+            let tog_h = m.px(24.0);
+            citems.push((
+                Btn::TextOutlineToggle,
+                (prect.0 + p, prect.1 + m.px(10.0), prect.2 - p, prect.1 + m.px(10.0) + tog_h),
+            ));
+            let sl_y = prect.1 + m.px(42.0);
+            let sl_h = m.px(24.0);
+            citems.push((
+                Btn::TextOutlineSlider,
+                (prect.0 + m.px(68.0), sl_y, prect.2 - m.px(34.0), sl_y + sl_h),
+            ));
+            let cy0 = prect.1 + m.px(74.0);
+            let dot_w = m.px(30.0);
+            let dot_h = m.px(30.0);
+            for i in 0..TEXT_DECO_COLORS.len() {
+                let cx0 = prect.0 + p + i as i32 * (dot_w + m.px(6.0));
+                citems.push((Btn::TextOutlineColor(i), (cx0, cy0, cx0 + dot_w, cy0 + dot_h)));
+            }
+        } else if group == Group::TextBox {
+            let p = m.px(12.0);
+            let tog_h = m.px(24.0);
+            citems.push((
+                Btn::TextBoxToggle,
+                (prect.0 + p, prect.1 + m.px(10.0), prect.2 - p, prect.1 + m.px(10.0) + tog_h),
+            ));
+            let sl_x0 = prect.0 + m.px(68.0);
+            let sl_x1 = prect.2 - m.px(36.0);
+            let sl_h = m.px(24.0);
+            citems.push((
+                Btn::TextBoxOpacitySlider,
+                (sl_x0, prect.1 + m.px(42.0), sl_x1, prect.1 + m.px(42.0) + sl_h),
+            ));
+            citems.push((
+                Btn::TextBoxRadiusSlider,
+                (sl_x0, prect.1 + m.px(72.0), sl_x1, prect.1 + m.px(72.0) + sl_h),
+            ));
+            citems.push((
+                Btn::TextBoxPadSlider,
+                (sl_x0, prect.1 + m.px(102.0), sl_x1, prect.1 + m.px(102.0) + sl_h),
+            ));
+            let cy0 = prect.1 + m.px(136.0);
+            let dot_w = m.px(30.0);
+            let dot_h = m.px(30.0);
+            for i in 0..TEXT_DECO_COLORS.len() {
+                let cx0 = prect.0 + p + i as i32 * (dot_w + m.px(6.0));
+                citems.push((Btn::TextBoxColor(i), (cx0, cy0, cx0 + dot_w, cy0 + dot_h)));
+            }
         } else {
-            let item_h = if group == Group::TextFont {
+            let item_h = if group == Group::TextFont || group == Group::ArrowStyle {
                 m.px(28.0)
             } else if matches!(
                 group,
-                Group::ShapeStyle | Group::ArrowStyle | Group::LineStyle | Group::NumberStyle
+                Group::ShapeStyle | Group::LineStyle | Group::NumberStyle
             ) {
                 m.px(30.0)
             } else {
@@ -895,13 +1003,15 @@ fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
         }
         Tool::Text => {
             let mut slots = vec![
-                (Btn::Opt(Opt::TextFont), 84.0),
                 (Btn::Opt(Opt::TextBold), 32.0),
                 (Btn::Opt(Opt::TextItalic), 32.0),
+                (Btn::Opt(Opt::TextOutlineDrop), 42.0),
+                (Btn::Opt(Opt::TextBoxDrop), 42.0),
+                (Btn::Opt(Opt::TextFont), 78.0),
                 (Btn::Opt(Opt::Dec), 32.0),
-                (Btn::Opt(Opt::ValueEdit), 56.0),
+                (Btn::Opt(Opt::ValueEdit), 52.0),
                 (Btn::Opt(Opt::Inc), 32.0),
-                (Btn::Slider, 52.0),
+                (Btn::Slider, 48.0),
             ];
             push_color_slots(&mut slots);
             Some(slots)
@@ -909,10 +1019,13 @@ fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
         Tool::Number => {
             let mut slots = vec![
                 (Btn::Opt(Opt::NumberStyleDrop), 48.0),
+                (Btn::Opt(Opt::NumberSeqDec), 32.0),
+                (Btn::Opt(Opt::NumberSeqVal), 44.0),
+                (Btn::Opt(Opt::NumberSeqInc), 32.0),
                 (Btn::Opt(Opt::Dec), 32.0),
-                (Btn::Opt(Opt::ValueEdit), 56.0),
+                (Btn::Opt(Opt::ValueEdit), 52.0),
                 (Btn::Opt(Opt::Inc), 32.0),
-                (Btn::Slider, 52.0),
+                (Btn::Slider, 48.0),
             ];
             push_color_slots(&mut slots);
             Some(slots)
@@ -1008,6 +1121,8 @@ fn group_icon(group: Group) -> char {
         Group::LineStyle => ico::DASH,
         Group::NumberStyle => ico::NUMBER_1,
         Group::TextFont => ico::TYPE,
+        Group::TextOutline => ico::TYPE,
+        Group::TextBox => ico::SQUARE,
     }
 }
 
@@ -1032,7 +1147,9 @@ fn group_active(app: &App, group: Group) -> bool {
         | Group::ArrowStyle
         | Group::LineStyle
         | Group::NumberStyle
-        | Group::TextFont => app.popup == Some(group),
+        | Group::TextFont
+        | Group::TextOutline
+        | Group::TextBox => app.popup == Some(group),
     }
 }
 
@@ -1327,17 +1444,9 @@ pub fn build(app: &App) -> Option<Draw> {
                         app.shape_filled && app.rect_rounded,
                         GraphicKind::RectPreview { filled: true, rounded: true },
                     ),
-                    Btn::Opt(Opt::ArrowSolid) => (
-                        app.arrow_style == ArrowStyle::Solid,
-                        GraphicKind::Arrow(ArrowStyle::Solid),
-                    ),
-                    Btn::Opt(Opt::ArrowOpen) => (
-                        app.arrow_style == ArrowStyle::Open,
-                        GraphicKind::Arrow(ArrowStyle::Open),
-                    ),
-                    Btn::Opt(Opt::ArrowDouble) => (
-                        app.arrow_style == ArrowStyle::Double,
-                        GraphicKind::Arrow(ArrowStyle::Double),
+                    Btn::Opt(Opt::ArrowKind(st)) => (
+                        app.arrow_style == *st,
+                        GraphicKind::Arrow(*st),
                     ),
                     Btn::Opt(Opt::LineSolid) => (
                         app.line_style == LineStyle::Solid,
@@ -1409,6 +1518,143 @@ pub fn build(app: &App) -> Option<Draw> {
                             left_align: true,
                         });
                     }
+                }
+            }
+        } else if *group == Group::TextOutline {
+            // 对齐 PixPin 文字描边弹层：开关 + 描边大小滑块 + 6 色点
+            let p = m.px(12.0);
+            for (btn, r) in citems {
+                let hovered = app.hover == Some(*btn);
+                match *btn {
+                    Btn::TextOutlineToggle => {
+                        let on = app.text_outline;
+                        d.tint(*r, m.px(6.0), if on { SELECTED_FILL } else if hovered { [0, 0, 0] } else { [0xF1, 0xF5, 0xF9] }, if !on && hovered { 18 } else { 255 });
+                        d.texts.push(Text {
+                            rect: *r,
+                            body: if on { "✓ 已启用文字描边（点击关闭）" } else { "启用文字描边（点击开启）" }.to_owned(),
+                            size: m.px(12.0),
+                            rgb: if on { ACCENT } else { FG },
+                            left_align: false,
+                        });
+                    }
+                    Btn::TextOutlineSlider => {
+                        d.texts.push(Text {
+                            rect: (prect.0 + p, r.1, r.0 - m.px(4.0), r.3),
+                            body: "描边大小".to_owned(),
+                            size: m.px(12.0),
+                            rgb: FG_DIM,
+                            left_align: true,
+                        });
+                        draw_popup_slider(
+                            &mut d,
+                            *r,
+                            (app.text_outline_width.clamp(1, 6) - 1) as f32 / 5.0,
+                            m,
+                        );
+                        d.texts.push(Text {
+                            rect: (r.2 + m.px(4.0), r.1, prect.2 - p, r.3),
+                            body: app.text_outline_width.to_string(),
+                            size: m.px(12.0),
+                            rgb: FG,
+                            left_align: false,
+                        });
+                    }
+                    Btn::TextOutlineColor(i) => {
+                        if let Some(&rgb) = TEXT_DECO_COLORS.get(i) {
+                            draw_popup_color_dot(
+                                &mut d,
+                                *r,
+                                rgb,
+                                app.text_outline_color == rgb,
+                                hovered,
+                                m,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if *group == Group::TextBox {
+            // 对齐 PixPin 文本框弹层：开关 + 不透明度/圆角/内边距三滑块 + 6 背景色点
+            let p = m.px(12.0);
+            for (btn, r) in citems {
+                let hovered = app.hover == Some(*btn);
+                match *btn {
+                    Btn::TextBoxToggle => {
+                        let on = app.text_box;
+                        d.tint(*r, m.px(6.0), if on { SELECTED_FILL } else if hovered { [0, 0, 0] } else { [0xF1, 0xF5, 0xF9] }, if !on && hovered { 18 } else { 255 });
+                        d.texts.push(Text {
+                            rect: *r,
+                            body: if on { "✓ 已启用文本框（点击关闭）" } else { "启用文本框（点击开启）" }.to_owned(),
+                            size: m.px(12.0),
+                            rgb: if on { ACCENT } else { FG },
+                            left_align: false,
+                        });
+                    }
+                    Btn::TextBoxOpacitySlider => {
+                        d.texts.push(Text {
+                            rect: (prect.0 + p, r.1, r.0 - m.px(4.0), r.3),
+                            body: "不透明度".to_owned(),
+                            size: m.px(12.0),
+                            rgb: FG_DIM,
+                            left_align: true,
+                        });
+                        draw_popup_slider(&mut d, *r, app.text_box_opacity.min(100) as f32 / 100.0, m);
+                        d.texts.push(Text {
+                            rect: (r.2 + m.px(4.0), r.1, prect.2 - p, r.3),
+                            body: app.text_box_opacity.to_string(),
+                            size: m.px(12.0),
+                            rgb: FG,
+                            left_align: false,
+                        });
+                    }
+                    Btn::TextBoxRadiusSlider => {
+                        d.texts.push(Text {
+                            rect: (prect.0 + p, r.1, r.0 - m.px(4.0), r.3),
+                            body: "圆角".to_owned(),
+                            size: m.px(12.0),
+                            rgb: FG_DIM,
+                            left_align: true,
+                        });
+                        draw_popup_slider(&mut d, *r, app.text_box_radius.clamp(0, 20) as f32 / 20.0, m);
+                        d.texts.push(Text {
+                            rect: (r.2 + m.px(4.0), r.1, prect.2 - p, r.3),
+                            body: app.text_box_radius.to_string(),
+                            size: m.px(12.0),
+                            rgb: FG,
+                            left_align: false,
+                        });
+                    }
+                    Btn::TextBoxPadSlider => {
+                        d.texts.push(Text {
+                            rect: (prect.0 + p, r.1, r.0 - m.px(4.0), r.3),
+                            body: "内边距".to_owned(),
+                            size: m.px(12.0),
+                            rgb: FG_DIM,
+                            left_align: true,
+                        });
+                        draw_popup_slider(&mut d, *r, (app.text_box_pad.clamp(2, 24) - 2) as f32 / 22.0, m);
+                        d.texts.push(Text {
+                            rect: (r.2 + m.px(4.0), r.1, prect.2 - p, r.3),
+                            body: app.text_box_pad.to_string(),
+                            size: m.px(12.0),
+                            rgb: FG,
+                            left_align: false,
+                        });
+                    }
+                    Btn::TextBoxColor(i) => {
+                        if let Some(&rgb) = TEXT_DECO_COLORS.get(i) {
+                            draw_popup_color_dot(
+                                &mut d,
+                                *r,
+                                rgb,
+                                app.text_box_bg == rgb,
+                                hovered,
+                                m,
+                            );
+                        }
+                    }
+                    _ => {}
                 }
             }
         } else {
@@ -1567,6 +1813,8 @@ pub fn build(app: &App) -> Option<Draw> {
                     Group::LineStyle => group_icon(Group::LineStyle),
                     Group::NumberStyle => group_icon(Group::NumberStyle),
                     Group::TextFont => group_icon(Group::TextFont),
+                    Group::TextOutline => group_icon(Group::TextOutline),
+                    Group::TextBox => group_icon(Group::TextBox),
                 };
                 if matches!(g, Group::Shapes | Group::Brushes | Group::Mosaic) {
                     // 图标靠左 + 右侧精致小向下箭头（对齐 PixPin 分组按钮）
@@ -1613,6 +1861,14 @@ pub fn build(app: &App) -> Option<Draw> {
             | Btn::PickerHex
             | Btn::PickerOk
             | Btn::PickerCancel
+            | Btn::TextOutlineToggle
+            | Btn::TextOutlineSlider
+            | Btn::TextOutlineColor(_)
+            | Btn::TextBoxToggle
+            | Btn::TextBoxOpacitySlider
+            | Btn::TextBoxRadiusSlider
+            | Btn::TextBoxPadSlider
+            | Btn::TextBoxColor(_)
             | Btn::PopFont(_) => {}
             Btn::Pin => d.glyph(action(ActionId::Pin).icon.code(), *r, glyph_size, fg),
             Btn::Scroll => d.glyph(
@@ -1682,6 +1938,82 @@ pub fn build(app: &App) -> Option<Draw> {
             let hovered = app.hover == Some(*btn);
             let c = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
             match btn {
+                Btn::Opt(Opt::NumberSeqDec) => {
+                    let pill = (r.0 + m.px(3.0), r.1 + m.px(5.0), r.2 - m.px(3.0), r.3 - m.px(5.0));
+                    if hovered {
+                        d.tint(pill, m.px(6.0), [0, 0, 0], 14);
+                    }
+                    d.texts.push(Text {
+                        rect: pill,
+                        body: "‹".to_owned(),
+                        size: m.px(14.0),
+                        rgb: if hovered { ACCENT } else { FG },
+                        left_align: false,
+                    });
+                }
+                Btn::Opt(Opt::NumberSeqInc) => {
+                    let pill = (r.0 + m.px(3.0), r.1 + m.px(5.0), r.2 - m.px(3.0), r.3 - m.px(5.0));
+                    if hovered {
+                        d.tint(pill, m.px(6.0), [0, 0, 0], 14);
+                    }
+                    d.texts.push(Text {
+                        rect: pill,
+                        body: "›".to_owned(),
+                        size: m.px(14.0),
+                        rgb: if hovered { ACCENT } else { FG },
+                        left_align: false,
+                    });
+                }
+                Btn::Opt(Opt::NumberSeqVal) => {
+                    let editing = app.number_seq_edit.is_some();
+                    let pill = (r.0 + m.px(1.0), r.1 + m.px(5.0), r.2 - m.px(1.0), r.3 - m.px(5.0));
+                    d.tint(pill, m.px(6.0), if editing || hovered { ACCENT } else { BORDER }, 255);
+                    d.tint(shrink(pill, 1), m.px(5.0), if editing { SELECTED_FILL } else { CARD }, 255);
+                    let body = if let Some(buf) = &app.number_seq_edit {
+                        format!("#{buf}|")
+                    } else {
+                        format!("#{}", app.next_number)
+                    };
+                    d.texts.push(Text {
+                        rect: pill,
+                        body,
+                        size: m.px(12.0),
+                        rgb: if editing || hovered { ACCENT } else { FG },
+                        left_align: false,
+                    });
+                }
+                Btn::Opt(Opt::TextOutlineDrop) => {
+                    let active = app.text_outline || app.popup == Some(Group::TextOutline);
+                    let pill = (r.0 + m.px(2.0), r.1 + m.px(5.0), r.2 - m.px(2.0), r.3 - m.px(5.0));
+                    if active {
+                        d.tint(pill, m.px(6.0), SELECTED_FILL, 255);
+                    } else if hovered {
+                        d.tint(pill, m.px(6.0), [0, 0, 0], 14);
+                    }
+                    d.texts.push(Text {
+                        rect: pill,
+                        body: "描边".to_owned(),
+                        size: m.px(11.5),
+                        rgb: if active || hovered { ACCENT } else { FG },
+                        left_align: false,
+                    });
+                }
+                Btn::Opt(Opt::TextBoxDrop) => {
+                    let active = app.text_box || app.popup == Some(Group::TextBox);
+                    let pill = (r.0 + m.px(2.0), r.1 + m.px(5.0), r.2 - m.px(2.0), r.3 - m.px(5.0));
+                    if active {
+                        d.tint(pill, m.px(6.0), SELECTED_FILL, 255);
+                    } else if hovered {
+                        d.tint(pill, m.px(6.0), [0, 0, 0], 14);
+                    }
+                    d.texts.push(Text {
+                        rect: pill,
+                        body: "框".to_owned(),
+                        size: m.px(11.5),
+                        rgb: if active || hovered { ACCENT } else { FG },
+                        left_align: false,
+                    });
+                }
                 Btn::Opt(Opt::Dec) => {
                     let pill = (r.0 + m.px(3.0), r.1 + m.px(5.0), r.2 - m.px(3.0), r.3 - m.px(5.0));
                     if hovered {
@@ -1953,6 +2285,43 @@ pub fn build(app: &App) -> Option<Draw> {
     }
 
     Some(d)
+}
+
+fn draw_popup_slider(d: &mut Draw, r: Rect, t: f32, m: Metrics) {
+    let margin = m.px(6.0);
+    let left = r.0 + margin;
+    let right = r.2 - margin;
+    let cy = (r.1 + r.3) / 2;
+    let half = m.px(2.5).max(2);
+    d.tint((left, cy - half, right, cy + half), half, [0xDC, 0xE3, 0xEC], 255);
+    let kx = left + (((right - left) as f32) * t.clamp(0.0, 1.0)).round() as i32;
+    if kx > left {
+        d.tint((left, cy - half, kx, cy + half), half, ACCENT, 255);
+    }
+    let knob = m.px(6.5);
+    d.tint((kx - knob, cy - knob, kx + knob, cy + knob), knob, ACCENT, 255);
+    let inner = (knob - m.px(2.0)).max(2);
+    d.tint((kx - inner, cy - inner, kx + inner, cy + inner), inner, [255, 255, 255], 255);
+}
+
+fn draw_popup_color_dot(d: &mut Draw, r: Rect, rgb: [u8; 3], picked: bool, hovered: bool, m: Metrics) {
+    let c = ((r.0 + r.2) / 2, (r.1 + r.3) / 2);
+    let dot = m.px(8.5);
+    if picked {
+        let halo = dot + m.px(3.0);
+        d.tint((c.0 - halo, c.1 - halo, c.0 + halo, c.1 + halo), halo, ACCENT, 255);
+        let gap = dot + m.px(1.5);
+        d.tint((c.0 - gap, c.1 - gap, c.0 + gap, c.1 + gap), gap, [255, 255, 255], 255);
+    } else if hovered {
+        let halo = dot + m.px(2.5);
+        d.tint((c.0 - halo, c.1 - halo, c.0 + halo, c.1 + halo), halo, [0, 0, 0], 20);
+    }
+    if rgb[0] > 220 && rgb[1] > 220 && rgb[2] > 220 {
+        d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, BORDER, 255);
+        d.tint((c.0 - dot + 1, c.1 - dot + 1, c.0 + dot - 1, c.1 + dot - 1), (dot - 1).max(1), rgb, 255);
+    } else {
+        d.tint((c.0 - dot, c.1 - dot, c.0 + dot, c.1 + dot), dot, rgb, 255);
+    }
 }
 
 fn usable_rect(app: &App) -> Rect {

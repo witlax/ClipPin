@@ -4,14 +4,17 @@
 //! 马赛克要从画布取像素，所以 draw 收一个采样闭包。
 
 use clippin_capture::dib::Dib;
-use windows_sys::Win32::Foundation::{COLORREF, POINT, RECT};
+use windows_sys::Win32::Foundation::{COLORREF, POINT, RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
     AlphaBlend, BitBlt, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
-    GetStockObject, LineTo, MoveToEx, Polygon, Polyline, Rectangle, RoundRect, SelectObject,
-    SetBkMode, SetTextColor, TextOutW, AC_SRC_ALPHA, BLENDFUNCTION, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_TOP, DT_WORDBREAK,
-    FW_BOLD, FW_NORMAL, HDC, HOLLOW_BRUSH, OUT_DEFAULT_PRECIS, PS_DASH, PS_DOT, PS_SOLID, SRCCOPY,
-    TRANSPARENT,
+    ExtCreatePen, GetDC, GetStockObject, GetTextExtentPoint32W, LineTo, ModifyWorldTransform,
+    MoveToEx, Polygon, Polyline, Rectangle, ReleaseDC, RoundRect, SelectObject, SetBkMode,
+    SetGraphicsMode, SetTextColor, SetWorldTransform, TextOutW, AC_SRC_ALPHA, BLENDFUNCTION,
+    BS_SOLID, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT,
+    DT_CENTER, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_TOP, FW_BOLD, FW_NORMAL, GM_ADVANCED,
+    GM_COMPATIBLE, HDC, HOLLOW_BRUSH, LOGBRUSH, MWT_IDENTITY, OUT_DEFAULT_PRECIS, PS_DASH, PS_DOT,
+    PS_ENDCAP_ROUND, PS_GEOMETRIC, PS_JOIN_MITER, PS_JOIN_ROUND, PS_SOLID, SRCCOPY, TRANSPARENT,
+    XFORM,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,10 +125,39 @@ pub enum LineStyle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ArrowStyle {
+    /// 纯直线（无箭头）
+    PlainLine,
+    /// 标准实心单箭头
     #[default]
     Solid,
+    /// 双向实心箭头
+    DoubleSolid,
+    /// 精致折线单箭头
     Open,
-    Double,
+    /// 双向折线箭头
+    DoubleOpen,
+    /// PixPin 风格空心锥形箭头（内部透明）
+    HollowTaper,
+    /// PixPin 风格实心锥形箭头
+    SolidTaper,
+    /// 标尺直线 `|───|`
+    Dimension,
+    /// 双向标尺箭头 `|◀──▶|`
+    DoubleDimension,
+}
+
+impl ArrowStyle {
+    pub const ALL: [ArrowStyle; 9] = [
+        ArrowStyle::PlainLine,
+        ArrowStyle::Solid,
+        ArrowStyle::DoubleSolid,
+        ArrowStyle::Open,
+        ArrowStyle::DoubleOpen,
+        ArrowStyle::HollowTaper,
+        ArrowStyle::SolidTaper,
+        ArrowStyle::Dimension,
+        ArrowStyle::DoubleDimension,
+    ];
 }
 
 /// 选中已有标注后的可拖拽控制点。
@@ -143,6 +175,8 @@ pub enum ShapeHandle {
     Bottom,
     BottomLeft,
     Left,
+    /// 顶部旋转把手（拖动绕中心自由旋转，按住 Shift 每 15° 吸附）
+    Rotate,
 }
 
 pub fn colorref(rgb: [u8; 3]) -> COLORREF {
@@ -183,6 +217,20 @@ pub struct Shape {
     pub font_name: String,
     /// 序号是否为空心圈样式。
     pub hollow_number: bool,
+    /// 旋转角度（弧度，绕外框中心顺时针旋转）。
+    pub angle: f32,
+    /// 贴纸等比缩放倍率（默认 1.0）。
+    pub scale: f32,
+    /// 文字描边开关、粗细（1..=6 px）与描边色。
+    pub text_outline: bool,
+    pub text_outline_width: i32,
+    pub text_outline_color: [u8; 3],
+    /// 文本框背景开关、不透明度（0..=100）、圆角（0..=20）、内边距（2..=24）与背景色。
+    pub text_box: bool,
+    pub text_box_opacity: u8,
+    pub text_box_radius: i32,
+    pub text_box_pad: i32,
+    pub text_box_bg: [u8; 3],
 }
 
 impl Shape {
@@ -206,18 +254,111 @@ impl Shape {
             italic: false,
             font_name: "Microsoft YaHei UI".to_owned(),
             hollow_number: false,
+            angle: 0.0,
+            scale: 1.0,
+            text_outline: false,
+            text_outline_width: 2,
+            text_outline_color: [0x11, 0x18, 0x27],
+            text_box: false,
+            text_box_opacity: 100,
+            text_box_radius: 5,
+            text_box_pad: 10,
+            text_box_bg: [255, 255, 255],
         }
     }
 
-    /// 命中检测：优先端点/角点/边中点，其次本体，用于拖拽移动/缩放/调箭头方向。
+    pub fn supports_rotate(&self) -> bool {
+        matches!(self.tool, Tool::Rect | Tool::Ellipse | Tool::Text | Tool::Sticker)
+    }
+
+    /// 返回图元未旋转时的本地包围盒 `(x0, y0, x1, y1)`（用于中心旋转与控制点对齐）。
+    pub fn unrotated_box(&self) -> (i32, i32, i32, i32) {
+        match self.tool {
+            Tool::Rect | Tool::Ellipse | Tool::Mosaic | Tool::Spotlight => (
+                self.a.0.min(self.b.0),
+                self.a.1.min(self.b.1),
+                self.a.0.max(self.b.0),
+                self.a.1.max(self.b.1),
+            ),
+            Tool::Text => (
+                self.a.0.min(self.b.0),
+                self.a.1.min(self.b.1),
+                self.a.0.max(self.b.0).max(self.a.0 + 24),
+                self.a.1.max(self.b.1).max(self.a.1 + 20),
+            ),
+            Tool::Number => {
+                let r = (self.width + 10).clamp(12, 46);
+                (self.a.0 - r, self.a.1 - r, self.a.0 + r, self.a.1 + r)
+            }
+            Tool::Sticker => {
+                let (sw, sh) = self.sticker_side();
+                let (cx, cy) = self.a;
+                (cx - sw / 2, cy - sh / 2, cx + sw / 2, cy + sh / 2)
+            }
+            _ => self.bounds(),
+        }
+    }
+
+    pub fn center(&self) -> (f32, f32) {
+        let (x0, y0, x1, y1) = self.unrotated_box();
+        ((x0 + x1) as f32 * 0.5, (y0 + y1) as f32 * 0.5)
+    }
+
+    /// 旋转控制柄在屏幕坐标系中的中心点（位于顶部中点上方 24px 处，随 `angle` 旋转）。
+    pub fn rotate_handle_pos(&self) -> Option<(i32, i32)> {
+        if !self.supports_rotate() {
+            return None;
+        }
+        let (x0, y0, x1, _) = self.unrotated_box();
+        let top_mid = ((x0 + x1) as f32 * 0.5, (y0 - 24) as f32);
+        let p = rotate_point_f(top_mid, self.center(), self.angle);
+        Some((p.0.round() as i32, p.1.round() as i32))
+    }
+
+    /// 用 GDI 真实测量更新文字图元的右下角 `b`，彻底杜绝中文字体截断或异常换行。
+    pub fn sync_text_bounds(&mut self) {
+        if self.tool != Tool::Text {
+            return;
+        }
+        let pad = if self.text_box { self.text_box_pad.clamp(2, 24) } else { 0 };
+        let out_pad = if self.text_outline { self.text_outline_width.clamp(1, 6) } else { 0 };
+        let (tw, th) = measure_text_size(
+            &self.text,
+            self.width + 12,
+            self.bold,
+            self.italic,
+            &self.font_name,
+        );
+        self.b = (
+            self.a.0 + tw + (pad + out_pad) * 2 + 4,
+            self.a.1 + th + (pad + out_pad) * 2 + 2,
+        );
+    }
+
+    /// 命中检测：优先旋转柄/端点/角点/边中点，其次本体，支持旋转后的坐标逆变换。
     pub fn hit_handle(&self, pt: (i32, i32), tol: i32) -> ShapeHandle {
-        let near = |p: (i32, i32)| (pt.0 - p.0).abs() <= tol && (pt.1 - p.1).abs() <= tol;
+        let near = |a: (i32, i32), b: (i32, i32), r: i32| {
+            (a.0 - b.0).abs() <= r && (a.1 - b.1).abs() <= r
+        };
+        if let Some(rh) = self.rotate_handle_pos() {
+            if near(pt, rh, tol + 2) {
+                return ShapeHandle::Rotate;
+            }
+        }
+        // 把屏幕点逆旋转到图元本地坐标系
+        let lpt = if self.angle.abs() > 0.001 && self.supports_rotate() {
+            let p = rotate_point_f((pt.0 as f32, pt.1 as f32), self.center(), -self.angle);
+            (p.0.round() as i32, p.1.round() as i32)
+        } else {
+            pt
+        };
+
         match self.tool {
             Tool::Arrow => {
-                if near(self.a) {
+                if near(pt, self.a, tol) {
                     return ShapeHandle::Start;
                 }
-                if near(self.b) {
+                if near(pt, self.b, tol) {
                     return ShapeHandle::End;
                 }
                 if dist_to_segment(pt, self.a, self.b) <= (tol + self.width).max(8) as f32 {
@@ -226,39 +367,55 @@ impl Shape {
                 ShapeHandle::None
             }
             Tool::Rect | Tool::Ellipse | Tool::Mosaic | Tool::Spotlight => {
-                let (x0, y0, x1, y1) = (
-                    self.a.0.min(self.b.0),
-                    self.a.1.min(self.b.1),
-                    self.a.0.max(self.b.0),
-                    self.a.1.max(self.b.1),
-                );
+                let (x0, y0, x1, y1) = self.unrotated_box();
                 let mx = (x0 + x1) / 2;
                 let my = (y0 + y1) / 2;
-                if near((x0, y0)) {
+                if near(lpt, (x0, y0), tol) {
                     return ShapeHandle::TopLeft;
                 }
-                if near((x1, y0)) {
+                if near(lpt, (x1, y0), tol) {
                     return ShapeHandle::TopRight;
                 }
-                if near((x0, y1)) {
+                if near(lpt, (x0, y1), tol) {
                     return ShapeHandle::BottomLeft;
                 }
-                if near((x1, y1)) {
+                if near(lpt, (x1, y1), tol) {
                     return ShapeHandle::BottomRight;
                 }
-                if near((mx, y0)) {
+                if near(lpt, (mx, y0), tol) {
                     return ShapeHandle::Top;
                 }
-                if near((mx, y1)) {
+                if near(lpt, (mx, y1), tol) {
                     return ShapeHandle::Bottom;
                 }
-                if near((x0, my)) {
+                if near(lpt, (x0, my), tol) {
                     return ShapeHandle::Left;
                 }
-                if near((x1, my)) {
+                if near(lpt, (x1, my), tol) {
                     return ShapeHandle::Right;
                 }
-                if pt.0 >= x0 - tol && pt.0 <= x1 + tol && pt.1 >= y0 - tol && pt.1 <= y1 + tol {
+                if lpt.0 >= x0 - tol && lpt.0 <= x1 + tol && lpt.1 >= y0 - tol && lpt.1 <= y1 + tol
+                {
+                    return ShapeHandle::Body;
+                }
+                ShapeHandle::None
+            }
+            Tool::Text | Tool::Number | Tool::Sticker => {
+                let (x0, y0, x1, y1) = self.unrotated_box();
+                if near(lpt, (x0, y0), tol) {
+                    return ShapeHandle::TopLeft;
+                }
+                if near(lpt, (x1, y0), tol) {
+                    return ShapeHandle::TopRight;
+                }
+                if near(lpt, (x0, y1), tol) {
+                    return ShapeHandle::BottomLeft;
+                }
+                if near(lpt, (x1, y1), tol) {
+                    return ShapeHandle::BottomRight;
+                }
+                if lpt.0 >= x0 - tol && lpt.0 <= x1 + tol && lpt.1 >= y0 - tol && lpt.1 <= y1 + tol
+                {
                     return ShapeHandle::Body;
                 }
                 ShapeHandle::None
@@ -274,8 +431,15 @@ impl Shape {
         }
     }
 
-    /// 拖拽控制点更新图形位置 / 尺寸 / 方向。
-    pub fn apply_drag(&mut self, handle: ShapeHandle, dx: i32, dy: i32, pt: (i32, i32)) {
+    /// 拖拽控制点更新图形位置 / 尺寸 / 方向 / 旋转角度（`snap_15` 按住 Shift 时 15° 吸附）。
+    pub fn apply_drag_ext(
+        &mut self,
+        handle: ShapeHandle,
+        dx: i32,
+        dy: i32,
+        pt: (i32, i32),
+        snap_15: bool,
+    ) {
         match handle {
             ShapeHandle::None => {}
             ShapeHandle::Body => {
@@ -292,39 +456,85 @@ impl Shape {
             ShapeHandle::End => {
                 self.b = pt;
             }
+            ShapeHandle::Rotate => {
+                let (cx, cy) = self.center();
+                let mut ang = (pt.1 as f32 - cy).atan2(pt.0 as f32 - cx) + std::f32::consts::FRAC_PI_2;
+                if snap_15 {
+                    let step = std::f32::consts::PI / 12.0;
+                    ang = (ang / step).round() * step;
+                }
+                self.angle = ang;
+            }
+            h if matches!(self.tool, Tool::Text | Tool::Number | Tool::Sticker) => {
+                // 文字/序号/贴纸拖四角等比缩放（按指针到中心距离的变化调整字号/半径/倍率）
+                let (cx, cy) = self.center();
+                let (x0, y0, x1, y1) = self.unrotated_box();
+                let old_r = (((x1 - x0) as f32 * 0.5).hypot((y1 - y0) as f32 * 0.5)).max(12.0);
+                let new_r = ((pt.0 as f32 - cx).hypot(pt.1 as f32 - cy)).max(10.0);
+                let ratio = (new_r / old_r).clamp(0.5, 2.0);
+                let _ = h;
+                match self.tool {
+                    Tool::Text => {
+                        let old_font = (self.width + 12) as f32;
+                        let next_font = (old_font * ratio).round().clamp(13.0, 96.0) as i32;
+                        self.width = (next_font - 12).clamp(1, 84);
+                        self.sync_text_bounds();
+                        // 保持文字块中心稳定
+                        let (ncx, ncy) = self.center();
+                        let sdx = (cx - ncx).round() as i32;
+                        let sdy = (cy - ncy).round() as i32;
+                        self.a = (self.a.0 + sdx, self.a.1 + sdy);
+                        self.b = (self.b.0 + sdx, self.b.1 + sdy);
+                    }
+                    Tool::Number => {
+                        let next_r = new_r.clamp(12.0, 46.0).round() as i32;
+                        self.width = (next_r - 10).clamp(1, 36);
+                    }
+                    Tool::Sticker => {
+                        self.scale = (self.scale * ratio).clamp(0.25, 4.0);
+                    }
+                    _ => {}
+                }
+            }
             h => {
+                let lpt = if self.angle.abs() > 0.001 && self.supports_rotate() {
+                    let p = rotate_point_f((pt.0 as f32, pt.1 as f32), self.center(), -self.angle);
+                    (p.0.round() as i32, p.1.round() as i32)
+                } else {
+                    pt
+                };
                 let mut x0 = self.a.0.min(self.b.0);
                 let mut y0 = self.a.1.min(self.b.1);
                 let mut x1 = self.a.0.max(self.b.0);
                 let mut y1 = self.a.1.max(self.b.1);
                 match h {
                     ShapeHandle::TopLeft => {
-                        x0 = pt.0.min(x1 - 6);
-                        y0 = pt.1.min(y1 - 6);
+                        x0 = lpt.0.min(x1 - 6);
+                        y0 = lpt.1.min(y1 - 6);
                     }
                     ShapeHandle::TopRight => {
-                        x1 = pt.0.max(x0 + 6);
-                        y0 = pt.1.min(y1 - 6);
+                        x1 = lpt.0.max(x0 + 6);
+                        y0 = lpt.1.min(y1 - 6);
                     }
                     ShapeHandle::BottomLeft => {
-                        x0 = pt.0.min(x1 - 6);
-                        y1 = pt.1.max(y0 + 6);
+                        x0 = lpt.0.min(x1 - 6);
+                        y1 = lpt.1.max(y0 + 6);
                     }
                     ShapeHandle::BottomRight => {
-                        x1 = pt.0.max(x0 + 6);
-                        y1 = pt.1.max(y0 + 6);
+                        x1 = lpt.0.max(x0 + 6);
+                        y1 = lpt.1.max(y0 + 6);
                     }
                     ShapeHandle::Top => {
-                        y0 = pt.1.min(y1 - 6);
+                        y0 = lpt.1.min(y1 - 6);
                     }
                     ShapeHandle::Bottom => {
-                        y1 = pt.1.max(y0 + 6);
+                        y1 = lpt.1.max(y0 + 6);
                     }
                     ShapeHandle::Left => {
-                        x0 = pt.0.min(x1 - 6);
+                        x0 = lpt.0.min(x1 - 6);
                     }
                     ShapeHandle::Right => {
-                        x1 = pt.0.max(x0 + 6);
+                        x1 = lpt.0.max(x0 + 6);
                     }
                     _ => {}
                 }
@@ -334,12 +544,16 @@ impl Shape {
         }
     }
 
-    /// 绘制选中图形的交互编辑手柄（矩形/椭圆/马赛克/聚光灯画 8 点，箭头画首尾 2 点）。
+    #[cfg(test)]
+    pub fn apply_drag(&mut self, handle: ShapeHandle, dx: i32, dy: i32, pt: (i32, i32)) {
+        self.apply_drag_ext(handle, dx, dy, pt, false);
+    }
+
+    /// 绘制选中图形的交互编辑手柄（支持旋转后的外框、角点缩放柄、顶部旋转柄与箭头首尾点）。
     pub unsafe fn draw_edit_handles(&self, hdc: HDC, offset: (i32, i32)) {
         let accent = colorref([0x15, 0x5B, 0xD7]);
         let white = colorref([255, 255, 255]);
-        let draw_dot = |cx: i32, cy: i32| {
-            let r = 5;
+        let draw_dot = |cx: i32, cy: i32, r: i32| {
             let pen = CreatePen(PS_SOLID, 2, accent);
             let brush = CreateSolidBrush(white);
             let op = SelectObject(hdc, pen);
@@ -352,35 +566,62 @@ impl Shape {
         };
 
         if self.tool == Tool::Arrow {
-            draw_dot(self.a.0 - offset.0, self.a.1 - offset.1);
-            draw_dot(self.b.0 - offset.0, self.b.1 - offset.1);
+            draw_dot(self.a.0 - offset.0, self.a.1 - offset.1, 5);
+            draw_dot(self.b.0 - offset.0, self.b.1 - offset.1, 5);
             return;
         }
 
-        let (x0, y0, x1, y1) = match self.tool {
-            Tool::Rect | Tool::Ellipse | Tool::Mosaic | Tool::Spotlight => (
-                self.a.0.min(self.b.0) - offset.0,
-                self.a.1.min(self.b.1) - offset.1,
-                self.a.0.max(self.b.0) - offset.0,
-                self.a.1.max(self.b.1) - offset.1,
-            ),
-            _ => {
-                let (bx0, by0, bx1, by1) = self.bounds();
-                (
-                    bx0 - 3 - offset.0,
-                    by0 - 3 - offset.1,
-                    bx1 + 3 - offset.0,
-                    by1 + 3 - offset.1,
-                )
-            }
+        let (x0, y0, x1, y1) = self.unrotated_box();
+        let center = self.center();
+        let map = |lx: i32, ly: i32| -> (i32, i32) {
+            let p = if self.angle.abs() > 0.001 && self.supports_rotate() {
+                rotate_point_f((lx as f32, ly as f32), center, self.angle)
+            } else {
+                (lx as f32, ly as f32)
+            };
+            (p.0.round() as i32 - offset.0, p.1.round() as i32 - offset.1)
         };
+
+        // 旋转后的四边虚线外框
+        let c0 = map(x0, y0);
+        let c1 = map(x1, y0);
+        let c2 = map(x1, y1);
+        let c3 = map(x0, y1);
+        let box_pts = [
+            POINT { x: c0.0, y: c0.1 },
+            POINT { x: c1.0, y: c1.1 },
+            POINT { x: c2.0, y: c2.1 },
+            POINT { x: c3.0, y: c3.1 },
+            POINT { x: c0.0, y: c0.1 },
+        ];
         let pen = CreatePen(PS_DASH, 1, accent);
         let op = SelectObject(hdc, pen);
-        let ob = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
-        Rectangle(hdc, x0, y0, x1, y1);
-        SelectObject(hdc, ob);
+        Polyline(hdc, box_pts.as_ptr(), 5);
         SelectObject(hdc, op);
         DeleteObject(pen);
+
+        // 顶部旋转连接杆 + 旋转圆柄（绿蓝强调，易于识别）
+        if let Some(rh) = self.rotate_handle_pos() {
+            let top_mid = map((x0 + x1) / 2, y0);
+            let rh_loc = (rh.0 - offset.0, rh.1 - offset.1);
+            let stem_pen = CreatePen(PS_SOLID, 2, accent);
+            let osp = SelectObject(hdc, stem_pen);
+            MoveToEx(hdc, top_mid.0, top_mid.1, std::ptr::null_mut());
+            LineTo(hdc, rh_loc.0, rh_loc.1);
+            SelectObject(hdc, osp);
+            DeleteObject(stem_pen);
+            draw_dot(rh_loc.0, rh_loc.1, 6);
+            // 旋转圆柄内画一个小圆心提示可拖拽旋转
+            let dot_b = CreateSolidBrush(accent);
+            let dot_p = CreatePen(PS_SOLID, 1, accent);
+            let ob = SelectObject(hdc, dot_b);
+            let op = SelectObject(hdc, dot_p);
+            Ellipse(hdc, rh_loc.0 - 2, rh_loc.1 - 2, rh_loc.0 + 2, rh_loc.1 + 2);
+            SelectObject(hdc, op);
+            SelectObject(hdc, ob);
+            DeleteObject(dot_p);
+            DeleteObject(dot_b);
+        }
 
         if matches!(
             self.tool,
@@ -389,27 +630,31 @@ impl Shape {
             let mx = (x0 + x1) / 2;
             let my = (y0 + y1) / 2;
             for (hx, hy) in [
-                (x0, y0),
-                (mx, y0),
-                (x1, y0),
-                (x1, my),
-                (x1, y1),
-                (mx, y1),
-                (x0, y1),
-                (x0, my),
+                map(x0, y0),
+                map(mx, y0),
+                map(x1, y0),
+                map(x1, my),
+                map(x1, y1),
+                map(mx, y1),
+                map(x0, y1),
+                map(x0, my),
             ] {
-                draw_dot(hx, hy);
+                draw_dot(hx, hy, 5);
+            }
+        } else if matches!(self.tool, Tool::Text | Tool::Number | Tool::Sticker) {
+            for (hx, hy) in [c0, c1, c2, c3] {
+                draw_dot(hx, hy, 5);
             }
         }
     }
 
-    /// 贴纸的显示边长（DIP 概念里按物理像素，最长边 120px，等比缩放）。
+    /// 贴纸的显示边长（最长边 120px 基准，再乘用户角点拖拽缩放倍率 `scale`）。
     pub fn sticker_side(&self) -> (i32, i32) {
         if let Some(s) = &self.sticker {
             let max = 120i32;
             let w = s.w.max(1) as i32;
             let h = s.h.max(1) as i32;
-            let k = (max as f32 / w.max(h) as f32).min(1.0);
+            let k = (max as f32 / w.max(h) as f32).min(1.0) * self.scale.clamp(0.25, 4.0);
             (
                 (w as f32 * k).round().max(16.0) as i32,
                 (h as f32 * k).round().max(16.0) as i32,
@@ -446,6 +691,28 @@ impl Shape {
     /// `offset` 是「屏幕坐标 → 目标 DC 坐标」要减掉的原点。
     /// `sample` 按屏幕坐标取 BGR，马赛克用。
     pub unsafe fn draw(&self, hdc: HDC, offset: (i32, i32), sample: &dyn Fn(i32, i32) -> [u8; 3]) {
+        let rotated = self.angle.abs() > 0.001 && self.supports_rotate();
+        let prev_mode = if rotated {
+            let mode = SetGraphicsMode(hdc, GM_ADVANCED);
+            let (cx, cy) = self.center();
+            let lcx = cx - offset.0 as f32;
+            let lcy = cy - offset.1 as f32;
+            let cos_a = self.angle.cos();
+            let sin_a = self.angle.sin();
+            let xform = XFORM {
+                eM11: cos_a,
+                eM12: sin_a,
+                eM21: -sin_a,
+                eM22: cos_a,
+                eDx: lcx - lcx * cos_a + lcy * sin_a,
+                eDy: lcy - lcx * sin_a - lcy * cos_a,
+            };
+            SetWorldTransform(hdc, &xform);
+            Some(mode)
+        } else {
+            None
+        };
+
         match self.tool {
             Tool::Rect | Tool::Ellipse => self.draw_box(hdc, offset),
             Tool::Arrow => self.draw_arrow(hdc, offset),
@@ -457,6 +724,11 @@ impl Shape {
             Tool::Sticker => self.draw_sticker(hdc, offset),
             // 聚光灯统一在 draw_spotlights 层渲染；取色器/移动/橡皮擦不直接落图形
             Tool::Picker | Tool::Move | Tool::Spotlight | Tool::Eraser => {}
+        }
+
+        if let Some(mode) = prev_mode {
+            ModifyWorldTransform(hdc, std::ptr::null(), MWT_IDENTITY);
+            SetGraphicsMode(hdc, if mode == 0 { GM_COMPATIBLE } else { mode });
         }
     }
 
@@ -698,47 +970,108 @@ impl Shape {
         if self.text.is_empty() {
             return;
         }
-        let (x0, y0, x1, y1) = self.bounds();
-        let mut rect = RECT {
-            left: x0 - offset.0,
-            top: y0 - offset.1,
-            right: (x1 - offset.0).max(x0 - offset.0 + 40),
-            bottom: (y1 - offset.1).max(y0 - offset.1 + 28),
-        };
-        let font = make_styled_font(self.width + 12, self.bold, self.italic, &self.font_name);
+        let pad = if self.text_box { self.text_box_pad.clamp(2, 24) } else { 0 };
+        let out_pad = if self.text_outline { self.text_outline_width.clamp(1, 6) } else { 0 };
+        let size = self.width + 12;
+        let (tw, th) = measure_text_size(&self.text, size, self.bold, self.italic, &self.font_name);
+        let bx0 = self.a.0 - offset.0;
+        let by0 = self.a.1 - offset.1;
+        let bw = (tw + (pad + out_pad) * 2 + 4).max(24);
+        let bh = (th + (pad + out_pad) * 2 + 2).max(20);
+
+        // 1. 可选文本框（对齐 PixPin：支持不透明度、圆角、内边距与细边框）
+        if self.text_box {
+            draw_text_box_bg(
+                hdc,
+                (bx0, by0, bx0 + bw, by0 + bh),
+                self.text_box_bg,
+                self.text_box_opacity,
+                self.text_box_radius,
+            );
+        }
+
+        let font = make_styled_font(size, self.bold, self.italic, &self.font_name);
         let old_font = SelectObject(hdc, font);
         let wide: Vec<u16> = self.text.encode_utf16().collect();
         SetBkMode(hdc, TRANSPARENT as i32);
+        let tx = bx0 + pad + out_pad;
+        let ty = by0 + pad + out_pad;
+
+        // 2. 可选文字描边（环形均匀采样，边缘圆润无锯齿）
+        if self.text_outline && self.text_outline_width > 0 {
+            let ow = self.text_outline_width.clamp(1, 6);
+            SetTextColor(hdc, colorref(self.text_outline_color));
+            let steps = (ow * 8).clamp(8, 24);
+            for s in 0..steps {
+                let a = (s as f32 / steps as f32) * std::f32::consts::TAU;
+                let dx = (a.cos() * ow as f32).round() as i32;
+                let dy = (a.sin() * ow as f32).round() as i32;
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let mut r = RECT {
+                    left: tx + dx,
+                    top: ty + dy,
+                    right: tx + dx + tw + 16,
+                    bottom: ty + dy + th + 16,
+                };
+                DrawTextW(
+                    hdc,
+                    wide.as_ptr(),
+                    wide.len() as i32,
+                    &mut r,
+                    DT_LEFT | DT_TOP | DT_NOPREFIX | DT_NOCLIP,
+                );
+            }
+        }
+
+        // 3. 主体文字（绝不强行 DT_WORDBREAK 截断中文）
+        let mut rect = RECT {
+            left: tx,
+            top: ty,
+            right: tx + tw + 16,
+            bottom: ty + th + 16,
+        };
         SetTextColor(hdc, colorref(self.color));
         DrawTextW(
             hdc,
             wide.as_ptr(),
             wide.len() as i32,
             &mut rect,
-            DT_LEFT | DT_TOP | DT_WORDBREAK,
+            DT_LEFT | DT_TOP | DT_NOPREFIX | DT_NOCLIP,
         );
         SelectObject(hdc, old_font);
         DeleteObject(font);
     }
 
-    /// 序号：支持实心圆 + 白字 或 空心彩框 + 彩字，方便讲步骤。
+    /// 序号：实心圆 + 白字，或真正透明内部的空心彩框 + 彩字（使用 `HOLLOW_BRUSH` 不再填白底）。
     unsafe fn draw_number(&self, hdc: HDC, offset: (i32, i32)) {
-        let r = (self.width + 10).clamp(12, 26);
+        let r = (self.width + 10).clamp(12, 46);
         let (cx, cy) = (self.a.0 - offset.0, self.a.1 - offset.1);
-        let (fill_col, border_col, border_w, text_col) = if self.hollow_number {
-            ([255, 255, 255], self.color, 2, colorref(self.color))
+        let (border_col, border_w, text_col) = if self.hollow_number {
+            (self.color, (r / 7).clamp(2, 4), colorref(self.color))
         } else {
-            (self.color, [255, 255, 255], 1, 0x00FF_FFFF)
+            ([255, 255, 255], 1, 0x00FF_FFFF)
         };
-        let brush = CreateSolidBrush(colorref(fill_col));
-        let old_brush = SelectObject(hdc, brush);
+        let fill_brush = if self.hollow_number {
+            std::ptr::null_mut()
+        } else {
+            CreateSolidBrush(colorref(self.color))
+        };
+        let old_brush = if self.hollow_number {
+            SelectObject(hdc, GetStockObject(HOLLOW_BRUSH))
+        } else {
+            SelectObject(hdc, fill_brush)
+        };
         let pen = CreatePen(PS_SOLID, border_w, colorref(border_col));
         let old_pen = SelectObject(hdc, pen);
         Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
         SelectObject(hdc, old_pen);
         SelectObject(hdc, old_brush);
         DeleteObject(pen);
-        DeleteObject(brush);
+        if !fill_brush.is_null() {
+            DeleteObject(fill_brush);
+        }
 
         let font = make_font((r as f32 * 1.15) as i32);
         let old_font = SelectObject(hdc, font);
@@ -762,20 +1095,10 @@ impl Shape {
         DeleteObject(font);
     }
 
+    /// 9 种对齐 PixPin 的箭头 / 纯直线 / 标尺渲染（彻底修复空心箭头与折线箭头穿帮问题）。
     unsafe fn draw_arrow(&self, hdc: HDC, offset: (i32, i32)) {
         let (ax, ay) = (self.a.0 - offset.0, self.a.1 - offset.1);
         let (bx, by) = (self.b.0 - offset.0, self.b.1 - offset.1);
-        if self.line_style == LineStyle::Solid {
-            let pen = CreatePen(PS_SOLID, self.width, colorref(self.color));
-            let old_pen = SelectObject(hdc, pen);
-            MoveToEx(hdc, ax, ay, std::ptr::null_mut());
-            LineTo(hdc, bx, by);
-            SelectObject(hdc, old_pen);
-            DeleteObject(pen);
-        } else {
-            draw_styled_polyline(hdc, &[(ax, ay), (bx, by)], self.width, self.color, self.line_style);
-        }
-
         let dx = (bx - ax) as f32;
         let dy = (by - ay) as f32;
         let len = (dx * dx + dy * dy).sqrt();
@@ -783,42 +1106,422 @@ impl Shape {
             return;
         }
         let (ux, uy) = (dx / len, dy / len);
-        let head = (self.width as f32 * 4.0).clamp(10.0, 28.0);
-        let wing = head * 0.45;
-        let draw_tip = |tip: (f32, f32), dir: (f32, f32)| {
+        let (px, py) = (-uy, ux);
+        let w = self.width.max(1);
+        let head = (w as f32 * 4.2 + 6.0).clamp(12.0, 34.0).min(len * 0.65);
+        let wing = head * 0.44;
+        let col = colorref(self.color);
+
+        // 锥形空心/实心箭头：整体 7 顶点多边形，空心使用 HOLLOW_BRUSH 真正透明内部！
+        if matches!(self.arrow_style, ArrowStyle::HollowTaper | ArrowStyle::SolidTaper) {
+            let neck_len = head * 0.85;
+            let neck_w = (w as f32 * 0.9 + 2.5).clamp(2.5, 11.0);
+            let tail_w = if self.arrow_style == ArrowStyle::HollowTaper {
+                (w as f32 * 0.25).clamp(1.0, 3.0)
+            } else {
+                0.6
+            };
+            let neck = (bx as f32 - ux * neck_len, by as f32 - uy * neck_len);
+            let pts = [
+                POINT {
+                    x: (ax as f32 + px * tail_w).round() as i32,
+                    y: (ay as f32 + py * tail_w).round() as i32,
+                },
+                POINT {
+                    x: (neck.0 + px * neck_w).round() as i32,
+                    y: (neck.1 + py * neck_w).round() as i32,
+                },
+                POINT {
+                    x: (neck.0 + px * wing * 1.15).round() as i32,
+                    y: (neck.1 + py * wing * 1.15).round() as i32,
+                },
+                POINT { x: bx, y: by },
+                POINT {
+                    x: (neck.0 - px * wing * 1.15).round() as i32,
+                    y: (neck.1 - py * wing * 1.15).round() as i32,
+                },
+                POINT {
+                    x: (neck.0 - px * neck_w).round() as i32,
+                    y: (neck.1 - py * neck_w).round() as i32,
+                },
+                POINT {
+                    x: (ax as f32 - px * tail_w).round() as i32,
+                    y: (ay as f32 - py * tail_w).round() as i32,
+                },
+            ];
+            let lb = LOGBRUSH {
+                lbStyle: BS_SOLID,
+                lbColor: col,
+                lbHatch: 0,
+            };
+            let stroke_w = if self.arrow_style == ArrowStyle::HollowTaper {
+                (w / 2 + 1).clamp(2, 5) as u32
+            } else {
+                1
+            };
+            let pen = ExtCreatePen(
+                (PS_GEOMETRIC | PS_SOLID | PS_JOIN_MITER) as u32,
+                stroke_w,
+                &lb,
+                0,
+                std::ptr::null(),
+            );
+            let brush = if self.arrow_style == ArrowStyle::SolidTaper {
+                CreateSolidBrush(col)
+            } else {
+                std::ptr::null_mut()
+            };
+            let op = SelectObject(hdc, pen);
+            let ob = if brush.is_null() {
+                SelectObject(hdc, GetStockObject(HOLLOW_BRUSH))
+            } else {
+                SelectObject(hdc, brush)
+            };
+            Polygon(hdc, pts.as_ptr(), pts.len() as i32);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            DeleteObject(pen);
+            if !brush.is_null() {
+                DeleteObject(brush);
+            }
+            return;
+        }
+
+        // 计算杆身起止点：实心箭头将杆身略微回缩到箭翼根部，避免粗线冲出尖端
+        let retract_b = match self.arrow_style {
+            ArrowStyle::Solid | ArrowStyle::DoubleSolid | ArrowStyle::DoubleDimension => head * 0.72,
+            ArrowStyle::Open | ArrowStyle::DoubleOpen => (w as f32 * 0.4).min(head * 0.2),
+            _ => 0.0,
+        };
+        let retract_a = match self.arrow_style {
+            ArrowStyle::DoubleSolid | ArrowStyle::DoubleDimension => head * 0.72,
+            ArrowStyle::DoubleOpen => (w as f32 * 0.4).min(head * 0.2),
+            _ => 0.0,
+        };
+        let sa = (
+            (ax as f32 + ux * retract_a).round() as i32,
+            (ay as f32 + uy * retract_a).round() as i32,
+        );
+        let sb = (
+            (bx as f32 - ux * retract_b).round() as i32,
+            (by as f32 - uy * retract_b).round() as i32,
+        );
+        if self.line_style == LineStyle::Solid {
+            let lb = LOGBRUSH {
+                lbStyle: BS_SOLID,
+                lbColor: col,
+                lbHatch: 0,
+            };
+            let pen = ExtCreatePen(
+                (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
+                w as u32,
+                &lb,
+                0,
+                std::ptr::null(),
+            );
+            let old_pen = SelectObject(hdc, pen);
+            MoveToEx(hdc, sa.0, sa.1, std::ptr::null_mut());
+            LineTo(hdc, sb.0, sb.1);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
+        } else {
+            draw_styled_polyline(hdc, &[sa, sb], w, self.color, self.line_style);
+        }
+
+        let draw_solid_tip = |tip: (f32, f32), dir: (f32, f32)| {
             let base = (tip.0 - dir.0 * head, tip.1 - dir.1 * head);
             let left = (base.0 - dir.1 * wing, base.1 + dir.0 * wing);
             let right = (base.0 + dir.1 * wing, base.1 - dir.0 * wing);
-            if self.arrow_style == ArrowStyle::Open {
-                let pen = CreatePen(PS_SOLID, self.width.max(2), colorref(self.color));
-                let old_pen = SelectObject(hdc, pen);
-                MoveToEx(hdc, left.0 as i32, left.1 as i32, std::ptr::null_mut());
-                LineTo(hdc, tip.0 as i32, tip.1 as i32);
-                LineTo(hdc, right.0 as i32, right.1 as i32);
-                SelectObject(hdc, old_pen);
-                DeleteObject(pen);
-            } else {
-                let pts = [
-                    POINT { x: tip.0 as i32, y: tip.1 as i32 },
-                    POINT { x: left.0 as i32, y: left.1 as i32 },
-                    POINT { x: right.0 as i32, y: right.1 as i32 },
-                ];
-                let brush = CreateSolidBrush(colorref(self.color));
-                let old_brush = SelectObject(hdc, brush);
-                let pen = CreatePen(PS_SOLID, 1, colorref(self.color));
-                let old_pen = SelectObject(hdc, pen);
-                Polygon(hdc, pts.as_ptr(), 3);
-                SelectObject(hdc, old_pen);
-                SelectObject(hdc, old_brush);
-                DeleteObject(pen);
-                DeleteObject(brush);
-            }
+            let pts = [
+                POINT {
+                    x: tip.0.round() as i32,
+                    y: tip.1.round() as i32,
+                },
+                POINT {
+                    x: left.0.round() as i32,
+                    y: left.1.round() as i32,
+                },
+                POINT {
+                    x: right.0.round() as i32,
+                    y: right.1.round() as i32,
+                },
+            ];
+            let brush = CreateSolidBrush(col);
+            let old_brush = SelectObject(hdc, brush);
+            let pen = CreatePen(PS_SOLID, 1, col);
+            let old_pen = SelectObject(hdc, pen);
+            Polygon(hdc, pts.as_ptr(), 3);
+            SelectObject(hdc, old_pen);
+            SelectObject(hdc, old_brush);
+            DeleteObject(pen);
+            DeleteObject(brush);
         };
-        draw_tip((bx as f32, by as f32), (ux, uy));
-        if self.arrow_style == ArrowStyle::Double {
-            draw_tip((ax as f32, ay as f32), (-ux, -uy));
+
+        let draw_open_tip = |tip: (f32, f32), dir: (f32, f32)| {
+            let base = (tip.0 - dir.0 * head * 0.88, tip.1 - dir.1 * head * 0.88);
+            let left = (base.0 - dir.1 * wing, base.1 + dir.0 * wing);
+            let right = (base.0 + dir.1 * wing, base.1 - dir.0 * wing);
+            let lb = LOGBRUSH {
+                lbStyle: BS_SOLID,
+                lbColor: col,
+                lbHatch: 0,
+            };
+            let pen = ExtCreatePen(
+                (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
+                w.max(2) as u32,
+                &lb,
+                0,
+                std::ptr::null(),
+            );
+            let old_pen = SelectObject(hdc, pen);
+            let pts = [
+                POINT {
+                    x: left.0.round() as i32,
+                    y: left.1.round() as i32,
+                },
+                POINT {
+                    x: tip.0.round() as i32,
+                    y: tip.1.round() as i32,
+                },
+                POINT {
+                    x: right.0.round() as i32,
+                    y: right.1.round() as i32,
+                },
+            ];
+            Polyline(hdc, pts.as_ptr(), 3);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
+        };
+
+        let draw_cap_bar = |end_pt: (f32, f32)| {
+            let bar_half = (head * 0.52).max(w as f32 * 2.0 + 4.0);
+            let p0 = (
+                (end_pt.0 + px * bar_half).round() as i32,
+                (end_pt.1 + py * bar_half).round() as i32,
+            );
+            let p1 = (
+                (end_pt.0 - px * bar_half).round() as i32,
+                (end_pt.1 - py * bar_half).round() as i32,
+            );
+            let lb = LOGBRUSH {
+                lbStyle: BS_SOLID,
+                lbColor: col,
+                lbHatch: 0,
+            };
+            let pen = ExtCreatePen(
+                (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND) as u32,
+                w.max(2) as u32,
+                &lb,
+                0,
+                std::ptr::null(),
+            );
+            let old_pen = SelectObject(hdc, pen);
+            MoveToEx(hdc, p0.0, p0.1, std::ptr::null_mut());
+            LineTo(hdc, p1.0, p1.1);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
+        };
+
+        match self.arrow_style {
+            ArrowStyle::PlainLine => {}
+            ArrowStyle::Solid => draw_solid_tip((bx as f32, by as f32), (ux, uy)),
+            ArrowStyle::DoubleSolid => {
+                draw_solid_tip((bx as f32, by as f32), (ux, uy));
+                draw_solid_tip((ax as f32, ay as f32), (-ux, -uy));
+            }
+            ArrowStyle::Open => draw_open_tip((bx as f32, by as f32), (ux, uy)),
+            ArrowStyle::DoubleOpen => {
+                draw_open_tip((bx as f32, by as f32), (ux, uy));
+                draw_open_tip((ax as f32, ay as f32), (-ux, -uy));
+            }
+            ArrowStyle::Dimension => {
+                draw_cap_bar((ax as f32, ay as f32));
+                draw_cap_bar((bx as f32, by as f32));
+            }
+            ArrowStyle::DoubleDimension => {
+                draw_cap_bar((ax as f32, ay as f32));
+                draw_cap_bar((bx as f32, by as f32));
+                draw_solid_tip((bx as f32, by as f32), (ux, uy));
+                draw_solid_tip((ax as f32, ay as f32), (-ux, -uy));
+            }
+            ArrowStyle::HollowTaper | ArrowStyle::SolidTaper => {}
         }
     }
+}
+
+/// 围绕 `center` 顺时针旋转二维点 `angle` 弧度。
+pub fn rotate_point_f(pt: (f32, f32), center: (f32, f32), angle: f32) -> (f32, f32) {
+    let dx = pt.0 - center.0;
+    let dy = pt.1 - center.1;
+    let c = angle.cos();
+    let s = angle.sin();
+    (center.0 + dx * c - dy * s, center.1 + dx * s + dy * c)
+}
+
+/// 用 GDI `DrawTextW(DT_CALCRECT)` 真实测量多行中英文像素宽高（绝不误算中文宽度）。
+pub fn measure_text_size(
+    text: &str,
+    size: i32,
+    bold: bool,
+    italic: bool,
+    font_name: &str,
+) -> (i32, i32) {
+    let line_h = (size as f32 * 1.25).round().max(16.0) as i32;
+    if text.is_empty() {
+        return (12, line_h);
+    }
+    unsafe {
+        let hdc = GetDC(std::ptr::null_mut());
+        if hdc.is_null() {
+            let cols = text.lines().map(|l| l.chars().count() as i32).max().unwrap_or(1);
+            let lines = text.split('\n').count().max(1) as i32;
+            return ((cols * size).max(16), lines * line_h);
+        }
+        let font = make_styled_font(size, bold, italic, font_name);
+        let old = SelectObject(hdc, font);
+        let mut max_w = 12i32;
+        let mut total_h = 0i32;
+        for line in text.split('\n') {
+            if line.is_empty() {
+                total_h += line_h;
+                continue;
+            }
+            let wide: Vec<u16> = line.encode_utf16().collect();
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            DrawTextW(
+                hdc,
+                wide.as_ptr(),
+                wide.len() as i32,
+                &mut r,
+                DT_CALCRECT | DT_LEFT | DT_TOP | DT_NOPREFIX,
+            );
+            max_w = max_w.max(r.right - r.left + if italic { size / 4 + 3 } else { 2 });
+            total_h += (r.bottom - r.top).max(line_h);
+        }
+        SelectObject(hdc, old);
+        DeleteObject(font);
+        ReleaseDC(std::ptr::null_mut(), hdc);
+        (max_w.max(12), total_h.max(line_h))
+    }
+}
+
+/// 测量正在输入的文字末行光标 `(x_offset, y_offset, line_height)`，确保 2px 闪烁光标精准贴合字尾。
+pub fn measure_caret_offset(
+    text: &str,
+    size: i32,
+    bold: bool,
+    italic: bool,
+    font_name: &str,
+) -> (i32, i32, i32) {
+    let line_h = (size as f32 * 1.25).round().max(16.0) as i32;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let last_line = lines.last().copied().unwrap_or("");
+    let y_off = (lines.len().saturating_sub(1) as i32) * line_h;
+    if last_line.is_empty() {
+        return (0, y_off, line_h);
+    }
+    unsafe {
+        let hdc = GetDC(std::ptr::null_mut());
+        if hdc.is_null() {
+            return (last_line.chars().count() as i32 * size / 2, y_off, line_h);
+        }
+        let font = make_styled_font(size, bold, italic, font_name);
+        let old = SelectObject(hdc, font);
+        let wide: Vec<u16> = last_line.encode_utf16().collect();
+        let mut sz = SIZE { cx: 0, cy: 0 };
+        GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
+        SelectObject(hdc, old);
+        DeleteObject(font);
+        ReleaseDC(std::ptr::null_mut(), hdc);
+        (sz.cx + if italic { 2 } else { 0 }, y_off, sz.cy.max(line_h))
+    }
+}
+
+/// 带不透明度、圆角与精致细边的文本框背景（对齐 PixPin 文本框效果）。
+unsafe fn draw_text_box_bg(
+    hdc: HDC,
+    rect: (i32, i32, i32, i32),
+    bg: [u8; 3],
+    opacity_pct: u8,
+    radius: i32,
+) {
+    let w = (rect.2 - rect.0).max(2);
+    let h = (rect.3 - rect.1).max(2);
+    let rad = radius.clamp(0, (w.min(h) / 2).max(0));
+    let alpha = ((opacity_pct.min(100) as f32 / 100.0) * 255.0).round() as u8;
+
+    if alpha > 0 {
+        if let Ok(mut dib) = Dib::new(w as u32, h as u32) {
+            let stride = dib.stride;
+            let bits = dib.bits_mut();
+            let r_f = rad as f32;
+            let premul_r = ((bg[0] as u32 * alpha as u32) / 255) as u8;
+            let premul_g = ((bg[1] as u32 * alpha as u32) / 255) as u8;
+            let premul_b = ((bg[2] as u32 * alpha as u32) / 255) as u8;
+            for y in 0..h {
+                let row = y as usize * stride;
+                for x in 0..w {
+                    let inside = if rad <= 0 {
+                        true
+                    } else {
+                        let dx = if x < rad {
+                            (rad - x) as f32 - 0.5
+                        } else if x >= w - rad {
+                            (x - (w - rad)) as f32 + 0.5
+                        } else {
+                            0.0
+                        };
+                        let dy = if y < rad {
+                            (rad - y) as f32 - 0.5
+                        } else if y >= h - rad {
+                            (y - (h - rad)) as f32 + 0.5
+                        } else {
+                            0.0
+                        };
+                        dx * dx + dy * dy <= r_f * r_f
+                    };
+                    if inside {
+                        let o = row + x as usize * 4;
+                        bits[o] = premul_b;
+                        bits[o + 1] = premul_g;
+                        bits[o + 2] = premul_r;
+                        bits[o + 3] = alpha;
+                    }
+                }
+            }
+            let blend = BLENDFUNCTION {
+                BlendOp: 0,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            AlphaBlend(hdc, rect.0, rect.1, w, h, dib.dc, 0, 0, w, h, blend);
+        }
+    }
+
+    // 文本框清晰细边（亮底用深炭灰边，深底用浅灰边）
+    let lum = bg[0] as u32 * 3 + bg[1] as u32 * 6 + bg[2] as u32;
+    let border = if lum > 1400 {
+        [0x1E, 0x24, 0x2E]
+    } else {
+        [0xE2, 0xE8, 0xF0]
+    };
+    let pen = CreatePen(PS_SOLID, 1, colorref(border));
+    let op = SelectObject(hdc, pen);
+    let ob = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+    if rad > 0 {
+        RoundRect(hdc, rect.0, rect.1, rect.2, rect.3, rad * 2, rad * 2);
+    } else {
+        Rectangle(hdc, rect.0, rect.1, rect.2, rect.3);
+    }
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(pen);
 }
 
 fn dist_to_segment(p: (i32, i32), a: (i32, i32), b: (i32, i32)) -> f32 {
@@ -946,8 +1649,132 @@ fn make_styled_font(
     }
 }
 
-/// 实时文字输入预览（跟随当前字体、加粗、斜体与颜色）。
+/// 实时文字输入预览（完整渲染文本框、描边、字体、加粗、斜体、编辑虚线框与 2px 闪烁光标）。
 #[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_text_editing_preview(
+    hdc: HDC,
+    preview_shape: &Shape,
+    is_empty: bool,
+    caret_visible: bool,
+) {
+    let pad = if preview_shape.text_box {
+        preview_shape.text_box_pad.clamp(2, 24)
+    } else {
+        0
+    };
+    let out_pad = if preview_shape.text_outline {
+        preview_shape.text_outline_width.clamp(1, 6)
+    } else {
+        0
+    };
+    let size = preview_shape.width + 12;
+    let display_text = if is_empty {
+        "输入文字"
+    } else {
+        preview_shape.text.as_str()
+    };
+    let (tw, th) = measure_text_size(
+        display_text,
+        size,
+        preview_shape.bold,
+        preview_shape.italic,
+        &preview_shape.font_name,
+    );
+    let bx0 = preview_shape.a.0;
+    let by0 = preview_shape.a.1;
+    let bw = (tw + (pad + out_pad) * 2 + 12).max(48);
+    let bh = (th + (pad + out_pad) * 2 + 4).max(size + 10);
+
+    if is_empty {
+        if preview_shape.text_box {
+            draw_text_box_bg(
+                hdc,
+                (bx0, by0, bx0 + bw, by0 + bh),
+                preview_shape.text_box_bg,
+                preview_shape.text_box_opacity,
+                preview_shape.text_box_radius,
+            );
+        }
+        let font = make_styled_font(
+            size,
+            preview_shape.bold,
+            preview_shape.italic,
+            &preview_shape.font_name,
+        );
+        let old_font = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT as i32);
+        SetTextColor(hdc, colorref([148, 163, 184]));
+        let wide: Vec<u16> = display_text.encode_utf16().collect();
+        let mut r = RECT {
+            left: bx0 + pad + out_pad + 2,
+            top: by0 + pad + out_pad,
+            right: bx0 + bw,
+            bottom: by0 + bh,
+        };
+        DrawTextW(
+            hdc,
+            wide.as_ptr(),
+            wide.len() as i32,
+            &mut r,
+            DT_LEFT | DT_TOP | DT_NOPREFIX | DT_NOCLIP,
+        );
+        SelectObject(hdc, old_font);
+        DeleteObject(font);
+    } else {
+        preview_shape.draw(hdc, (0, 0), &|_, _| [0, 0, 0]);
+    }
+
+    // 清晰虚线编辑外框（方便定位正在输入的文本块）
+    let pen = CreatePen(PS_DASH, 1, colorref([0x15, 0x5B, 0xD7]));
+    let op = SelectObject(hdc, pen);
+    let ob = SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+    Rectangle(hdc, bx0 - 2, by0 - 2, bx0 + bw + 2, by0 + bh + 2);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(pen);
+
+    // 醒目 2px 闪烁插入光标（带 1px 反色描边，亮底/暗底/彩色底一律清晰可见）
+    if caret_visible {
+        let (cx_off, cy_off, lh) = if is_empty {
+            (0, 0, (size as f32 * 1.2).round() as i32)
+        } else {
+            measure_caret_offset(
+                &preview_shape.text,
+                size,
+                preview_shape.bold,
+                preview_shape.italic,
+                &preview_shape.font_name,
+            )
+        };
+        let cx = bx0 + pad + out_pad + cx_off + 2;
+        let cy0 = by0 + pad + out_pad + cy_off + 1;
+        let cy1 = cy0 + lh.max(14) - 2;
+        let lum = preview_shape.color[0] as u32 * 3
+            + preview_shape.color[1] as u32 * 6
+            + preview_shape.color[2] as u32;
+        let (outer, inner) = if lum > 1600 {
+            ([255, 255, 255], [0x11, 0x18, 0x27])
+        } else {
+            ([255, 255, 255], [0x15, 0x5B, 0xD7])
+        };
+        let halo = CreatePen(PS_SOLID, 4, colorref(outer));
+        let oh = SelectObject(hdc, halo);
+        MoveToEx(hdc, cx, cy0, std::ptr::null_mut());
+        LineTo(hdc, cx, cy1);
+        SelectObject(hdc, oh);
+        DeleteObject(halo);
+
+        let caret = CreatePen(PS_SOLID, 2, colorref(inner));
+        let oc = SelectObject(hdc, caret);
+        MoveToEx(hdc, cx, cy0, std::ptr::null_mut());
+        LineTo(hdc, cx, cy1);
+        SelectObject(hdc, oc);
+        DeleteObject(caret);
+    }
+}
+
+/// 实时文字输入预览（兼容旧签名）。
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn label_styled(
     hdc: HDC,
     x: i32,
@@ -1274,5 +2101,54 @@ mod tests {
         assert_eq!(arrow.b, (180, 40));
         arrow.apply_drag(ShapeHandle::Start, 0, 0, (20, 30));
         assert_eq!(arrow.a, (20, 30));
+    }
+
+    #[test]
+    fn shape_rotation_and_corner_scaling_work() {
+        let mut rect = Shape::new(Tool::Rect, (100, 100), [0x15, 0x5B, 0xD7], 3);
+        rect.b = (200, 160);
+        let rh = rect.rotate_handle_pos().expect("矩形支持旋转柄");
+        assert_eq!(rect.hit_handle(rh, 8), ShapeHandle::Rotate);
+        // 拖到中心右侧（90°），按住 Shift 吸附应精准落到 PI/2
+        rect.apply_drag_ext(ShapeHandle::Rotate, 0, 0, (240, 130), true);
+        assert!(
+            (rect.angle - std::f32::consts::FRAC_PI_2).abs() < 0.02,
+            "90° 吸附失败: {}",
+            rect.angle
+        );
+
+        // 文字角点缩放应改变字号并保持中心附近
+        let mut txt = Shape::new(Tool::Text, (100, 100), [0, 0, 0], 6);
+        txt.text = "测试文字".to_owned();
+        txt.sync_text_bounds();
+        let w0 = txt.width;
+        txt.apply_drag_ext(ShapeHandle::BottomRight, 0, 0, (txt.b.0 + 40, txt.b.1 + 30), false);
+        assert!(txt.width > w0, "拖大文字角点应放大字号: {} -> {}", w0, txt.width);
+
+        // 序号角点缩放应改变圆半径
+        let mut num = Shape::new(Tool::Number, (120, 120), [0xD6, 0x47, 0x50], 4);
+        num.text = "1".to_owned();
+        let nw0 = num.width;
+        num.apply_drag_ext(ShapeHandle::BottomRight, 0, 0, (150, 150), false);
+        assert!(num.width > nw0);
+
+        // 贴纸角点缩放应改变 scale 倍率
+        let mut st = sticker(120, 120);
+        st.apply_drag_ext(ShapeHandle::BottomRight, 0, 0, (220, 220), false);
+        assert!(st.scale > 1.0);
+        assert_eq!(ArrowStyle::ALL.len(), 9);
+        assert!(ArrowStyle::ALL.contains(&ArrowStyle::PlainLine));
+        assert!(ArrowStyle::ALL.contains(&ArrowStyle::HollowTaper));
+    }
+
+    #[test]
+    fn text_measurement_handles_cjk_and_multiline_without_clipping() {
+        let (w1, h1) = measure_text_size("是的啊", 24, true, false, "Microsoft YaHei UI");
+        let (w2, h2) = measure_text_size("是的啊\n第二行更长一些", 24, true, false, "Microsoft YaHei UI");
+        assert!(w1 >= 40, "中文测量宽度过窄: {w1}");
+        assert!(w2 > w1, "长行宽度应大于短行: {w2} vs {w1}");
+        assert!(h2 >= h1 * 2 - 4, "两行高度应约为单行两倍: {h2} vs {h1}");
+        let (cx, cy, lh) = measure_caret_offset("第一行\n是的啊", 24, true, false, "Microsoft YaHei UI");
+        assert!(cx >= 40 && cy > 0 && lh >= 20, "光标位置异常: ({cx},{cy},{lh})");
     }
 }

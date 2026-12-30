@@ -114,8 +114,23 @@ pub struct Config {
     pub shot_fonts: String,
     /// 剪贴板悬浮放大预览触发方式：`alt`（悬停+Alt / Space）、`space`（Space 开关）、`hover`（悬停自动）、`off`（关闭）。
     pub preview_trigger: String,
-    /// 剪贴板图片条目标题显示样式：`time_size`（时间+尺寸）、`source_time`（来源+时间）、`size_ratio`（尺寸+比例）、`simple`（区域截图）。
+    /// 旧版单选样式字段（保留向下兼容；新版由 `image_info_fields` 多选控制）。
     pub image_title_style: String,
+    /// 剪贴板截图显示信息多选（2~3 项，逗号分隔）：
+    /// 可选 `daily_seq`（每日自动编号 截图1/2…）、`time`（精确时间）、`dims`（分辨率）、`source`（来源应用）、`size`（文件大小）、`ratio`（画幅比例）。
+    pub image_info_fields: String,
+    /// 剪贴板面板切换与过渡动画开关（默认开启，仅在交互瞬间重绘，静止零开销）。
+    pub panel_animations: bool,
+    /// 自定义主题强调色（#RRGGBB；空 = 使用默认主题蓝）。
+    pub theme_accent: String,
+    /// 剪贴板自定义纯色背景（#RRGGBB；空 = 跟随浅色/深色主题默认底色）。
+    pub panel_bg_color: String,
+    /// 剪贴板窗口整体不透明度（55..=100%，默认 96%）。
+    pub panel_opacity: u8,
+    /// 剪贴板自定义图片背景路径（PNG/JPG/WebP；空 = 不使用背景图）。
+    pub panel_bg_image: String,
+    /// 自定义背景图显现度（5..=85%，默认 28%，自动叠加磨砂遮罩保障文字可读对比度）。
+    pub panel_bg_image_opacity: u8,
 }
 
 /// 截图工具栏可用的按钮 key（稳定标识，设置页与覆盖层共用）。
@@ -193,7 +208,7 @@ impl Default for Config {
             store_images: true,
             capture_to_clipboard: true,
             capture_auto_save: false,
-            save_dir: String::new(),
+            save_dir: paths::pictures_dir().to_string_lossy().into_owned(),
             save_filename: "clippin_{date}_{time}".to_string(),
             notify_after_capture: true,
             copy_path_after_save: false,
@@ -204,7 +219,10 @@ impl Default for Config {
             image_max_px: 4096,
             emoji_max_px: 256,
             emoji_auto_compress: true,
-            collect_dir: String::new(),
+            collect_dir: paths::pictures_dir()
+                .join("收藏")
+                .to_string_lossy()
+                .into_owned(),
             panel_font_size: 14.0,
             theme: "system".to_string(),
             start_with_windows: true,
@@ -237,9 +255,19 @@ impl Default for Config {
             shot_fonts: DEFAULT_SHOT_FONTS.to_string(),
             preview_trigger: "alt".to_string(),
             image_title_style: "time_size".to_string(),
+            image_info_fields: DEFAULT_IMAGE_INFO_FIELDS.to_string(),
+            panel_animations: true,
+            theme_accent: String::new(),
+            panel_bg_color: String::new(),
+            panel_opacity: 96,
+            panel_bg_image: String::new(),
+            panel_bg_image_opacity: 28,
         }
     }
 }
+
+pub const IMAGE_INFO_FIELD_KEYS: [&str; 6] = ["daily_seq", "time", "dims", "source", "size", "ratio"];
+pub const DEFAULT_IMAGE_INFO_FIELDS: &str = "daily_seq,time,dims";
 
 pub const DEFAULT_SHOT_FONTS: &str = "Microsoft YaHei UI,SimHei,SimSun,KaiTi,Consolas";
 
@@ -320,6 +348,52 @@ impl Config {
             DEFAULT_SHOT_FONTS.to_owned()
         } else {
             cleaned.join(",")
+        };
+    }
+
+    /// 解析剪贴板截图显示信息多选字段（保序、去重、过滤非法项，始终保留 2~3 项，默认每日编号+时间+尺寸）。
+    pub fn image_info_list(&self) -> Vec<String> {
+        let raw = if self.image_info_fields.trim().is_empty() {
+            DEFAULT_IMAGE_INFO_FIELDS
+        } else {
+            self.image_info_fields.as_str()
+        };
+        let mut out = Vec::new();
+        for tok in raw.split([',', ';']).map(str::trim) {
+            if IMAGE_INFO_FIELD_KEYS.contains(&tok) && !out.iter().any(|x: &String| x == tok) {
+                out.push(tok.to_owned());
+                if out.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        if out.len() < 2 {
+            for def in DEFAULT_IMAGE_INFO_FIELDS.split(',') {
+                if !out.iter().any(|x| x == def) {
+                    out.push(def.to_owned());
+                }
+                if out.len() >= 2 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn set_image_info_list(&mut self, fields: &[String]) {
+        let mut out = Vec::new();
+        for tok in fields.iter().map(|s| s.trim()) {
+            if IMAGE_INFO_FIELD_KEYS.contains(&tok) && !out.iter().any(|x: &String| x == tok) {
+                out.push(tok.to_owned());
+                if out.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        self.image_info_fields = if out.is_empty() {
+            DEFAULT_IMAGE_INFO_FIELDS.to_owned()
+        } else {
+            out.join(",")
         };
     }
 
@@ -442,6 +516,24 @@ impl Config {
         if self.shot_toolbar_items.len() > 1024 {
             bail!("shot_toolbar_items 过长");
         }
+        if !(55..=100).contains(&self.panel_opacity) {
+            bail!("panel_opacity 超出范围 55..=100");
+        }
+        if !(5..=85).contains(&self.panel_bg_image_opacity) {
+            bail!("panel_bg_image_opacity 超出范围 5..=85");
+        }
+        if !self.theme_accent.trim().is_empty() && parse_hex_rgb(&self.theme_accent).is_none() {
+            bail!("theme_accent 必须是合法的 #RRGGBB 色值");
+        }
+        if !self.panel_bg_color.trim().is_empty() && parse_hex_rgb(&self.panel_bg_color).is_none() {
+            bail!("panel_bg_color 必须是合法的 #RRGGBB 色值");
+        }
+        if self.panel_bg_image.len() > 1024 {
+            bail!("panel_bg_image 路径过长");
+        }
+        if self.image_info_fields.len() > 256 {
+            bail!("image_info_fields 过长");
+        }
 
         // 三个全局热键：格式合法、至少一个修饰键、规范 (mods, vk) 两两不同。
         let globals = [
@@ -542,10 +634,10 @@ impl Config {
     }
 
     /// 收藏夹目录：截图工具栏「★ → 存到收藏夹」的落盘位置。
-    /// 没配就用图片目录下的 `ClipPin\收藏`，不跟截图默认目录混。
+    /// 没配就用默认截图目录下的 `收藏`，不跟普通截图混。
     pub fn collect_dir(&self) -> std::path::PathBuf {
         if self.collect_dir.trim().is_empty() {
-            return paths::pictures_dir().join("ClipPin").join("收藏");
+            return paths::pictures_dir().join("收藏");
         }
         std::path::PathBuf::from(self.collect_dir.trim())
     }
@@ -1031,5 +1123,27 @@ mod config_io_tests {
         );
         assert!(matches!(load_strict_at(&path), ConfigLoad::Loaded(_)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_v05_defaults_and_theme_validation() {
+        let mut c = Config::default();
+        assert!(!c.save_dir.trim().is_empty(), "默认保存目录不可留空");
+        assert!(!c.collect_dir.trim().is_empty(), "默认收藏夹目录不可留空");
+        assert_eq!(c.image_info_list(), vec!["daily_seq", "time", "dims"]);
+        assert!(c.panel_animations);
+        assert_eq!(c.panel_opacity, 96);
+
+        c.theme_accent = "#10B981".to_owned();
+        c.panel_bg_color = "#141C2B".to_owned();
+        c.panel_opacity = 80;
+        c.panel_bg_image_opacity = 35;
+        assert!(c.validate().is_ok());
+
+        c.panel_opacity = 20;
+        assert!(c.validate().is_err());
+        c.panel_opacity = 90;
+        c.theme_accent = "not-a-color".to_owned();
+        assert!(c.validate().is_err());
     }
 }

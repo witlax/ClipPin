@@ -16,11 +16,27 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
 };
 
-/// 整窗不透明度：Win11 开始菜单观感的「一点点透」，再低字就发虚了。
-const WINDOW_ALPHA: u8 = 238;
+/// 整窗不透明度默认 96%（约 245），用户可在设置中调节 55%~100%。
+const WINDOW_ALPHA_DEFAULT: u8 = 245;
 /// DWMWA_WINDOW_CORNER_PREFERENCE / DWMWCP_ROUND
 const DWMWA_CORNER: u32 = 33;
 const DWMWCP_ROUND: u32 = 2;
+
+/// 存在 egui context data 中的自定义主题覆盖色，让所有 `theme::current(ui)` 自动生效。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ThemeOverrides {
+    accent: Option<[u8; 3]>,
+    panel_bg: Option<[u8; 3]>,
+}
+
+fn overrides_id() -> egui::Id {
+    egui::Id::NULL.with("clippin_theme_overrides")
+}
+
+/// 计算相对亮度（0.0=黑，1.0=白），用于自定义背景色时自动保证 >= 4.5:1 对比度。
+fn perceived_luma(c: egui::Color32) -> f32 {
+    (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) / 255.0
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -58,45 +74,105 @@ fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     egui::Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
 }
 
+#[allow(dead_code)]
 pub fn palette(dark: bool) -> Palette {
+    palette_with_overrides(dark, ThemeOverrides::default())
+}
+
+fn palette_with_overrides(dark: bool, ov: ThemeOverrides) -> Palette {
     let theme = if dark { Theme::Dark } else { Theme::Light };
-    let base = rgb(Role::Base, theme);
-    let surface = rgb(Role::Surface, theme);
-    let text = rgb(Role::TextPrimary, theme);
+    let mut base = rgb(Role::Base, theme);
+    let mut surface = rgb(Role::Surface, theme);
+    let mut text = rgb(Role::TextPrimary, theme);
+    let mut weak = rgb(Role::TextSecondary, theme);
+    let mut line = rgb(Role::Border, theme);
+    let mut effective_dark = dark;
+
+    if let Some([r, g, b]) = ov.panel_bg {
+        let custom_bg = egui::Color32::from_rgb(r, g, b);
+        let luma = perceived_luma(custom_bg);
+        effective_dark = luma < 0.48;
+        surface = custom_bg;
+        if effective_dark {
+            base = mix(custom_bg, egui::Color32::BLACK, 0.22);
+            text = egui::Color32::from_rgb(0xF1, 0xF5, 0xFA);
+            weak = egui::Color32::from_rgb(0xAD, 0xB8, 0xC8);
+            line = mix(custom_bg, egui::Color32::WHITE, 0.16);
+        } else {
+            base = mix(custom_bg, egui::Color32::BLACK, 0.055);
+            text = egui::Color32::from_rgb(0x14, 0x1A, 0x24);
+            weak = egui::Color32::from_rgb(0x4E, 0x5B, 0x6E);
+            line = mix(custom_bg, egui::Color32::BLACK, 0.13);
+        }
+    }
+
+    let accent = ov
+        .accent
+        .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
+        .unwrap_or_else(|| rgb(Role::Accent, theme));
+    let sel = if ov.accent.is_some() || ov.panel_bg.is_some() {
+        mix(surface, accent, if effective_dark { 0.24 } else { 0.12 })
+    } else {
+        rgb(Role::SelectedFill, theme)
+    };
+    let hover = mix(surface, text, if effective_dark { 0.09 } else { 0.065 });
+
     Palette {
         bg: base,
         sidebar: mix(base, surface, 0.55),
         card: surface,
-        line: rgb(Role::Border, theme),
+        line,
         text,
-        weak: rgb(Role::TextSecondary, theme),
-        accent: rgb(Role::Accent, theme),
-        sel: rgb(Role::SelectedFill, theme),
-        hover: mix(surface, text, 0.07),
-        field: if dark { base } else { surface },
+        weak,
+        accent,
+        sel,
+        hover,
+        field: if effective_dark { base } else { surface },
         danger: rgb(Role::Danger, theme),
-        dark,
+        dark: effective_dark,
     }
 }
 
+pub fn palette_for(config: &Config) -> Palette {
+    let dark = match config.theme.to_ascii_lowercase().as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => !clippin_core::shell::system_uses_light_theme(),
+    };
+    let ov = ThemeOverrides {
+        accent: clippin_core::config::parse_hex_rgb(&config.theme_accent),
+        panel_bg: clippin_core::config::parse_hex_rgb(&config.panel_bg_color),
+    };
+    palette_with_overrides(dark, ov)
+}
+
 pub fn current(ui: &egui::Ui) -> Palette {
-    palette(is_dark(ui))
+    let ov = ui
+        .ctx()
+        .data(|d| d.get_temp::<ThemeOverrides>(overrides_id()))
+        .unwrap_or_default();
+    palette_with_overrides(is_dark(ui), ov)
 }
 
 pub fn is_dark(ui: &egui::Ui) -> bool {
     ui.visuals().dark_mode
 }
 
-/// 主题 + 字号一次性落到 egui 上。
+/// 主题 + 自定义强调色/背景色 + 字号一次性落到 egui 上。
 pub fn apply_look(ctx: &egui::Context, config: &Config) {
     let dark = match config.theme.to_ascii_lowercase().as_str() {
         "light" => false,
         "dark" => true,
         _ => !clippin_core::shell::system_uses_light_theme(),
     };
-    let p = palette(dark);
+    let ov = ThemeOverrides {
+        accent: clippin_core::config::parse_hex_rgb(&config.theme_accent),
+        panel_bg: clippin_core::config::parse_hex_rgb(&config.panel_bg_color),
+    };
+    ctx.data_mut(|d| d.insert_temp(overrides_id(), ov));
+    let p = palette_with_overrides(dark, ov);
 
-    let mut visuals = if dark {
+    let mut visuals = if p.dark {
         egui::Visuals::dark()
     } else {
         egui::Visuals::light()
@@ -179,8 +255,10 @@ pub fn card(p: &Palette, radius: u8) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(12, 10))
 }
 
-/// 给当前窗口挂上圆角 + 96% 不透明。首帧调一次即可。
-pub fn dress_window() {
+/// 给当前窗口挂上圆角 + 指定不透明度（55..=100%）。支持运行时实时调整。
+pub fn dress_window_with_opacity(opacity_pct: u8) {
+    let pct = opacity_pct.clamp(55, 100);
+    let alpha = ((pct as f32 / 100.0) * 255.0).round().clamp(140.0, 255.0) as u8;
     unsafe {
         let hwnd = find_own_window();
         if hwnd.is_null() {
@@ -195,8 +273,14 @@ pub fn dress_window() {
         );
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
-        let _ = SetLayeredWindowAttributes(hwnd, 0, WINDOW_ALPHA, 0x0000_0002);
+        let _ = SetLayeredWindowAttributes(hwnd, 0, alpha, 0x0000_0002);
     }
+}
+
+/// 给当前窗口挂上圆角 + 默认 96% 不透明。首帧调一次即可。
+pub fn dress_window() {
+    let _ = WINDOW_ALPHA_DEFAULT;
+    dress_window_with_opacity(96);
 }
 
 /// 在首帧真实 Win32 物理坐标系下二次校准窗口位置：

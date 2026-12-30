@@ -62,6 +62,8 @@ const WM_SCROLL_TICK: u32 = WM_APP + 2;
 const TIMER_HOVER: usize = 1;
 /// 滚动长截图轮询定时器：统一检测滚动稳定帧（兼容滚轮/触控板/PageDown/拖滚动条）与 Enter/Esc 结束。
 const TIMER_SCROLL_POLL: usize = 2;
+/// 文字输入框闪烁光标定时器（530ms 节拍）。
+const TIMER_CARET: usize = 3;
 /// 滚动穿透色键（中性近黑 RGB 1,2,3 → COLORREF 0x00030201）：绝不使用刺眼洋红，彻底杜绝闪红屏。
 const SCROLL_COLORKEY_RGB: [u8; 3] = [1, 2, 3];
 const SCROLL_COLORKEY_REF: u32 = 0x0003_0201;
@@ -172,6 +174,10 @@ struct Scroll {
 enum PickerDrag {
     Sv,
     Hue,
+    TextOutlineWidth,
+    TextBoxOpacity,
+    TextBoxRadius,
+    TextBoxPad,
 }
 
 struct App {
@@ -219,8 +225,22 @@ struct App {
     text_italic: bool,
     /// 文字字体下标。
     text_font_idx: usize,
+    /// 文字描边设置（对齐 PixPin）。
+    text_outline: bool,
+    text_outline_width: i32,
+    text_outline_color: [u8; 3],
+    /// 文本框设置（对齐 PixPin）。
+    text_box: bool,
+    text_box_opacity: u8,
+    text_box_radius: i32,
+    text_box_pad: i32,
+    text_box_bg: [u8; 3],
+    /// 文字编辑闪烁光标状态。
+    caret_visible: bool,
     /// 序号空心圈样式。
     number_hollow: bool,
+    /// 序号手动输入编辑缓冲（点击 `#1` 直接键入任意起始序号）。
+    number_seq_edit: Option<String>,
     /// 马赛克模式：false = 像素马赛克，true = 平滑模糊。
     mosaic_blur: bool,
     /// 聚光灯形状：false = 矩形，true = 椭圆。
@@ -742,7 +762,17 @@ fn main() -> Result<()> {
         text_bold: true,
         text_italic: false,
         text_font_idx: 0,
+        text_outline: false,
+        text_outline_width: 2,
+        text_outline_color: [0x11, 0x18, 0x27],
+        text_box: false,
+        text_box_opacity: 100,
+        text_box_radius: 5,
+        text_box_pad: 10,
+        text_box_bg: [255, 255, 255],
+        caret_visible: true,
         number_hollow: false,
+        number_seq_edit: None,
         mosaic_blur: false,
         spotlight_round: false,
         scroll: None,
@@ -984,6 +1014,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             if iparam == TIMER_HOVER {
                 KillTimer(hwnd, TIMER_HOVER);
                 InvalidateRect(hwnd, std::ptr::null(), 0);
+            } else if iparam == TIMER_CARET {
+                let mut dirty = false;
+                if let Some(app) = APP.get() {
+                    if let Ok(mut app) = app.lock() {
+                        if app.text_at.is_some() {
+                            app.caret_visible = !app.caret_visible;
+                            dirty = true;
+                        } else {
+                            KillTimer(hwnd, TIMER_CARET);
+                        }
+                    }
+                }
+                if dirty {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
             } else if iparam == TIMER_SCROLL_POLL {
                 let mut should_finish = false;
                 let mut dirty = false;
@@ -1041,7 +1086,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 if let Some(s) = app.shapes.get_mut(idx) {
                                     s.width = v;
                                     if s.tool == Tool::Text {
-                                        s.b = text_extent(s.a, &s.text, s.width);
+                                        s.sync_text_bounds();
                                     }
                                 }
                             }
@@ -1091,12 +1136,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         );
                         app.sel = Some(rect);
                     }
-                    // 已有标注拖拽：移动位置、拖 8 点缩放框、拖首尾点改箭头方向与长度
+                    // 已有标注拖拽：移动位置、拖 8 点/4 角缩放、顶部圆柄旋转（按住 Shift 15° 吸附）、拖箭头首尾点
                     if let Some((index, handle, last)) = app.shape_drag {
                         let dx = pt.0 - last.0;
                         let dy = pt.1 - last.1;
+                        let snap = shift_down();
                         if let Some(shape) = app.shapes.get_mut(index) {
-                            shape.apply_drag(handle, dx, dy, pt);
+                            shape.apply_drag_ext(handle, dx, dy, pt, snap);
                         }
                         app.shape_drag = Some((index, handle, pt));
                     }
@@ -1153,6 +1199,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 if btn != Btn::Opt(toolbar::Opt::ValueEdit) {
                                     commit_size_edit(&mut app);
                                 }
+                                if btn != Btn::Opt(toolbar::Opt::NumberSeqVal) {
+                                    commit_number_seq_edit(&mut app);
+                                }
                                 if btn != Btn::PickerHex {
                                     commit_picker_hex(&mut app);
                                 }
@@ -1162,13 +1211,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     }
                                     app.slider_drag = true;
                                     SetCapture(hwnd);
-                                } else if btn == Btn::PickerSv {
-                                    app.picker_drag = Some(PickerDrag::Sv);
-                                    update_picker_drag(&mut app, &bar, PickerDrag::Sv, pt);
-                                    SetCapture(hwnd);
-                                } else if btn == Btn::PickerHue {
-                                    app.picker_drag = Some(PickerDrag::Hue);
-                                    update_picker_drag(&mut app, &bar, PickerDrag::Hue, pt);
+                                } else if let Some(pdrag) = match btn {
+                                    Btn::PickerSv => Some(PickerDrag::Sv),
+                                    Btn::PickerHue => Some(PickerDrag::Hue),
+                                    Btn::TextOutlineSlider => Some(PickerDrag::TextOutlineWidth),
+                                    Btn::TextBoxOpacitySlider => Some(PickerDrag::TextBoxOpacity),
+                                    Btn::TextBoxRadiusSlider => Some(PickerDrag::TextBoxRadius),
+                                    Btn::TextBoxPadSlider => Some(PickerDrag::TextBoxPad),
+                                    _ => None,
+                                } {
+                                    app.picker_drag = Some(pdrag);
+                                    update_picker_drag(&mut app, &bar, pdrag, pt);
                                     SetCapture(hwnd);
                                 } else {
                                     apply_btn(&mut app, btn);
@@ -1179,6 +1232,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 && pt.1 < bar.outer.3
                             {
                                 commit_size_edit(&mut app);
+                                commit_number_seq_edit(&mut app);
                                 commit_picker_hex(&mut app);
                                 app.bar_drag = Some(pt);
                                 handled = true;
@@ -1186,10 +1240,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             } else if bar.contains(pt) {
                                 // 点底板空白处：提交数值输入并吃掉点击，不动笔
                                 commit_size_edit(&mut app);
+                                commit_number_seq_edit(&mut app);
                                 commit_picker_hex(&mut app);
                                 handled = true;
                             } else {
                                 commit_size_edit(&mut app);
+                                commit_number_seq_edit(&mut app);
                                 commit_picker_hex(&mut app);
                                 if app.popup.is_some() {
                                     // 点别处收起二级弹层
@@ -1269,35 +1325,42 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                             SetCapture(hwnd);
                                         }
                                         Tool::Text => {
-                                            // 点到已有文字就接着改，空白处新建
+                                            // 点到已有文字就接着改（完整恢复描边与文本框样式），空白处新建并启动闪烁光标
                                             let hit = app.hit_text(pt);
                                             commit_text(&mut app);
                                             if let Some(index) = hit {
-                                                let (at, text, w, bold, italic, font_name) = {
-                                                    let s = &app.shapes[index];
-                                                    (s.a, s.text.clone(), s.width, s.bold, s.italic, s.font_name.clone())
-                                                };
-                                                app.width_px = w;
-                                                app.text_bold = bold;
-                                                app.text_italic = italic;
+                                                let s = app.shapes[index].clone();
+                                                app.width_px = s.width;
+                                                app.text_bold = s.bold;
+                                                app.text_italic = s.italic;
+                                                app.text_outline = s.text_outline;
+                                                app.text_outline_width = s.text_outline_width;
+                                                app.text_outline_color = s.text_outline_color;
+                                                app.text_box = s.text_box;
+                                                app.text_box_opacity = s.text_box_opacity;
+                                                app.text_box_radius = s.text_box_radius;
+                                                app.text_box_pad = s.text_box_pad;
+                                                app.text_box_bg = s.text_box_bg;
                                                 if let Some(pos) = app
                                                     .config
                                                     .shot_font_list()
                                                     .iter()
-                                                    .position(|f| f.eq_ignore_ascii_case(&font_name))
+                                                    .position(|f| f.eq_ignore_ascii_case(&s.font_name))
                                                 {
                                                     app.text_font_idx = pos;
                                                 }
                                                 app.selected = Some(index);
                                                 app.text_edit = Some(index);
-                                                app.text_at = Some(at);
-                                                app.text_buf = text;
+                                                app.text_at = Some(s.a);
+                                                app.text_buf = s.text;
                                             } else {
                                                 app.selected = None;
                                                 app.text_edit = None;
                                                 app.text_at = Some(pt);
                                                 app.text_buf.clear();
                                             }
+                                            app.caret_visible = true;
+                                            SetTimer(hwnd, TIMER_CARET, 530, None);
                                         }
                                         Tool::Number => {
                                             // 序号是「点一下放一个」，不需要拖
@@ -1661,6 +1724,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         } else {
                             pass_to_def = true;
                         }
+                    } else if app.number_seq_edit.is_some() {
+                        if key == KEY_ESCAPE {
+                            app.number_seq_edit = None;
+                        } else if key == KEY_RETURN {
+                            commit_number_seq_edit(&mut app);
+                        } else {
+                            pass_to_def = true;
+                        }
                     } else if app.size_edit.is_some() {
                         // 次级栏字号/线宽直接输入模式：Esc 取消、Enter 确认、数字/退格交给 WM_CHAR
                         if key == KEY_ESCAPE {
@@ -1672,21 +1743,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             pass_to_def = true;
                         }
                     } else if app.text_at.is_some() {
-                        // 文字编辑：Esc 取消、回车提交；其余按键（字符、退格、方向键、输入法切换）
-                        // 必须继续走 DefWindowProc -> TranslateMessage -> WM_CHAR，之前在这里
-                        // 全部返回 0，导致标注文字完全打不出来。
+                        // 文字编辑：Esc 取消、Shift+Enter 手动换行、Enter 提交；其余按键交给输入法与 WM_CHAR
+                        app.caret_visible = true;
                         if key == KEY_ESCAPE {
                             app.text_at = None;
                             app.text_buf.clear();
                             app.text_edit = None;
+                            KillTimer(hwnd, TIMER_CARET);
                             app.hint = Some("已取消文字输入".to_owned());
+                        } else if key == KEY_RETURN && shift {
+                            if app.text_buf.chars().count() < 400 {
+                                app.text_buf.push('\n');
+                            }
                         } else if key == KEY_RETURN {
                             commit_text(&mut app);
+                            KillTimer(hwnd, TIMER_CARET);
                         } else if ctrl && key == 0x56 {
-                            // Ctrl+V：把剪贴板文本贴进标注输入框
+                            // Ctrl+V：把剪贴板文本贴进标注输入框（保留换行）
                             if let Some(text) = clipboard::read_text() {
                                 for c in text.chars() {
-                                    if c != '\r' && c != '\n' && app.text_buf.chars().count() < 200 {
+                                    if c != '\r' && app.text_buf.chars().count() < 400 {
                                         app.text_buf.push(c);
                                     }
                                 }
@@ -1960,6 +2036,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             }
                             _ => {}
                         }
+                    } else if let Some(buf) = app.number_seq_edit.as_mut() {
+                        match ch {
+                            8 => {
+                                buf.pop();
+                                dirty = true;
+                            }
+                            13 => {
+                                commit_number_seq_edit(&mut app);
+                                dirty = true;
+                            }
+                            b if (b'0' as u32..=b'9' as u32).contains(&b) && buf.len() < 3 => {
+                                buf.push(b as u8 as char);
+                                dirty = true;
+                            }
+                            _ => {}
+                        }
                     } else if let Some(buf) = app.size_edit.as_mut() {
                         match ch {
                             8 => {
@@ -1977,18 +2069,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             _ => {}
                         }
                     } else if app.text_at.is_some() {
+                        app.caret_visible = true;
                         match ch {
                             8 => {
                                 app.text_buf.pop();
                                 dirty = true;
                             }
                             13 => {
-                                commit_text(&mut app);
-                                dirty = true;
+                                if shift_down() {
+                                    if app.text_buf.chars().count() < 400 {
+                                        app.text_buf.push('\n');
+                                        dirty = true;
+                                    }
+                                } else {
+                                    commit_text(&mut app);
+                                    KillTimer(hwnd, TIMER_CARET);
+                                    dirty = true;
+                                }
                             }
                             32..=0xFFFF => {
                                 if let Some(c) = char::from_u32(ch) {
-                                    if c != '\r' && c != '\n' && app.text_buf.chars().count() < 200
+                                    if c != '\r' && c != '\n' && app.text_buf.chars().count() < 400
                                     {
                                         app.text_buf.push(c);
                                         dirty = true;
@@ -2143,7 +2244,7 @@ unsafe fn cursor_for_shape_handle(handle: ShapeHandle) -> Option<HCURSOR> {
         ShapeHandle::Left | ShapeHandle::Right => {
             Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE))
         }
-        ShapeHandle::Start | ShapeHandle::End => {
+        ShapeHandle::Start | ShapeHandle::End | ShapeHandle::Rotate => {
             Some(LoadCursorW(std::ptr::null_mut(), IDC_HAND))
         }
         ShapeHandle::Body => Some(LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL)),
@@ -2212,6 +2313,9 @@ unsafe fn cursor_for_app(app: &App, pt: (i32, i32)) -> HCURSOR {
                 }
                 if app.tool == Tool::Text {
                     return LoadCursorW(std::ptr::null_mut(), IDC_IBEAM);
+                }
+                if app.tool == Tool::Number {
+                    return LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
                 }
             }
         }
@@ -2416,6 +2520,14 @@ fn commit_size_edit(app: &mut App) {
     } else {
         app.width_px = val.clamp(1, 36);
     }
+    if let Some(idx) = app.selected {
+        if let Some(s) = app.shapes.get_mut(idx) {
+            s.width = app.width_px;
+            if s.tool == Tool::Text {
+                s.sync_text_bounds();
+            }
+        }
+    }
 }
 
 fn commit_picker_hex(app: &mut App) {
@@ -2463,6 +2575,42 @@ fn update_picker_drag(app: &mut App, bar: &toolbar::Bar, drag: PickerDrag, pt: (
                 app.picker_hsv.0 = h;
             }
         }
+        PickerDrag::TextOutlineWidth => {
+            if let Some((_, r)) = items.iter().find(|(b, _)| *b == Btn::TextOutlineSlider) {
+                let t = ((pt.0 - r.0) as f32 / (r.2 - r.0 - 1).max(1) as f32).clamp(0.0, 1.0);
+                app.text_outline = true;
+                app.text_outline_width = (1.0 + t * 5.0).round() as i32;
+                sync_selected_text_style(app);
+            }
+            return;
+        }
+        PickerDrag::TextBoxOpacity => {
+            if let Some((_, r)) = items.iter().find(|(b, _)| *b == Btn::TextBoxOpacitySlider) {
+                let t = ((pt.0 - r.0) as f32 / (r.2 - r.0 - 1).max(1) as f32).clamp(0.0, 1.0);
+                app.text_box = true;
+                app.text_box_opacity = (t * 100.0).round() as u8;
+                sync_selected_text_style(app);
+            }
+            return;
+        }
+        PickerDrag::TextBoxRadius => {
+            if let Some((_, r)) = items.iter().find(|(b, _)| *b == Btn::TextBoxRadiusSlider) {
+                let t = ((pt.0 - r.0) as f32 / (r.2 - r.0 - 1).max(1) as f32).clamp(0.0, 1.0);
+                app.text_box = true;
+                app.text_box_radius = (t * 20.0).round() as i32;
+                sync_selected_text_style(app);
+            }
+            return;
+        }
+        PickerDrag::TextBoxPad => {
+            if let Some((_, r)) = items.iter().find(|(b, _)| *b == Btn::TextBoxPadSlider) {
+                let t = ((pt.0 - r.0) as f32 / (r.2 - r.0 - 1).max(1) as f32).clamp(0.0, 1.0);
+                app.text_box = true;
+                app.text_box_pad = (2.0 + t * 22.0).round() as i32;
+                sync_selected_text_style(app);
+            }
+            return;
+        }
     }
     let rgb = color_picker::hsv_to_rgb(app.picker_hsv.0, app.picker_hsv.1, app.picker_hsv.2);
     app.custom = rgb;
@@ -2475,19 +2623,61 @@ fn update_picker_drag(app: &mut App, bar: &toolbar::Bar, drag: PickerDrag, pt: (
     }
 }
 
+fn sync_selected_text_style(app: &mut App) {
+    let bold = app.text_bold;
+    let italic = app.text_italic;
+    let font_name = app.text_font_name();
+    let outline = app.text_outline;
+    let outline_w = app.text_outline_width;
+    let outline_col = app.text_outline_color;
+    let tbox = app.text_box;
+    let tbox_op = app.text_box_opacity;
+    let tbox_rad = app.text_box_radius;
+    let tbox_pad = app.text_box_pad;
+    let tbox_bg = app.text_box_bg;
+    if let Some(idx) = app.selected {
+        if let Some(s) = app.shapes.get_mut(idx) {
+            if s.tool == Tool::Text {
+                s.bold = bold;
+                s.italic = italic;
+                s.font_name = font_name;
+                s.text_outline = outline;
+                s.text_outline_width = outline_w;
+                s.text_outline_color = outline_col;
+                s.text_box = tbox;
+                s.text_box_opacity = tbox_op;
+                s.text_box_radius = tbox_rad;
+                s.text_box_pad = tbox_pad;
+                s.text_box_bg = tbox_bg;
+                s.sync_text_bounds();
+            }
+        }
+    }
+}
+
+fn commit_number_seq_edit(app: &mut App) {
+    let Some(buf) = app.number_seq_edit.take() else {
+        return;
+    };
+    if let Ok(v) = buf.trim().parse::<u32>() {
+        app.next_number = v.clamp(1, 999);
+        app.hint = Some(format!("下一个序号已设为 {}", app.next_number));
+    }
+}
+
 fn commit_text(app: &mut App) {
     let Some(at) = app.text_at.take() else {
         return;
     };
-    let text = app.text_buf.trim().to_owned();
+    let text = app.text_buf.trim_end_matches([' ', '\t', '\r']).to_owned();
     app.text_buf.clear();
 
-    // 正在改已有的文字：内容清空就等于删掉它，同时同步当前字体/粗细/斜体/字号/颜色
+    // 正在改已有的文字：内容清空就等于删掉它，同时同步当前字体/粗细/斜体/描边/文本框/字号/颜色
     if let Some(index) = app.text_edit.take() {
         if index >= app.shapes.len() {
             return;
         }
-        if text.is_empty() {
+        if text.trim().is_empty() {
             app.shapes.remove(index);
             app.renumber();
             app.selected = None;
@@ -2497,21 +2687,37 @@ fn commit_text(app: &mut App) {
             let bold = app.text_bold;
             let italic = app.text_italic;
             let font_name = app.text_font_name();
+            let outline = app.text_outline;
+            let outline_w = app.text_outline_width;
+            let outline_col = app.text_outline_color;
+            let tbox = app.text_box;
+            let tbox_op = app.text_box_opacity;
+            let tbox_rad = app.text_box_radius;
+            let tbox_pad = app.text_box_pad;
+            let tbox_bg = app.text_box_bg;
             if let Some(shape) = app.shapes.get_mut(index) {
                 shape.color = color;
                 shape.width = width;
                 shape.bold = bold;
                 shape.italic = italic;
                 shape.font_name = font_name;
-                shape.b = text_extent(shape.a, &text, width);
+                shape.text_outline = outline;
+                shape.text_outline_width = outline_w;
+                shape.text_outline_color = outline_col;
+                shape.text_box = tbox;
+                shape.text_box_opacity = tbox_op;
+                shape.text_box_radius = tbox_rad;
+                shape.text_box_pad = tbox_pad;
+                shape.text_box_bg = tbox_bg;
                 shape.text = text;
+                shape.sync_text_bounds();
             }
         }
         app.redo.clear();
         return;
     }
 
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return;
     }
     let color = app.color();
@@ -2520,23 +2726,18 @@ fn commit_text(app: &mut App) {
     shape.bold = app.text_bold;
     shape.italic = app.text_italic;
     shape.font_name = app.text_font_name();
-    shape.b = text_extent(at, &text, width);
+    shape.text_outline = app.text_outline;
+    shape.text_outline_width = app.text_outline_width;
+    shape.text_outline_color = app.text_outline_color;
+    shape.text_box = app.text_box;
+    shape.text_box_opacity = app.text_box_opacity;
+    shape.text_box_radius = app.text_box_radius;
+    shape.text_box_pad = app.text_box_pad;
+    shape.text_box_bg = app.text_box_bg;
     shape.text = text;
+    shape.sync_text_bounds();
     push_shape(app, shape);
     app.selected = Some(app.shapes.len() - 1);
-}
-
-/// 文字块的大致外框（给点选命中和边框用）。
-fn text_extent(at: (i32, i32), text: &str, width: i32) -> (i32, i32) {
-    let font = width + 12;
-    let cols = text
-        .lines()
-        .map(|line| line.chars().count() as i32)
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let lines = text.lines().count().max(1) as i32;
-    (at.0 + cols * font / 2 + 8, at.1 + lines * (font + 6))
 }
 
 fn apply_btn(app: &mut App, btn: Btn) {
@@ -2617,11 +2818,41 @@ fn apply_btn(app: &mut App, btn: Btn) {
                     | Group::ArrowStyle
                     | Group::LineStyle
                     | Group::NumberStyle
-                    | Group::TextFont => {}
+                    | Group::TextFont
+                    | Group::TextOutline
+                    | Group::TextBox => {}
                 }
             }
         }
-        Btn::Slider | Btn::PickerSv | Btn::PickerHue => {}
+        Btn::Slider
+        | Btn::PickerSv
+        | Btn::PickerHue
+        | Btn::TextOutlineSlider
+        | Btn::TextBoxOpacitySlider
+        | Btn::TextBoxRadiusSlider
+        | Btn::TextBoxPadSlider => {}
+        Btn::TextOutlineToggle => {
+            app.text_outline = !app.text_outline;
+            sync_selected_text_style(app);
+        }
+        Btn::TextOutlineColor(i) => {
+            if let Some(&rgb) = toolbar::TEXT_DECO_COLORS.get(i) {
+                app.text_outline = true;
+                app.text_outline_color = rgb;
+                sync_selected_text_style(app);
+            }
+        }
+        Btn::TextBoxToggle => {
+            app.text_box = !app.text_box;
+            sync_selected_text_style(app);
+        }
+        Btn::TextBoxColor(i) => {
+            if let Some(&rgb) = toolbar::TEXT_DECO_COLORS.get(i) {
+                app.text_box = true;
+                app.text_box_bg = rgb;
+                sync_selected_text_style(app);
+            }
+        }
         Btn::PopColor(i) | Btn::Opt(toolbar::Opt::Color(i)) => {
             app.color_index = i.min(PALETTE.len());
             app.popup = None;
@@ -2806,31 +3037,47 @@ fn apply_btn(app: &mut App, btn: Btn) {
                 }
             }
         }
-        Btn::Opt(toolbar::Opt::ArrowSolid) => {
-            app.arrow_style = ArrowStyle::Solid;
+        Btn::Opt(toolbar::Opt::ArrowKind(st)) => {
+            app.arrow_style = st;
             app.popup = None;
             if let Some(idx) = app.selected {
                 if let Some(s) = app.shapes.get_mut(idx) {
-                    s.arrow_style = ArrowStyle::Solid;
+                    s.arrow_style = st;
                 }
             }
         }
-        Btn::Opt(toolbar::Opt::ArrowOpen) => {
-            app.arrow_style = ArrowStyle::Open;
-            app.popup = None;
-            if let Some(idx) = app.selected {
-                if let Some(s) = app.shapes.get_mut(idx) {
-                    s.arrow_style = ArrowStyle::Open;
-                }
+        Btn::Opt(toolbar::Opt::NumberSeqDec) => {
+            app.next_number = app.next_number.saturating_sub(1).max(1);
+            app.hint = Some(format!("下一个序号：{}", app.next_number));
+        }
+        Btn::Opt(toolbar::Opt::NumberSeqInc) => {
+            app.next_number = (app.next_number + 1).min(999);
+            app.hint = Some(format!("下一个序号：{}", app.next_number));
+        }
+        Btn::Opt(toolbar::Opt::NumberSeqVal) => {
+            if app.number_seq_edit.is_some() {
+                commit_number_seq_edit(app);
+            } else {
+                app.number_seq_edit = Some(app.next_number.to_string());
+                app.hint = Some("输入起始序号数字后按 Enter 确认".to_owned());
             }
         }
-        Btn::Opt(toolbar::Opt::ArrowDouble) => {
-            app.arrow_style = ArrowStyle::Double;
-            app.popup = None;
-            if let Some(idx) = app.selected {
-                if let Some(s) = app.shapes.get_mut(idx) {
-                    s.arrow_style = ArrowStyle::Double;
-                }
+        Btn::Opt(toolbar::Opt::TextOutlineDrop) => {
+            if app.popup == Some(Group::TextOutline) {
+                app.popup = None;
+            } else {
+                app.text_outline = true;
+                sync_selected_text_style(app);
+                app.popup = Some(Group::TextOutline);
+            }
+        }
+        Btn::Opt(toolbar::Opt::TextBoxDrop) => {
+            if app.popup == Some(Group::TextBox) {
+                app.popup = None;
+            } else {
+                app.text_box = true;
+                sync_selected_text_style(app);
+                app.popup = Some(Group::TextBox);
             }
         }
         Btn::Opt(toolbar::Opt::TextFont) => {
@@ -2844,38 +3091,19 @@ fn apply_btn(app: &mut App, btn: Btn) {
             let list = app.config.shot_font_list();
             if !list.is_empty() {
                 app.text_font_idx = idx.min(list.len() - 1);
-                let fname = app.text_font_name();
-                if let Some(sel_idx) = app.selected {
-                    if let Some(s) = app.shapes.get_mut(sel_idx) {
-                        if s.tool == Tool::Text {
-                            s.font_name = fname;
-                        }
-                    }
-                }
+                sync_selected_text_style(app);
             }
             app.popup = None;
         }
         Btn::Opt(toolbar::Opt::TextBold) => {
             app.text_bold = !app.text_bold;
             app.popup = None;
-            if let Some(idx) = app.selected {
-                if let Some(s) = app.shapes.get_mut(idx) {
-                    if s.tool == Tool::Text {
-                        s.bold = app.text_bold;
-                    }
-                }
-            }
+            sync_selected_text_style(app);
         }
         Btn::Opt(toolbar::Opt::TextItalic) => {
             app.text_italic = !app.text_italic;
             app.popup = None;
-            if let Some(idx) = app.selected {
-                if let Some(s) = app.shapes.get_mut(idx) {
-                    if s.tool == Tool::Text {
-                        s.italic = app.text_italic;
-                    }
-                }
-            }
+            sync_selected_text_style(app);
         }
         Btn::Opt(toolbar::Opt::NumberSolid) => {
             app.number_hollow = false;
@@ -2938,7 +3166,7 @@ fn apply_btn(app: &mut App, btn: Btn) {
                 if let Some(s) = app.shapes.get_mut(idx) {
                     s.width = app.width_px;
                     if s.tool == Tool::Text {
-                        s.b = text_extent(s.a, &s.text, s.width);
+                        s.sync_text_bounds();
                     }
                 }
             }
@@ -2949,7 +3177,7 @@ fn apply_btn(app: &mut App, btn: Btn) {
                 if let Some(s) = app.shapes.get_mut(idx) {
                     s.width = app.width_px;
                     if s.tool == Tool::Text {
-                        s.b = text_extent(s.a, &s.text, s.width);
+                        s.sync_text_bounds();
                     }
                 }
             }
@@ -4232,31 +4460,49 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                     draft.draw(hdc, (0, 0), &sample);
                 }
                 if let Some(at) = app.text_at {
-                    let text = if app.text_buf.is_empty() {
-                        "输入文字，回车确认"
-                    } else {
-                        app.text_buf.as_str()
-                    };
-                    let fname = app.text_font_name();
-                    annotate::label_styled(
+                    let mut prev = Shape::new(Tool::Text, at, app.color(), app.width_px);
+                    prev.bold = app.text_bold;
+                    prev.italic = app.text_italic;
+                    prev.font_name = app.text_font_name();
+                    prev.text_outline = app.text_outline;
+                    prev.text_outline_width = app.text_outline_width;
+                    prev.text_outline_color = app.text_outline_color;
+                    prev.text_box = app.text_box;
+                    prev.text_box_opacity = app.text_box_opacity;
+                    prev.text_box_radius = app.text_box_radius;
+                    prev.text_box_pad = app.text_box_pad;
+                    prev.text_box_bg = app.text_box_bg;
+                    prev.text = app.text_buf.clone();
+                    annotate::draw_text_editing_preview(
                         hdc,
-                        at.0,
-                        at.1,
-                        text,
-                        app.width_px + 12,
-                        app.color(),
-                        app.text_bold,
-                        app.text_italic,
-                        &fname,
+                        &prev,
+                        app.text_buf.is_empty(),
+                        app.caret_visible,
                     );
                 }
-                // 选中的标注画出可交互拖拽控制点（框 8 点 / 箭头首尾 2 点 / Delete 删除）
+                // 选中的标注画出可交互拖拽控制点（框 8 点 / 文字序号贴纸 4 角缩放 / 顶部旋转柄 / 箭头首尾 2 点）
                 if let Some(index) = app.selected {
                     if let Some(shape) = app.shapes.get(index) {
                         shape.draw_edit_handles(hdc, (0, 0));
                     }
                 }
                 let over_bar = toolbar::layout(app).is_some_and(|bar| bar.contains(app.cursor));
+                // 序号工具：光标在选区内移动时直接以当前序号徽章样式跟随预览，点击即落印（对齐 PixPin）
+                if app.tool == Tool::Number
+                    && !over_bar
+                    && app.shape_drag.is_none()
+                    && app.drag.is_none()
+                    && app.cursor.0 >= x0
+                    && app.cursor.0 <= x1
+                    && app.cursor.1 >= y0
+                    && app.cursor.1 <= y1
+                {
+                    let mut stamp =
+                        Shape::new(Tool::Number, app.cursor, app.color(), app.width_px);
+                    stamp.text = app.next_number.to_string();
+                    stamp.hollow_number = app.number_hollow;
+                    stamp.draw(hdc, (0, 0), &sample);
+                }
                 if app.tool == Tool::Picker && !over_bar {
                     magnifier(hdc, app);
                 }

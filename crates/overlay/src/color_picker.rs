@@ -338,6 +338,10 @@ pub unsafe fn draw_graphic(hdc: HDC, item: &GraphicDraw) {
             let x1 = r.2 - 6;
             let hs = 5;
             match style {
+                ArrowStyle::PlainLine => {
+                    MoveToEx(hdc, x0, cy, &mut old_pt);
+                    LineTo(hdc, x1, cy);
+                }
                 ArrowStyle::Solid => {
                     MoveToEx(hdc, x0, cy, &mut old_pt);
                     LineTo(hdc, x1 - hs + 1, cy);
@@ -348,14 +352,7 @@ pub unsafe fn draw_graphic(hdc: HDC, item: &GraphicDraw) {
                     ];
                     Polygon(hdc, pts.as_ptr(), 3);
                 }
-                ArrowStyle::Open => {
-                    MoveToEx(hdc, x0, cy, &mut old_pt);
-                    LineTo(hdc, x1, cy);
-                    MoveToEx(hdc, x1 - hs, cy - hs + 1, &mut old_pt);
-                    LineTo(hdc, x1, cy);
-                    LineTo(hdc, x1 - hs, cy + hs - 1);
-                }
-                ArrowStyle::Double => {
+                ArrowStyle::DoubleSolid => {
                     MoveToEx(hdc, x0 + hs - 1, cy, &mut old_pt);
                     LineTo(hdc, x1 - hs + 1, cy);
                     let right = [
@@ -365,6 +362,75 @@ pub unsafe fn draw_graphic(hdc: HDC, item: &GraphicDraw) {
                     ];
                     let left = [
                         POINT { x: x0, y: cy },
+                        POINT { x: x0 + hs + 1, y: cy - hs + 1 },
+                        POINT { x: x0 + hs + 1, y: cy + hs - 1 },
+                    ];
+                    Polygon(hdc, right.as_ptr(), 3);
+                    Polygon(hdc, left.as_ptr(), 3);
+                }
+                ArrowStyle::Open => {
+                    MoveToEx(hdc, x0, cy, &mut old_pt);
+                    LineTo(hdc, x1 - 1, cy);
+                    MoveToEx(hdc, x1 - hs, cy - hs + 1, &mut old_pt);
+                    LineTo(hdc, x1, cy);
+                    LineTo(hdc, x1 - hs, cy + hs - 1);
+                }
+                ArrowStyle::DoubleOpen => {
+                    MoveToEx(hdc, x0 + 1, cy, &mut old_pt);
+                    LineTo(hdc, x1 - 1, cy);
+                    MoveToEx(hdc, x1 - hs, cy - hs + 1, &mut old_pt);
+                    LineTo(hdc, x1, cy);
+                    LineTo(hdc, x1 - hs, cy + hs - 1);
+                    MoveToEx(hdc, x0 + hs, cy - hs + 1, &mut old_pt);
+                    LineTo(hdc, x0, cy);
+                    LineTo(hdc, x0 + hs, cy + hs - 1);
+                }
+                ArrowStyle::HollowTaper => {
+                    let pts = [
+                        POINT { x: x0, y: cy - 1 },
+                        POINT { x: x1 - hs - 1, y: cy - 2 },
+                        POINT { x: x1 - hs - 1, y: cy - hs },
+                        POINT { x: x1, y: cy },
+                        POINT { x: x1 - hs - 1, y: cy + hs },
+                        POINT { x: x1 - hs - 1, y: cy + 2 },
+                        POINT { x: x0, y: cy + 1 },
+                    ];
+                    SelectObject(hdc, GetStockObject(HOLLOW_BRUSH));
+                    Polygon(hdc, pts.as_ptr(), pts.len() as i32);
+                }
+                ArrowStyle::SolidTaper => {
+                    let pts = [
+                        POINT { x: x0, y: cy },
+                        POINT { x: x1 - hs - 1, y: cy - 2 },
+                        POINT { x: x1 - hs - 1, y: cy - hs },
+                        POINT { x: x1, y: cy },
+                        POINT { x: x1 - hs - 1, y: cy + hs },
+                        POINT { x: x1 - hs - 1, y: cy + 2 },
+                    ];
+                    Polygon(hdc, pts.as_ptr(), pts.len() as i32);
+                }
+                ArrowStyle::Dimension => {
+                    MoveToEx(hdc, x0, cy, &mut old_pt);
+                    LineTo(hdc, x1, cy);
+                    MoveToEx(hdc, x0, cy - hs, &mut old_pt);
+                    LineTo(hdc, x0, cy + hs + 1);
+                    MoveToEx(hdc, x1, cy - hs, &mut old_pt);
+                    LineTo(hdc, x1, cy + hs + 1);
+                }
+                ArrowStyle::DoubleDimension => {
+                    MoveToEx(hdc, x0 + hs - 1, cy, &mut old_pt);
+                    LineTo(hdc, x1 - hs + 1, cy);
+                    MoveToEx(hdc, x0, cy - hs, &mut old_pt);
+                    LineTo(hdc, x0, cy + hs + 1);
+                    MoveToEx(hdc, x1, cy - hs, &mut old_pt);
+                    LineTo(hdc, x1, cy + hs + 1);
+                    let right = [
+                        POINT { x: x1 - 1, y: cy },
+                        POINT { x: x1 - hs - 1, y: cy - hs + 1 },
+                        POINT { x: x1 - hs - 1, y: cy + hs - 1 },
+                    ];
+                    let left = [
+                        POINT { x: x0 + 1, y: cy },
                         POINT { x: x0 + hs + 1, y: cy - hs + 1 },
                         POINT { x: x0 + hs + 1, y: cy + hs - 1 },
                     ];

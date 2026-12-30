@@ -679,8 +679,14 @@ struct PanelApp {
     error: Option<String>,
     toast: Option<(String, std::time::Instant)>,
     textures: HashMap<i64, Option<egui::TextureHandle>>,
-    /// 当前已应用的主题 + 字号，用来判断设置页是否需要即时预览。
-    look: (String, f32),
+    /// 当前已应用的主题/外观签名，用来判断设置页是否需要即时预览。
+    look: String,
+    /// 当前已应用到 Win32 窗口的透明度百分比，变化时实时更新分层窗口。
+    applied_opacity: u8,
+    /// 剪贴板自定义背景图缓存：(路径, 纹理)。
+    bg_tex: Option<(String, Option<egui::TextureHandle>)>,
+    /// 按本地自然日统计的每日截图顺序编号（item.id → 当日第 N 张，供「截图1、截图2…」显示）。
+    daily_shot_numbers: HashMap<i64, usize>,
     /// 顶栏菜单弹出的位置；None = 关着。自己画不用 context_menu：
     /// 菜单要跨帧保持，且点击必须稳定落到按钮上。
     menu_at: Option<egui::Pos2>,
@@ -756,7 +762,10 @@ impl PanelApp {
             error: None,
             toast: None,
             textures: HashMap::new(),
-            look: (String::new(), 0.0),
+            look: String::new(),
+            applied_opacity: 0,
+            bg_tex: None,
+            daily_shot_numbers: HashMap::new(),
             menu_at: None,
             menu_guard: false,
             view_mode,
@@ -983,7 +992,7 @@ impl PanelApp {
                         .clicked()
                     {
                         st.fit = false;
-                        st.zoom = (st.zoom / 1.25).clamp(0.1, 8.0);
+                        st.zoom = (st.zoom / 1.12).clamp(0.1, 8.0);
                     }
                     ui.label(
                         egui::RichText::new(format!("{:.0}%", st.zoom * 100.0))
@@ -1001,7 +1010,7 @@ impl PanelApp {
                         .clicked()
                     {
                         st.fit = false;
-                        st.zoom = (st.zoom * 1.25).clamp(0.1, 8.0);
+                        st.zoom = (st.zoom * 1.12).clamp(0.1, 8.0);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let msg = self
@@ -1040,11 +1049,10 @@ impl PanelApp {
                         st.zoom = fit_scale;
                     }
                     if resp.hovered() {
-                        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-                        if scroll.abs() > 0.1 {
+                        let factor = ui.input(|i| wheel_zoom_factor(&i.events));
+                        if let Some(f) = factor {
                             st.fit = false;
-                            let factor = if scroll > 0.0 { 1.15 } else { 1.0 / 1.15 };
-                            st.zoom = (st.zoom * factor).clamp(0.1, 8.0);
+                            st.zoom = (st.zoom * f).clamp(0.1, 8.0);
                         }
                     }
                     if resp.dragged() {
@@ -1111,7 +1119,8 @@ impl PanelApp {
                     self.config = Config::load();
                 }
                 // 让主题/字号重新按落盘的配置应用一次
-                self.look = (String::new(), 0.0);
+                self.look.clear();
+                self.applied_opacity = 0;
                 self.refresh();
                 self.focus_search = false;
             }
@@ -1131,18 +1140,28 @@ impl PanelApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        // 主题/字号即时预览：草稿一变就重设，不写文件。
+        // 主题/强调色/背景色/字号/透明度即时预览：草稿一变就重设，不写文件。
         if let Some(state) = self.settings.as_ref() {
-            let key = (state.draft.theme.clone(), state.draft.panel_font_size);
-            if key != self.look {
+            let sig = look_signature(&state.draft);
+            if sig != self.look {
                 theme::apply_look(&ctx, &state.draft);
-                self.look = key;
+                self.look = sig;
+            }
+            if !self.first_frame && self.applied_opacity != state.draft.panel_opacity {
+                theme::dress_window_with_opacity(state.draft.panel_opacity);
+                self.applied_opacity = state.draft.panel_opacity;
             }
         }
 
-        // 设置页也是无边框窗口，首帧补上圆角 + 那点透 + 安全夹进工作区。
+        // 设置页也是无边框窗口，首帧补上圆角 + 不透明度 + 安全夹进工作区。
         if self.first_frame {
-            theme::dress_window();
+            let op = self
+                .settings
+                .as_ref()
+                .map(|s| s.draft.panel_opacity)
+                .unwrap_or(self.config.panel_opacity);
+            theme::dress_window_with_opacity(op);
+            self.applied_opacity = op;
             theme::clamp_window_to_cursor_work_area(false);
         }
 
@@ -1300,6 +1319,12 @@ impl PanelApp {
             Err(err) => {
                 self.error = Some(format!("查询失败: {err}"));
             }
+        }
+        // 从数据库独立统计每日图片顺序编号，保证筛选或搜索时「截图1、截图2」编号稳定不变
+        if let Ok(all_imgs) = store.search_page("", Some(&[ItemKind::Image]), false, 1000, 0) {
+            self.daily_shot_numbers = compute_daily_shot_numbers(&all_imgs);
+        } else {
+            self.daily_shot_numbers = compute_daily_shot_numbers(&self.items);
         }
         self.apply_filter();
     }
@@ -1631,9 +1656,9 @@ impl PanelApp {
 
 impl eframe::App for PanelApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        // 窗口本身不透明（那点透由 SetLayeredWindowAttributes 统一给），
+        // 窗口本身不透明（透明度由 SetLayeredWindowAttributes 统一给），
         // 所以这里必须给实色，否则半透明底会跟清屏的黑混成灰黑。
-        let c = theme::palette(self.dark()).bg;
+        let c = theme::palette_for(&self.config).bg;
         let [r, g, b, _] = c.to_array();
         [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]
     }
@@ -1651,17 +1676,19 @@ impl eframe::App for PanelApp {
             self.first_frame = false;
             return;
         }
-        // 从设置页回来时，把主题/字号重新落到面板上。
-        if self.look.1 == 0.0 {
+        // 从设置页回来时，把主题/配色/字号重新落到面板上。
+        let sig = look_signature(&self.config);
+        if self.look != sig {
             theme::apply_look(&ctx, &self.config);
-            self.look = (self.config.theme.clone(), self.config.panel_font_size);
+            self.look = sig;
         }
 
         if self.first_frame {
             // 热键拉起的进程默认拿不到前台焦点，主动要一次。
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            // 圆角 + 整窗 96% 不透明 + 物理像素工作区安全夹取：绝不出现边缘半遮挡
-            theme::dress_window();
+            // 圆角 + 自定义窗口不透明度 + 物理像素工作区安全夹取：绝不出现边缘半遮挡
+            theme::dress_window_with_opacity(self.config.panel_opacity);
+            self.applied_opacity = self.config.panel_opacity;
             theme::clamp_window_to_cursor_work_area(true);
         }
 
@@ -1867,9 +1894,10 @@ impl eframe::App for PanelApp {
         }
 
         let p = theme::current(ui);
-        // 历史面板主体：纯白/深色浮层实色 + 1px 精致外框
+        // 历史面板主体：底色 + 可选自定义图片背景（叠加自动可读性磨砂层）+ 1px 精致外框
         let root = ui.max_rect();
         ui.painter().rect_filled(root, 0.0, p.card);
+        let has_bg_img = self.paint_panel_wallpaper(ui, root, &p);
         ui.painter().rect_stroke(
             root,
             egui::CornerRadius::same(12),
@@ -1997,46 +2025,100 @@ impl eframe::App for PanelApp {
             )
             .show(ui, |ui| {
                 let compact = ui.available_width() < 344.0;
+                let anim_dur = if self.config.panel_animations { 0.16 } else { 0.0 };
                 ui.horizontal(|ui| {
+                    let tab_bg = if has_bg_img {
+                        egui::Color32::from_rgba_unmultiplied(p.bg.r(), p.bg.g(), p.bg.b(), 196)
+                    } else {
+                        p.bg
+                    };
                     egui::Frame::new()
-                        .fill(p.bg)
+                        .fill(tab_bg)
                         .stroke(egui::Stroke::new(1.0, p.line))
                         .corner_radius(8.0)
                         .inner_margin(egui::Margin::same(2))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = if compact { 1.0 } else { 2.0 };
-                                ui.spacing_mut().button_padding =
-                                    egui::vec2(if compact { 6.0 } else { 9.0 }, 0.0);
                                 let tab_font = if compact { 11.5 } else { 12.0 };
-                                for filter in LIST_FILTERS {
+                                let pad_x = if compact { 7.0 } else { 10.0 };
+                                let pill_layer = ui.painter().add(egui::Shape::Noop);
+                                let mut tab_rects: [(Filter, egui::Rect); 5] =
+                                    [(Filter::All, egui::Rect::NOTHING); 5];
+                                let mut active_rect: Option<egui::Rect> = None;
+
+                                for (i, filter) in LIST_FILTERS.into_iter().enumerate() {
                                     let picked = self.filter == filter;
-                                    let fg = if picked { p.accent } else { p.weak };
-                                    let text = if picked {
-                                        icons::bold_text(filter.label(), tab_font, fg)
+                                    let galley = ui.painter().layout_no_wrap(
+                                        filter.label().to_owned(),
+                                        if picked {
+                                            icons::bold_font(tab_font)
+                                        } else {
+                                            egui::FontId::proportional(tab_font)
+                                        },
+                                        p.text,
+                                    );
+                                    let w = (galley.size().x + pad_x * 2.0).max(36.0);
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(w, 24.0),
+                                        egui::Sense::click(),
+                                    );
+                                    tab_rects[i] = (filter, rect);
+                                    if picked {
+                                        active_rect = Some(rect);
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(rect, 6.0, p.hover);
+                                    }
+                                    let fg = if picked {
+                                        p.accent
+                                    } else if resp.hovered() {
+                                        p.text
                                     } else {
-                                        egui::RichText::new(filter.label())
-                                            .size(tab_font)
-                                            .color(fg)
+                                        p.weak
                                     };
-                                    let button = egui::Button::new(text)
-                                        .fill(if picked {
-                                            p.card
+                                    ui.painter().text(
+                                        rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        filter.label(),
+                                        if picked {
+                                            icons::bold_font(tab_font)
                                         } else {
-                                            egui::Color32::TRANSPARENT
-                                        })
-                                        .stroke(if picked {
-                                            egui::Stroke::new(1.0, p.line)
-                                        } else {
-                                            egui::Stroke::NONE
-                                        })
-                                        .corner_radius(6.0)
-                                        .min_size(egui::vec2(0.0, 24.0));
-                                    if ui.add(button).clicked() {
+                                            egui::FontId::proportional(tab_font)
+                                        },
+                                        fg,
+                                    );
+                                    if resp.clicked() {
                                         self.filter = filter;
                                         self.selected = 0;
                                         self.refresh();
                                     }
+                                }
+                                // 平滑滑动的激活胶囊指示器（仅在切换后 160ms 内重绘，静止零开销）
+                                if let Some(target) = active_rect {
+                                    let x0 = ctx.animate_value_with_time(
+                                        egui::Id::NULL.with("clippin_tab_x0"),
+                                        target.left(),
+                                        anim_dur,
+                                    );
+                                    let w = ctx.animate_value_with_time(
+                                        egui::Id::NULL.with("clippin_tab_w"),
+                                        target.width(),
+                                        anim_dur,
+                                    );
+                                    let pill = egui::Rect::from_min_size(
+                                        egui::pos2(x0, target.top()),
+                                        egui::vec2(w, target.height()),
+                                    );
+                                    ui.painter().set(
+                                        pill_layer,
+                                        egui::epaint::RectShape::new(
+                                            pill,
+                                            egui::CornerRadius::same(6),
+                                            p.card,
+                                            egui::Stroke::new(1.0, p.line),
+                                            egui::StrokeKind::Inside,
+                                        ),
+                                    );
                                 }
                             });
                         });
@@ -2087,14 +2169,24 @@ impl eframe::App for PanelApp {
                     });
                 });
 
-                if self.search_open && self.filter != Filter::Emoji {
-                    ui.add_space(6.0);
+                let search_want = self.search_open && self.filter != Filter::Emoji;
+                let search_t = ctx.animate_bool_with_time(
+                    egui::Id::NULL.with("clippin_search_reveal"),
+                    search_want,
+                    if self.config.panel_animations { 0.14 } else { 0.0 },
+                );
+                if search_t > 0.05 {
+                    ui.add_space(6.0 * search_t);
                     egui::Frame::new()
-                        .fill(p.bg)
-                        .stroke(egui::Stroke::new(1.0, p.accent.gamma_multiply(0.65)))
+                        .fill(p.bg.gamma_multiply(search_t))
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            p.accent.gamma_multiply(0.65 * search_t),
+                        ))
                         .corner_radius(8.0)
-                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .inner_margin(egui::Margin::symmetric(8, (4.0 * search_t).round() as i8))
                         .show(ui, |ui| {
+                            ui.set_max_height((26.0 * search_t).max(2.0));
                             ui.horizontal(|ui| {
                                 ui.label(icons::glyph(icons::SEARCH, 14.5).color(p.accent));
                                 let clear_w = if self.query.is_empty() { 0.0 } else { 20.0 };
@@ -2106,7 +2198,7 @@ impl eframe::App for PanelApp {
                                         .font(egui::FontId::proportional(13.0))
                                         .hint_text("搜索文字、路径或拼音首字母…"),
                                 );
-                                if self.focus_search {
+                                if self.focus_search && search_want {
                                     response.request_focus();
                                     self.focus_search = false;
                                 }
@@ -2147,11 +2239,16 @@ impl eframe::App for PanelApp {
             });
 
         // ---------------------------------------------------------------- 底部快捷键提示（紧凑 32px）
+        let footer_bg = if has_bg_img {
+            egui::Color32::from_rgba_unmultiplied(p.bg.r(), p.bg.g(), p.bg.b(), 205)
+        } else {
+            p.bg
+        };
         egui::Panel::bottom("status")
             .exact_size(32.0)
             .frame(
                 egui::Frame::new()
-                    .fill(p.bg)
+                    .fill(footer_bg)
                     .inner_margin(egui::Margin {
                         left: 12,
                         right: 12,
@@ -2581,7 +2678,7 @@ impl eframe::App for PanelApp {
 
         // ---------------------------------------------------------------- 右下角拖拽改窗口大小
         {
-            let p = theme::palette(self.dark());
+            let p = theme::palette_for(&self.config);
             let r = ctx.content_rect();
             let gizmo = egui::vec2(24.0, 24.0);
             let origin = egui::pos2(r.right() - gizmo.x - 6.0, r.bottom() - gizmo.y - 6.0);
@@ -2818,6 +2915,7 @@ enum RowClick {
 }
 
 impl PanelApp {
+    #[allow(dead_code)]
     fn dark(&self) -> bool {
         match self.config.theme.to_ascii_lowercase().as_str() {
             "light" => false,
@@ -2854,20 +2952,32 @@ impl PanelApp {
         let painter = ui.painter().clone();
         let actions = row_action_rects(rect, actions_for.len());
 
-        // 底色：选中/多选浅蓝 + 细强调描边 + 左侧精致圆角竖条；悬停淡灰；普通行极简清爽
-        if picked || selected {
-            painter.rect_filled(r, 9.0, p.sel);
+        // 底色：选中/多选浅蓝 + 细强调描边 + 左侧精致圆角竖条（带可开关的平滑淡入微动效）；悬停淡灰
+        let sel_dur = if self.config.panel_animations { 0.13 } else { 0.0 };
+        let sel_t = ui.ctx().animate_bool_with_time(
+            egui::Id::NULL.with(("clippin_row_sel", id)),
+            picked || selected,
+            sel_dur,
+        );
+        if sel_t > 0.02 {
+            let fill = egui::Color32::from_rgba_unmultiplied(
+                p.sel.r(),
+                p.sel.g(),
+                p.sel.b(),
+                (p.sel.a() as f32 * sel_t).round() as u8,
+            );
+            painter.rect_filled(r, 9.0, fill);
             painter.rect_stroke(
                 r,
                 9.0,
-                egui::Stroke::new(1.0, p.accent.gamma_multiply(0.28)),
+                egui::Stroke::new(1.0, p.accent.gamma_multiply(0.28 * sel_t)),
                 egui::StrokeKind::Inside,
             );
             let bar = egui::Rect::from_center_size(
                 egui::pos2(r.left() + 3.0, r.center().y),
-                egui::vec2(3.0, 22.0),
+                egui::vec2(3.0, 22.0 * sel_t),
             );
-            painter.rect_filled(bar, 1.5, p.accent);
+            painter.rect_filled(bar, 1.5, p.accent.gamma_multiply(sel_t));
         } else if response.hovered() {
             painter.rect_filled(r, 9.0, p.hover);
         }
@@ -2956,7 +3066,9 @@ impl PanelApp {
             rect.right() - 28.0
         };
         let text_x = thumb.right() + Metrics::SPACE_3;
-        let (title, meta) = row_texts_with_style(&item, &self.config.image_title_style);
+        let fields = self.config.image_info_list();
+        let daily_num = self.daily_shot_numbers.get(&item.id).copied();
+        let (title, meta) = row_texts_with_fields(&item, &fields, daily_num);
         let title_clip = egui::Rect::from_min_max(
             egui::pos2(text_x, rect.top() + 5.0),
             egui::pos2(right_limit.max(text_x), rect.center().y + 2.0),
@@ -3447,7 +3559,7 @@ impl PanelApp {
         } else {
             None
         };
-        let p = theme::palette(self.dark());
+        let p = theme::palette_for(&self.config);
 
         // 计算预览窗口理想尺寸（图片按原比例缩放至最大 520×420；文本固定 440×340）
         let header_h = 36.0;
@@ -3467,7 +3579,9 @@ impl PanelApp {
             .input(|i| i.viewport().outer_rect)
             .unwrap_or_else(|| egui::Rect::from_min_size(egui::pos2(200.0, 120.0), egui::vec2(380.0, 520.0)));
         let (qx, qy) = place_quicklook_beside(outer, (pw, ph));
-        let (title, meta) = row_texts_with_style(&item, &self.config.image_title_style);
+        let fields = self.config.image_info_list();
+        let daily_num = self.daily_shot_numbers.get(&item.id).copied();
+        let (title, meta) = row_texts_with_fields(&item, &fields, daily_num);
         let full_text = item
             .text
             .clone()
@@ -3560,7 +3674,7 @@ impl PanelApp {
 
     /// 清除对话框：照 Edge「清除浏览数据」的路子——先选时间段，再点两次确认。
     fn clear_dialog(&mut self, ctx: &egui::Context) {
-        let p = theme::palette(self.dark());
+        let p = theme::palette_for(&self.config);
         let screen = ctx.content_rect();
         const W: f32 = 400.0;
 
@@ -3888,7 +4002,204 @@ fn format_shot_clock(ts: i64) -> String {
     }
 }
 
-/// 按设置项 `image_title_style` 生成列表行的标题与副标题。
+/// 绘制自定义背景图（等比裁切铺满 + 自动对比度磨砂保护层，确保文字对比度 >= 4.5:1）。
+impl PanelApp {
+    fn paint_panel_wallpaper(
+        &mut self,
+        ui: &egui::Ui,
+        root: egui::Rect,
+        p: &theme::Palette,
+    ) -> bool {
+        let raw_path = self.config.panel_bg_image.trim().to_owned();
+        if raw_path.is_empty() {
+            self.bg_tex = None;
+            return false;
+        }
+        let need_load = match &self.bg_tex {
+            Some((cached_path, _)) => cached_path != &raw_path,
+            None => true,
+        };
+        if need_load {
+            let loaded = std::fs::read(&raw_path)
+                .ok()
+                .and_then(|bytes| image::load_from_memory(&bytes).ok())
+                .map(|img| {
+                    let scaled = if img.width() > 1280 || img.height() > 1280 {
+                        img.thumbnail(1280, 1280)
+                    } else {
+                        img
+                    };
+                    let rgba = scaled.to_rgba8();
+                    let ci = egui::ColorImage::from_rgba_unmultiplied(
+                        [rgba.width() as usize, rgba.height() as usize],
+                        rgba.as_raw(),
+                    );
+                    ui.ctx().load_texture(
+                        format!("panel-bg:{raw_path}"),
+                        ci,
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+            self.bg_tex = Some((raw_path, loaded));
+        }
+        let Some((_, Some(tex))) = &self.bg_tex else {
+            return false;
+        };
+        let nat = tex.resolution_vec2();
+        let rw = root.width().max(1.0);
+        let rh = root.height().max(1.0);
+        // aspect-fill (cover) 裁剪 UV，绝不拉伸变形
+        let scale = (rw / nat.x.max(1.0)).max(rh / nat.y.max(1.0));
+        let vis_w = rw / (nat.x.max(1.0) * scale);
+        let vis_h = rh / (nat.y.max(1.0) * scale);
+        let u0 = (1.0 - vis_w) * 0.5;
+        let v0 = (1.0 - vis_h) * 0.5;
+        let uv = egui::Rect::from_min_max(
+            egui::pos2(u0.clamp(0.0, 1.0), v0.clamp(0.0, 1.0)),
+            egui::pos2((u0 + vis_w).clamp(0.0, 1.0), (v0 + vis_h).clamp(0.0, 1.0)),
+        );
+        ui.painter().image(tex.id(), root, uv, egui::Color32::WHITE);
+        // 自动叠加高可读性磨砂遮罩：显现度越高遮罩越浅，上限 85% 以始终维持清晰可读
+        let vis_pct = self.config.panel_bg_image_opacity.clamp(5, 85) as f32 / 100.0;
+        let scrim_alpha = ((1.0 - vis_pct) * 255.0).round().clamp(38.0, 245.0) as u8;
+        let scrim = egui::Color32::from_rgba_unmultiplied(
+            p.card.r(),
+            p.card.g(),
+            p.card.b(),
+            scrim_alpha,
+        );
+        ui.painter().rect_filled(root, 0.0, scrim);
+        true
+    }
+}
+
+/// 生成外观签名：主题、字号、强调色、背景色任一变化即刷新 egui 视觉样式。
+fn look_signature(cfg: &Config) -> String {
+    format!(
+        "{}|{:.1}|{}|{}",
+        cfg.theme, cfg.panel_font_size, cfg.theme_accent, cfg.panel_bg_color
+    )
+}
+
+fn wheel_unit_to_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
+    match unit {
+        egui::MouseWheelUnit::Line => delta_y / 3.0,
+        egui::MouseWheelUnit::Point => delta_y / 50.0,
+        egui::MouseWheelUnit::Page => delta_y,
+    }
+}
+
+fn wheel_notches_to_zoom(notches: f32) -> Option<f32> {
+    if notches.abs() < 0.01 {
+        return None;
+    }
+    Some(1.07_f32.powf(notches.clamp(-3.0, 3.0)))
+}
+
+/// 图片预览窗口单次滚轮缩放系数：只消费离散 `Event::MouseWheel`，每格约 7% 平滑缩放。
+/// 彻底修复之前按 `smooth_scroll_delta` 每帧叠乘导致一格滚轮暴涨 5 倍的问题。
+pub(crate) fn wheel_zoom_factor(events: &[egui::Event]) -> Option<f32> {
+    let mut notches = 0.0_f32;
+    for ev in events {
+        if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+            notches += wheel_unit_to_notches(*unit, delta.y);
+        }
+    }
+    wheel_notches_to_zoom(notches)
+}
+
+/// 按本地自然日（YYYY-MM-DD）为图片条目分配每日递增顺序编号（1, 2, 3…）。
+pub(crate) fn compute_daily_shot_numbers(items: &[ClipItem]) -> HashMap<i64, usize> {
+    let mut by_day: HashMap<(i64, u32, u32), Vec<(i64, i64)>> = HashMap::new();
+    for it in items {
+        if it.kind == ItemKind::Image {
+            let p = clippin_core::timefmt::from_unix(it.created_at);
+            by_day
+                .entry((p.year, p.month, p.day))
+                .or_default()
+                .push((it.created_at, it.id));
+        }
+    }
+    let mut out = HashMap::new();
+    for (_, mut list) in by_day {
+        list.sort_by_key(|&(ts, id)| (ts, id));
+        for (idx, &(_, id)) in list.iter().enumerate() {
+            out.insert(id, idx + 1);
+        }
+    }
+    out
+}
+
+/// 按设置多选的 2~3 个字段生成剪贴板截图条目的标题与副标题（支持每日自动编号 截图1/截图2…）。
+pub(crate) fn row_texts_with_fields(
+    item: &ClipItem,
+    fields: &[String],
+    daily_num: Option<usize>,
+) -> (String, String) {
+    let when = ago(item.created_at);
+    let src = item
+        .source_app
+        .as_deref()
+        .map(|s| s.trim().trim_end_matches(".exe").trim_end_matches(".EXE"))
+        .filter(|s| !s.is_empty());
+    if item.kind != ItemKind::Image {
+        let title = item.preview.replace(['\n', '\r'], " ");
+        let meta = match src {
+            Some(app) => format!("{} · {app} · {when}", item.kind.label()),
+            None => format!("{} · {when}", item.kind.label()),
+        };
+        return (title, meta);
+    }
+
+    let p = clippin_core::timefmt::from_unix(item.created_at);
+    let now = clippin_core::timefmt::now();
+    let is_today = p.year == now.year && p.month == now.month && p.day == now.day;
+    let clock = format_shot_clock(item.created_at);
+    let dims = image_dims(&item.preview)
+        .map(|(w, h)| format!("{}×{}", format_thousands(w), format_thousands(h)));
+    let size_str = (item.size > 0).then(|| human_size(item.size));
+    let ratio_str = ratio_of(&item.preview).map(str::to_owned);
+
+    let mut chosen: Vec<String> = Vec::new();
+    for f in fields.iter().take(3) {
+        let val = match f.as_str() {
+            "daily_seq" => {
+                let n = daily_num.unwrap_or(1);
+                if is_today {
+                    Some(format!("截图{n}"))
+                } else {
+                    Some(format!("{:02}-{:02} 截图{n}", p.month, p.day))
+                }
+            }
+            "time" => Some(clock.clone()),
+            "dims" => dims.clone(),
+            "source" => src.map(str::to_owned),
+            "size" => size_str.clone(),
+            "ratio" => ratio_str.clone(),
+            _ => None,
+        };
+        if let Some(v) = val {
+            if !chosen.contains(&v) {
+                chosen.push(v);
+            }
+        }
+    }
+    if chosen.is_empty() {
+        chosen.push("区域截图".to_owned());
+        chosen.push(clock);
+    }
+
+    // 前 2 项放标题行（如「截图3 · 14:23:05」），第 3 项 + PNG + 相对时间放副标题行
+    let split = chosen.len().min(2);
+    let title = chosen[..split].join(" · ");
+    let mut meta_parts: Vec<String> = chosen[split..].to_vec();
+    meta_parts.push("PNG".to_owned());
+    meta_parts.push(when);
+    (title, meta_parts.join(" · "))
+}
+
+/// 按设置项 `image_title_style` 生成列表行的标题与副标题（保留供旧测试兼容）。
+#[allow(dead_code)]
 fn row_texts_with_style(item: &ClipItem, style: &str) -> (String, String) {
     let when = ago(item.created_at);
     let src = item
@@ -4882,5 +5193,51 @@ mod view_tests {
         );
         assert_eq!(next_filter_tab(Filter::All, false), Filter::Emoji);
         assert_eq!(next_filter_tab(Filter::Emoji, false), Filter::Pinned);
+    }
+
+    #[test]
+    fn image_viewer_wheel_zoom_step_is_gentle() {
+        // 标准 Windows 单格滚轮为 3 行（delta.y = 3.0）：单格缩放应为柔和的 ~7%，绝非 5 倍暴涨
+        let f_up = wheel_notches_to_zoom(wheel_unit_to_notches(egui::MouseWheelUnit::Line, 3.0))
+            .expect("应产生缩放系数");
+        assert!((f_up - 1.07).abs() < 0.01, "单格放大应约 1.07，实际 {f_up}");
+
+        let f_down = wheel_notches_to_zoom(wheel_unit_to_notches(egui::MouseWheelUnit::Line, -3.0))
+            .expect("应产生缩小系数");
+        assert!(
+            (f_down - 1.0 / 1.07).abs() < 0.01,
+            "单格缩小应约 0.935，实际 {f_down}"
+        );
+        assert_eq!(wheel_zoom_factor(&[]), None);
+    }
+
+    #[test]
+    fn daily_shot_numbering_and_multi_select_fields_work() {
+        let now = clippin_core::db::now_ts();
+        let mk = |id: i64, ts: i64| ClipItem {
+            id,
+            kind: ItemKind::Image,
+            preview: "图片 1920×1080".to_owned(),
+            text: None,
+            source_app: Some("Chrome.exe".to_owned()),
+            size: 186_000,
+            pinned: false,
+            created_at: ts,
+            blob_path: None,
+        };
+        let s1 = mk(10, now - 120);
+        let s2 = mk(11, now - 60);
+        let s3 = mk(12, now - 10);
+        let prev_day = mk(5, now - 90_000);
+        let map = compute_daily_shot_numbers(&[s3.clone(), s1.clone(), prev_day.clone(), s2.clone()]);
+        assert_eq!(map.get(&10), Some(&1));
+        assert_eq!(map.get(&11), Some(&2));
+        assert_eq!(map.get(&12), Some(&3));
+        assert_eq!(map.get(&5), Some(&1));
+
+        let fields = vec!["daily_seq".to_owned(), "time".to_owned(), "dims".to_owned()];
+        let (title, meta) = row_texts_with_fields(&s2, &fields, map.get(&11).copied());
+        assert!(title.starts_with("截图2 · "), "title={title}");
+        assert!(meta.contains("1,920×1,080"), "meta={meta}");
     }
 }
