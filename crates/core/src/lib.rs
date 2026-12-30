@@ -8,6 +8,7 @@ pub mod emoji;
 pub mod fonts;
 pub mod hash;
 pub mod hotkey;
+pub mod i18n;
 pub mod image_util;
 pub mod ipc;
 pub mod logging;

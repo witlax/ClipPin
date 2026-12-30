@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 
 use anyhow::{Context, Result};
+use clippin_core::i18n::{self, is_en, tr};
 use image::{imageops::FilterType, Rgba, RgbaImage};
 
 use windows_sys::Win32::System::DataExchange::{
@@ -121,9 +122,9 @@ enum Layout {
 impl Layout {
     fn label(self) -> &'static str {
         match self {
-            Layout::Smart => "智能排版",
-            Layout::Para => "合并段落",
-            Layout::Raw => "保留原样",
+            Layout::Smart => tr("智能排版", "Smart"),
+            Layout::Para => tr("合并段落", "Paragraphs"),
+            Layout::Raw => tr("保留原样", "Raw"),
         }
     }
 }
@@ -150,8 +151,8 @@ enum OcrEngineKind {
 impl OcrEngineKind {
     fn label(self) -> &'static str {
         match self {
-            OcrEngineKind::RapidOcr => "PP-OCRv4 高精度",
-            OcrEngineKind::WindowsOcr => "Windows 系统 OCR",
+            OcrEngineKind::RapidOcr => tr("PP-OCRv4 高精度", "PP-OCRv4 Accurate"),
+            OcrEngineKind::WindowsOcr => tr("Windows 系统 OCR", "Windows OCR"),
         }
     }
 }
@@ -192,6 +193,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let cfg = clippin_core::config::Config::load();
+    i18n::set_lang_str(&cfg.language);
     let ui_theme = if clippin_core::shell::resolve_dark_theme(&cfg.theme) {
         Theme::Dark
     } else {
@@ -216,7 +218,7 @@ fn main() -> Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([W, H])
         .with_min_inner_size([600.0, 380.0])
-        .with_title("ClipPin 文字识别")
+        .with_title(tr("ClipPin 文字识别", "ClipPin OCR"))
         .with_decorations(true);
     if let Some((rgba, w, h)) = clippin_core::shell::load_exe_icon_rgba(64) {
         viewport = viewport.with_icon(std::sync::Arc::new(egui::IconData {
@@ -1288,7 +1290,7 @@ impl eframe::App for OcrApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let close = egui::Button::new(icon_text(
                             action(ActionId::Close).icon,
-                            action(ActionId::Close).zh,
+                            action(ActionId::Close).label(is_en()),
                             12.5,
                             c.text,
                         ))
@@ -1296,7 +1298,7 @@ impl eframe::App for OcrApp {
                         .stroke(egui::Stroke::new(1.0, c.line))
                         .corner_radius(egui::CornerRadius::same(7))
                         .min_size(egui::vec2(64.0, 28.0));
-                        if ui.add(close).on_hover_text("关闭（Esc）").clicked() {
+                        if ui.add(close).on_hover_text(tr("关闭（Esc）", "Close (Esc)")).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
 
@@ -1362,7 +1364,7 @@ impl eframe::App for OcrApp {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("排版").size(12.0).color(c.dim));
+                    ui.label(egui::RichText::new(tr("排版", "Layout")).size(12.0).color(c.dim));
                     egui::Frame::new()
                         .fill(c.bg)
                         .stroke(egui::Stroke::new(1.0, c.line))
@@ -1405,7 +1407,7 @@ impl eframe::App for OcrApp {
                         };
                         let copy = egui::Button::new(icon_text(
                             action(ActionId::Copy).icon,
-                            "复制全部",
+                            tr("复制全部", "Copy All"),
                             12.5,
                             on_accent,
                         ))
@@ -1413,16 +1415,16 @@ impl eframe::App for OcrApp {
                         .stroke(egui::Stroke::NONE)
                         .corner_radius(egui::CornerRadius::same(7))
                         .min_size(egui::vec2(92.0, Metrics::HIT_MIN));
-                        if ui.add(copy).on_hover_text("复制全部识别结果").clicked()
+                        if ui.add(copy).on_hover_text(tr("复制全部识别结果", "Copy all recognized text")).clicked()
                             && set_clipboard(&self.text)
                         {
-                            self.status = "已复制全部文本到剪贴板".to_owned();
+                            self.status = tr("已复制全部文本到剪贴板", "All text copied to clipboard").to_owned();
                         }
                         if ui
                             .add(
                                 egui::Button::new(icon_text(
                                     action(ActionId::SaveAs).icon,
-                                    "保存 txt",
+                                    tr("保存 txt", "Save TXT"),
                                     12.5,
                                     c.text,
                                 ))
@@ -1439,7 +1441,7 @@ impl eframe::App for OcrApp {
                             .add(
                                 egui::Button::new(icon_text(
                                     IconId::Reload,
-                                    "重新识别",
+                                    tr("重新识别", "Re-run OCR"),
                                     12.5,
                                     c.text,
                                 ))
@@ -1489,12 +1491,19 @@ impl eframe::App for OcrApp {
                                         ui.set_height((body_h - 22.0).max(120.0));
                                         ui.horizontal(|ui| {
                                             let img_info = if self.image_size.0 > 0 {
-                                                format!(
-                                                    "原图 · {}×{}",
-                                                    self.image_size.0, self.image_size.1
-                                                )
+                                                if is_en() {
+                                                    format!(
+                                                        "Image · {}×{}",
+                                                        self.image_size.0, self.image_size.1
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "原图 · {}×{}",
+                                                        self.image_size.0, self.image_size.1
+                                                    )
+                                                }
                                             } else {
-                                                "原图预览".to_owned()
+                                                tr("原图预览", "Image Preview").to_owned()
                                             };
                                             ui.label(
                                                 egui::RichText::new(img_info)
@@ -1505,7 +1514,7 @@ impl eframe::App for OcrApp {
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
                                                     ui.spacing_mut().item_spacing.x = 4.0;
-                                                    ui.checkbox(&mut self.show_boxes, "标注框");
+                                                    ui.checkbox(&mut self.show_boxes, tr("标注框", "Boxes"));
                                                     let mini = |ui: &mut egui::Ui,
                                                                 ic: IconId,
                                                                 txt: &str,
@@ -1522,13 +1531,13 @@ impl eframe::App for OcrApp {
                                                         .on_hover_text(tip)
                                                         .clicked()
                                                     };
-                                                    if mini(ui, IconId::PinWindow, "贴图", "把这张截图贴到桌面最上层") {
+                                                    if mini(ui, IconId::PinWindow, tr("贴图", "Pin"), tr("把这张截图贴到桌面最上层", "Pin this screenshot on screen")) {
                                                         self.pin_source_image();
                                                     }
-                                                    if mini(ui, IconId::Save, "保存", "将这张截图另存为图片文件") {
+                                                    if mini(ui, IconId::Save, tr("保存", "Save"), tr("将这张截图另存为图片文件", "Save screenshot as image file")) {
                                                         self.save_source_image();
                                                     }
-                                                    if mini(ui, IconId::Copy, "复制图", "将这张截图复制到剪贴板") {
+                                                    if mini(ui, IconId::Copy, tr("复制图", "Copy Img"), tr("将这张截图复制到剪贴板", "Copy screenshot to clipboard")) {
                                                         self.copy_source_image();
                                                     }
                                                 },
@@ -1659,18 +1668,28 @@ impl eframe::App for OcrApp {
                                         ui.set_height((body_h - 22.0).max(120.0));
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                egui::RichText::new("识别结果（可直接编辑）")
-                                                    .size(12.0)
-                                                    .color(c.dim),
+                                                egui::RichText::new(tr(
+                                                    "识别结果（可直接编辑）",
+                                                    "Recognized Text (Editable)",
+                                                ))
+                                                .size(12.0)
+                                                .color(c.dim),
                                             );
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
                                                     ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "{} 字符",
-                                                            self.text.chars().count()
-                                                        ))
+                                                        egui::RichText::new(if is_en() {
+                                                            format!(
+                                                                "{} chars",
+                                                                self.text.chars().count()
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "{} 字符",
+                                                                self.text.chars().count()
+                                                            )
+                                                        })
                                                         .size(11.5)
                                                         .color(c.dim),
                                                     );
@@ -1705,9 +1724,12 @@ impl eframe::App for OcrApp {
                                                         .font(egui::FontId::proportional(14.0))
                                                         .text_color(c.text)
                                                         .hint_text(if self.busy {
-                                                            "正在识别图片中的文字…"
+                                                            tr("正在识别图片中的文字…", "Recognizing text…")
                                                         } else {
-                                                            "未识别到文字（可尝试切换右上角语言或重新识别）"
+                                                            tr(
+                                                                "未识别到文字（可尝试切换右上角语言或重新识别）",
+                                                                "No text detected (try switching language or re-running OCR)",
+                                                            )
                                                         }),
                                                 );
                                             });

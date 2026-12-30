@@ -43,6 +43,30 @@ pub fn open_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 使用系统默认浏览器打开 http/https 链接。
+pub fn open_url(url: &str) -> Result<()> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        bail!("仅支持打开 http/https 链接");
+    }
+    let operation = wide("open");
+    let target = wide(trimmed);
+    let ok = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (ok as isize) <= 32 {
+        bail!("系统拒绝打开链接: {trimmed}");
+    }
+    Ok(())
+}
+
 /// 弹系统文件夹选择框。取消返回 None。`owner` 传空则挂在桌面上。
 pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {
     let mut display = [0u16; 260];

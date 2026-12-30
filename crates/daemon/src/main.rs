@@ -21,6 +21,7 @@ use anyhow::{bail, Context, Result};
 use clippin_core::config::Config;
 use clippin_core::db::Store;
 use clippin_core::hotkey;
+use clippin_core::i18n::{self, is_en, tr};
 use clippin_core::ipc::{self, Request, Response};
 use clippin_core::{autostart, clipboard, paths, sensitive, shell};
 
@@ -236,6 +237,7 @@ fn main() -> Result<()> {
         log_line(&format!("配置文件不可信，已暂停记录并保留原文件: {reason}"));
     }
     let _ = CONFIG.set(Mutex::new(config.clone()));
+    i18n::set_lang_str(&config.language);
     let _ = CONFIG_SERVICE.set(Mutex::new(config_service::ConfigService::new(
         config.clone(),
         0,
@@ -751,16 +753,27 @@ unsafe fn run_message_loop(config: &Config) -> Result<()> {
     register_hotkeys(hwnd, config);
     add_tray(hwnd);
     if CONFIG_ERROR.get().is_some() {
-        balloon(hwnd, "ClipPin 配置不可信", "已暂停记录，原配置文件未改动");
-    } else if FIRST_RUN.load(Ordering::Relaxed) {
         balloon(
             hwnd,
-            "ClipPin 已就绪",
-            &format!(
-                "{} 剪贴板 · {} 截图 · {} 搜索",
-                config.hotkey, config.capture_hotkey, config.search_hotkey
+            tr("ClipPin 配置不可信", "ClipPin Config Warning"),
+            tr(
+                "已暂停记录，原配置文件未改动",
+                "Recording paused. Original config file preserved.",
             ),
         );
+    } else if FIRST_RUN.load(Ordering::Relaxed) {
+        let body = if is_en() {
+            format!(
+                "{} Clipboard · {} Capture · {} Search",
+                config.hotkey, config.capture_hotkey, config.search_hotkey
+            )
+        } else {
+            format!(
+                "{} 剪贴板 · {} 截图 · {} 搜索",
+                config.hotkey, config.capture_hotkey, config.search_hotkey
+            )
+        };
+        balloon(hwnd, tr("ClipPin 已就绪", "ClipPin is Ready"), &body);
     }
     log_line("daemon 就绪");
 
@@ -795,11 +808,13 @@ unsafe fn reload_hotkeys(hwnd: HWND) {
     UnregisterHotKey(hwnd, HOTKEY_CAPTURE);
     UnregisterHotKey(hwnd, HOTKEY_SEARCH);
     let config = Config::load();
+    i18n::set_lang_str(&config.language);
     if let Some(holder) = CONFIG.get() {
         if let Ok(mut current) = holder.lock() {
             *current = config.clone();
         }
     }
+    update_tray_tip(hwnd);
     if let Some(holder) = CONFIG_SERVICE.get() {
         if let Ok(mut svc) = holder.lock() {
             let _ = svc.replace_current(config.clone());
@@ -881,11 +896,13 @@ unsafe fn handle_pending_config_apply(hwnd: HWND) {
     };
     let response = match applied {
         Ok(rev) => {
+            i18n::set_lang_str(&pending.next.language);
             if let Some(holder) = CONFIG.get() {
                 if let Ok(mut current) = holder.lock() {
                     *current = pending.next.clone();
                 }
             }
+            update_tray_tip(hwnd);
             Ok(Response::ConfigApplied { rev })
         }
         Err(config_service::ApplyError::Conflict {
@@ -1138,9 +1155,9 @@ unsafe fn app_icon() -> HICON {
 
 unsafe fn tray_tip_text() -> &'static str {
     if PAUSED.load(Ordering::Relaxed) {
-        "ClipPin · 已暂停记录"
+        tr("ClipPin · 已暂停记录", "ClipPin · Recording Paused")
     } else {
-        "ClipPin · 剪贴板 + 截图"
+        tr("ClipPin · 剪贴板 + 截图", "ClipPin · Clipboard & Screenshot")
     }
 }
 
@@ -1230,24 +1247,24 @@ unsafe fn show_menu(hwnd: HWND) {
     if menu == zero() {
         return;
     }
-    append_menu(menu, MENU_OPEN, "打开历史面板");
-    append_menu(menu, MENU_CAPTURE, "截图");
-    append_menu(menu, MENU_DELAY_3, "延时截图（3 秒）");
-    append_menu(menu, MENU_DELAY_5, "延时截图（5 秒）");
+    append_menu(menu, MENU_OPEN, tr("打开历史面板", "Open Clipboard"));
+    append_menu(menu, MENU_CAPTURE, tr("截图", "Screenshot"));
+    append_menu(menu, MENU_DELAY_3, tr("延时截图（3 秒）", "Delayed Capture (3s)"));
+    append_menu(menu, MENU_DELAY_5, tr("延时截图（5 秒）", "Delayed Capture (5s)"));
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-    append_menu(menu, MENU_PIN_CLIP, "贴图（当前剪贴板）");
-    append_menu(menu, MENU_RESTORE_PIN, "恢复上次贴图");
+    append_menu(menu, MENU_PIN_CLIP, tr("贴图（当前剪贴板）", "Pin Clipboard"));
+    append_menu(menu, MENU_RESTORE_PIN, tr("恢复上次贴图", "Restore Last Pin"));
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-    append_menu(menu, MENU_SETTINGS, "设置...");
-    append_menu(menu, MENU_SHOT_DIR, "打开截图目录");
+    append_menu(menu, MENU_SETTINGS, tr("设置...", "Settings..."));
+    append_menu(menu, MENU_SHOT_DIR, tr("打开截图目录", "Open Screenshots Folder"));
     let pause_text = if PAUSED.load(Ordering::Relaxed) {
-        "继续记录"
+        tr("继续记录", "Resume Recording")
     } else {
-        "暂停记录"
+        tr("暂停记录", "Pause Recording")
     };
     append_menu(menu, MENU_PAUSE, pause_text);
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-    append_menu(menu, MENU_EXIT, "退出");
+    append_menu(menu, MENU_EXIT, tr("退出", "Quit"));
 
     let mut pt: POINT = zero();
     GetCursorPos(&mut pt);

@@ -8,6 +8,7 @@
 //!   不触碰全局热键，不静默注册 `Ctrl+1` 之类的新全局键。
 
 use crate::config::Config;
+use crate::i18n::{is_en, tr};
 
 /// 截图内的可执行动作（不是每个都有可绑定键，例如 CancelDraft 由层叠规则产生）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,32 +61,32 @@ impl ShotAction {
 
     pub fn zh(self) -> &'static str {
         match self {
-            ShotAction::Confirm => "确认",
-            ShotAction::Copy => "复制",
-            ShotAction::SaveAs => "另存为",
-            ShotAction::QuickSave => "快速保存",
-            ShotAction::Pin => "贴图",
-            ShotAction::Ocr => "识别文字",
-            ShotAction::ScrollCapture => "长截图",
-            ShotAction::Undo => "撤销",
-            ShotAction::Redo => "重做",
-            ShotAction::Back => "返回",
-            ShotAction::Close => "关闭",
-            ShotAction::Fullscreen => "当前屏截图",
-            ShotAction::VirtualDesktop => "虚拟桌面",
-            ShotAction::Nudge => "移动选区",
-            ShotAction::Resize => "调整选区",
-            ShotAction::DeleteSelected => "删除选中标注",
-            ShotAction::ToggleToolbar => "显示/隐藏工具栏",
-            ShotAction::WheelZoom => "缩放选区",
-            ShotAction::WheelWidth => "调整粗细",
-            ShotAction::DismissPopup => "收起弹层",
-            ShotAction::Ime => "输入法候选",
-            ShotAction::TextInput => "文字输入",
-            ShotAction::CancelDraft => "取消草稿",
-            ShotAction::Deselect => "取消选中",
-            ShotAction::ScrollStep => "滚动长截图",
-            ShotAction::ExitScroll => "退出滚动模式",
+            ShotAction::Confirm => tr("确认", "Confirm"),
+            ShotAction::Copy => tr("复制", "Copy"),
+            ShotAction::SaveAs => tr("另存为", "Save As"),
+            ShotAction::QuickSave => tr("快速保存", "Quick Save"),
+            ShotAction::Pin => tr("贴图", "Pin"),
+            ShotAction::Ocr => tr("识别文字", "OCR Text"),
+            ShotAction::ScrollCapture => tr("长截图", "Scroll Capture"),
+            ShotAction::Undo => tr("撤销", "Undo"),
+            ShotAction::Redo => tr("重做", "Redo"),
+            ShotAction::Back => tr("返回", "Back"),
+            ShotAction::Close => tr("关闭", "Close"),
+            ShotAction::Fullscreen => tr("当前屏截图", "Current Screen"),
+            ShotAction::VirtualDesktop => tr("虚拟桌面", "All Screens"),
+            ShotAction::Nudge => tr("移动选区", "Move Selection"),
+            ShotAction::Resize => tr("调整选区", "Resize Selection"),
+            ShotAction::DeleteSelected => tr("删除选中标注", "Delete Selected"),
+            ShotAction::ToggleToolbar => tr("显示/隐藏工具栏", "Toggle Toolbar"),
+            ShotAction::WheelZoom => tr("缩放选区", "Resize Selection"),
+            ShotAction::WheelWidth => tr("调整粗细", "Adjust Width"),
+            ShotAction::DismissPopup => tr("收起弹层", "Dismiss Popup"),
+            ShotAction::Ime => tr("输入法候选", "IME Compose"),
+            ShotAction::TextInput => tr("文字输入", "Text Input"),
+            ShotAction::CancelDraft => tr("取消草稿", "Cancel Draft"),
+            ShotAction::Deselect => tr("取消选中", "Deselect"),
+            ShotAction::ScrollStep => tr("滚动长截图", "Scroll Capture"),
+            ShotAction::ExitScroll => tr("退出滚动模式", "Exit Scroll Mode"),
             ShotAction::None => "",
         }
     }
@@ -144,8 +145,8 @@ impl ProfileId {
 
     pub fn label(self) -> &'static str {
         match self {
-            ProfileId::Legacy => "原版习惯",
-            ProfileId::Quick => "快捷截图",
+            ProfileId::Legacy => tr("原版习惯", "Classic"),
+            ProfileId::Quick => tr("快捷截图", "Quick Capture"),
         }
     }
 
@@ -374,7 +375,11 @@ impl BindingProfile {
             }
             let canon = canonical_chord(spec).unwrap_or_else(|| spec.clone());
             if let Some((_, prev)) = seen.iter().find(|(c, _)| *c == canon) {
-                out.push(format!("{} 与 {} 都绑定到 {canon}", prev.zh(), action.zh()));
+                if is_en() {
+                    out.push(format!("{} and {} are both bound to {canon}", prev.zh(), action.zh()));
+                } else {
+                    out.push(format!("{} 与 {} 都绑定到 {canon}", prev.zh(), action.zh()));
+                }
             } else {
                 seen.push((canon, *action));
             }
@@ -391,18 +396,30 @@ impl BindingProfile {
             }
             if let Some(canon) = canonical_chord(spec) {
                 if global_canon.contains(&canon) {
-                    out.push(format!("{} 的 {canon} 与全局热键冲突", action.zh()));
+                    if is_en() {
+                        out.push(format!("{} ({canon}) conflicts with a global hotkey", action.zh()));
+                    } else {
+                        out.push(format!("{} 的 {canon} 与全局热键冲突", action.zh()));
+                    }
                 }
                 // 不静默注册新的全局键：Ctrl+1..9 等保留给面板/其他功能。
                 if let Some(chord) = parse_chord(spec) {
                     if chord.ctrl && !chord.alt && !chord.shift && chord.key.len() == 1 {
                         if let Some(c) = chord.key.chars().next() {
                             if c.is_ascii_digit() {
-                                out.push(format!(
-                                    "{} 使用了保留组合 {}，不能作为全局快捷键静默注册",
-                                    action.zh(),
-                                    chord.canonical()
-                                ));
+                                if is_en() {
+                                    out.push(format!(
+                                        "{} uses reserved shortcut {}",
+                                        action.zh(),
+                                        chord.canonical()
+                                    ));
+                                } else {
+                                    out.push(format!(
+                                        "{} 使用了保留组合 {}，不能作为全局快捷键静默注册",
+                                        action.zh(),
+                                        chord.canonical()
+                                    ));
+                                }
                             }
                         }
                     }
@@ -424,19 +441,23 @@ impl BindingProfile {
                     keys.push("Enter".to_owned());
                 }
                 if self.double_click_copy {
-                    keys.push("双击选区空白".to_owned());
+                    keys.push(tr("双击选区空白", "Double-click").to_owned());
                 }
             }
-            ShotAction::Pin if self.middle_pin => keys.push("中键".to_owned()),
+            ShotAction::Pin if self.middle_pin => keys.push(tr("中键", "Middle Click").to_owned()),
             ShotAction::Fullscreen => {
                 if let Some(spec) = self.binding(action) {
-                    keys.push(format!("{spec}（再按选虚拟桌面）"));
+                    if is_en() {
+                        keys.push(format!("{spec} (press again for all screens)"));
+                    } else {
+                        keys.push(format!("{spec}（再按选虚拟桌面）"));
+                    }
                 }
             }
             _ => {}
         }
         let body = if keys.is_empty() {
-            "未绑定".to_owned()
+            tr("未绑定", "Unbound").to_owned()
         } else {
             keys.join(" / ")
         };
@@ -555,18 +576,16 @@ impl SwitchPlan {
     /// 替换到配置的字段（只动截图绑定与方案名，不碰全局热键）。
     pub fn describe_changes(&self) -> String {
         if self.changes.is_empty() {
-            return "方案一致，没有需要变更的绑定".to_owned();
+            return tr("方案一致，没有需要变更的绑定", "No binding changes needed").to_owned();
         }
+        let unbound = tr("未绑定", "Unbound");
+        let sep = if is_en() { ": " } else { "：" };
         self.changes
             .iter()
             .map(|c| {
-                let from = if c.from.is_empty() {
-                    "未绑定"
-                } else {
-                    &c.from
-                };
-                let to = if c.to.is_empty() { "未绑定" } else { &c.to };
-                format!("{}：{from} → {to}", c.action.zh())
+                let from = if c.from.is_empty() { unbound } else { &c.from };
+                let to = if c.to.is_empty() { unbound } else { &c.to };
+                format!("{}{sep}{from} → {to}", c.action.zh())
             })
             .collect::<Vec<_>>()
             .join("\n")

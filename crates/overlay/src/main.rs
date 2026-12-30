@@ -25,6 +25,7 @@ use anyhow::{Context, Result};
 use clippin_capture::dib::Dib;
 use clippin_capture::screen::{save_image, Frame};
 use clippin_core::config::Config;
+use clippin_core::i18n::{self, is_en, tr};
 use clippin_core::paths;
 use clippin_core::shot_actions::{BindingProfile, InputEvent, ShotAction};
 use clippin_core::{clipboard, ipc};
@@ -458,7 +459,7 @@ fn apply_layer_to_app(app: &mut App, before: &UiSnapshot, step: LayerStep, hwnd:
     match step {
         LayerStep::ClosePopup => {
             app.popup = None;
-            app.hint = Some("已收起弹层".to_owned());
+            app.hint = Some(tr("已收起弹层", "Popup closed").to_owned());
         }
         LayerStep::CancelText => {
             app.text_at = None;
@@ -466,7 +467,7 @@ fn apply_layer_to_app(app: &mut App, before: &UiSnapshot, step: LayerStep, hwnd:
             app.text_edit = None;
             app.ime_clear();
             app.dragging = false;
-            app.hint = Some("已取消文字输入".to_owned());
+            app.hint = Some(tr("已取消文字输入", "Text input cancelled").to_owned());
         }
         LayerStep::CancelDraft => {
             app.draft = None;
@@ -474,17 +475,17 @@ fn apply_layer_to_app(app: &mut App, before: &UiSnapshot, step: LayerStep, hwnd:
             unsafe {
                 ReleaseCapture();
             }
-            app.hint = Some("已取消当前草稿".to_owned());
+            app.hint = Some(tr("已取消当前草稿", "Draft cancelled").to_owned());
         }
         LayerStep::CancelObject => {
             app.selected = None;
-            app.hint = Some("已取消选中对象".to_owned());
+            app.hint = Some(tr("已取消选中对象", "Deselected").to_owned());
         }
         LayerStep::ToMoveTool => {
             app.tool = Tool::Move;
             app.popup = None;
             app.selected = None;
-            app.hint = Some("已回到移动工具".to_owned());
+            app.hint = Some(tr("已回到移动工具", "Switched to Move tool").to_owned());
         }
         LayerStep::Reselect => {
             app.snapshot = Some(SavedWork {
@@ -510,20 +511,38 @@ fn apply_layer_to_app(app: &mut App, before: &UiSnapshot, step: LayerStep, hwnd:
             app.toolbar_visible = false;
             app.exit_guard = false;
             app.discard_armed = false;
-            app.hint = Some("已退回重选，标注已保留（Ctrl+Z 可恢复）".to_owned());
+            app.hint = Some(
+                tr(
+                    "已退回重选，标注已保留（Ctrl+Z 可恢复）",
+                    "Reselecting region (annotations kept, Ctrl+Z to restore)",
+                )
+                .to_owned(),
+            );
         }
         LayerStep::DiscardGuard => {
             app.discard_armed = true;
             app.exit_guard = false;
-            app.hint = Some("标注已保留：再按一次右键/退出键放弃并退出".to_owned());
+            app.hint = Some(
+                tr(
+                    "标注已保留：再按一次右键/退出键放弃并退出",
+                    "Annotations kept: press right-click or Esc again to discard & exit",
+                )
+                .to_owned(),
+            );
         }
         LayerStep::GuardExit => {
             app.exit_guard = true;
-            app.hint = Some("还有未提交标注：再按 Esc 放弃并退出".to_owned());
+            app.hint = Some(
+                tr(
+                    "还有未提交标注：再按 Esc 放弃并退出",
+                    "Unsaved annotations: press Esc again to discard & exit",
+                )
+                .to_owned(),
+            );
         }
         LayerStep::ExitScroll => {
             finish_scroll(app, hwnd);
-            app.hint = Some("已退出滚动模式".to_owned());
+            app.hint = Some(tr("已退出滚动模式", "Exited scroll capture").to_owned());
         }
         LayerStep::Exit => {
             app.snapshot = None;
@@ -702,6 +721,7 @@ fn wide(s: &str) -> Vec<u16> {
 fn main() -> Result<()> {
     clippin_core::logging::install_panic_hook("overlay");
     let config = Config::load();
+    i18n::set_lang_str(&config.language);
     unsafe {
         // 必须在建窗口之前：否则拿到的是缩放后的逻辑坐标，截出来会错位。
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1384,7 +1404,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                                 app.selected = Some(app.shapes.len() - 1);
                                                 app.tool = Tool::Move;
                                                 app.hint =
-                                                    Some("贴纸已放下：拖动可调整位置，Delete 可删除".to_owned());
+                                                    Some(
+                            tr(
+                                "贴纸已放下：拖动可调整位置，Delete 可删除",
+                                "Sticker placed: drag to move, Delete to remove",
+                            )
+                            .to_owned(),
+                        );
                                             } else {
                                                 // 手上没贴纸：重新打开选择面板
                                                 app.ensure_stickers();
@@ -1398,7 +1424,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                             app.color_index = PALETTE.len();
                                             let text = format_color(rgb, app.picker_rgb_mode);
                                             let _ = clipboard::write_text(&text);
-                                            app.hint = Some(format!("已取色 {text}（已复制到剪贴板）"));
+                                            app.hint = Some(if is_en() {
+                        format!("Picked color {text} (copied to clipboard)")
+                    } else {
+                        format!("已取色 {text}（已复制到剪贴板）")
+                    });
                                             app.selected = None;
                                         }
                                         _ => {
@@ -1597,30 +1627,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                     match step {
                         LayerStep::ClosePopup => {
                             app.popup = None;
-                            app.hint = Some("已收起弹层".to_owned());
+                            app.hint = Some(tr("已收起弹层", "Popup closed").to_owned());
                         }
                         LayerStep::CancelText => {
                             app.text_at = None;
                             app.text_buf.clear();
                             app.text_edit = None;
                             app.dragging = false;
-                            app.hint = Some("已取消文字输入".to_owned());
+                            app.hint = Some(tr("已取消文字输入", "Text input cancelled").to_owned());
                         }
                         LayerStep::CancelDraft => {
                             app.draft = None;
                             app.dragging = false;
                             ReleaseCapture();
-                            app.hint = Some("已取消当前草稿".to_owned());
+                            app.hint = Some(tr("已取消当前草稿", "Draft cancelled").to_owned());
                         }
                         LayerStep::CancelObject => {
                             app.selected = None;
-                            app.hint = Some("已取消选中对象".to_owned());
+                            app.hint = Some(tr("已取消选中对象", "Deselected").to_owned());
                         }
                         LayerStep::ToMoveTool => {
                             app.tool = Tool::Move;
                             app.popup = None;
                             app.selected = None;
-                            app.hint = Some("已回到移动工具".to_owned());
+                            app.hint = Some(tr("已回到移动工具", "Switched to Move tool").to_owned());
                         }
                         LayerStep::Reselect => {
                             app.snapshot = Some(SavedWork {
@@ -1646,16 +1676,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             app.toolbar_visible = false;
                             app.exit_guard = false;
                             app.discard_armed = false;
-                            app.hint = Some("已退回重选，标注已保留（Ctrl+Z 可恢复）".to_owned());
+                            app.hint = Some(
+                                tr(
+                                    "已退回重选，标注已保留（Ctrl+Z 可恢复）",
+                                    "Reselecting region (annotations kept, Ctrl+Z to restore)",
+                                )
+                                .to_owned(),
+                            );
                         }
                         LayerStep::DiscardGuard => {
                             app.discard_armed = true;
                             app.exit_guard = false;
-                            app.hint = Some("标注已保留：再按一次右键放弃并退出".to_owned());
+                            app.hint = Some(
+                                tr(
+                                    "标注已保留：再按一次右键放弃并退出",
+                                    "Annotations kept: right-click again to discard & exit",
+                                )
+                                .to_owned(),
+                            );
                         }
                         LayerStep::ExitScroll => {
                             finish_scroll(&mut app, hwnd);
-                            app.hint = Some("已退出滚动模式".to_owned());
+                            app.hint = Some(tr("已退出滚动模式", "Exited scroll capture").to_owned());
                         }
                         LayerStep::Exit => {
                             app.snapshot = None;
@@ -1736,7 +1778,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                         // 次级栏字号/线宽直接输入模式：Esc 取消、Enter 确认、数字/退格交给 WM_CHAR
                         if key == KEY_ESCAPE {
                             app.size_edit = None;
-                            app.hint = Some("已取消数值输入".to_owned());
+                            app.hint = Some(tr("已取消数值输入", "Size input cancelled").to_owned());
                         } else if key == KEY_RETURN {
                             commit_size_edit(&mut app);
                         } else {
@@ -1750,7 +1792,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             app.text_buf.clear();
                             app.text_edit = None;
                             KillTimer(hwnd, TIMER_CARET);
-                            app.hint = Some("已取消文字输入".to_owned());
+                            app.hint = Some(tr("已取消文字输入", "Text input cancelled").to_owned());
                         } else if key == KEY_RETURN && shift {
                             if app.text_buf.chars().count() < 400 {
                                 app.text_buf.push('\n');
@@ -1783,7 +1825,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             ShotAction::Ime => {}
                             ShotAction::DismissPopup => {
                                 app.popup = None;
-                                app.hint = Some("已收起弹层".to_owned());
+                                app.hint = Some(tr("已收起弹层", "Popup closed").to_owned());
                             }
                             ShotAction::Close
                             | ShotAction::ExitScroll
@@ -1803,8 +1845,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     && !before.discard_armed
                                 {
                                     app.discard_armed = true;
-                                    app.hint =
-                                        Some("标注已保留：再按一次返回键放弃并退出".to_owned());
+                                    app.hint = Some(
+                                        tr(
+                                            "标注已保留：再按一次返回键放弃并退出",
+                                            "Annotations kept: press Back again to discard & exit",
+                                        )
+                                        .to_owned(),
+                                    );
                                 } else if before.phase == UiPhase::Selecting {
                                     quit = true;
                                 } else {
@@ -1815,7 +1862,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             ShotAction::Confirm => {
                                 if before.phase == UiPhase::Scrolling {
                                     finish_scroll(&mut app, hwnd);
-                                    app.hint = Some("已结束滚动并生成标注底图".to_owned());
+                                    app.hint = Some(
+                                        tr(
+                                            "已结束滚动并生成标注底图",
+                                            "Scroll capture finished — ready to crop & annotate",
+                                        )
+                                        .to_owned(),
+                                    );
                                 } else if before.phase == UiPhase::Selecting {
                                     app.sel = Some((0, 0, app.width, app.height));
                                     app.phase = Phase::Annotating;
@@ -1833,7 +1886,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             ShotAction::Ocr => finish = Some(FinishAction::Ocr),
                             ShotAction::ScrollCapture => {
                                 if !start_scroll(&mut app, hwnd) {
-                                    app.hint = Some("长截图需要先框选一块区域".to_owned());
+                                    app.hint = Some(
+                                        tr(
+                                            "长截图需要先框选一块区域",
+                                            "Select a region first to start scroll capture",
+                                        )
+                                        .to_owned(),
+                                    );
                                 }
                             }
                             ShotAction::Undo => {
@@ -1848,7 +1907,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                         app.toolbar_visible = true;
                                         app.exit_guard = false;
                                         app.discard_armed = false;
-                                        app.hint = Some("已恢复标注".to_owned());
+                                        app.hint = Some(tr("已恢复标注", "Annotations restored").to_owned());
                                     }
                                 } else if let Some(shape) = app.shapes.pop() {
                                     app.renumber();
@@ -1868,7 +1927,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             }
                             ShotAction::Deselect => {
                                 app.selected = None;
-                                app.hint = Some("已取消选中对象".to_owned());
+                                app.hint = Some(tr("已取消选中对象", "Deselected").to_owned());
                             }
                             ShotAction::Fullscreen => {
                                 let rect = current_monitor_rect(&app, app.cursor);
@@ -1878,7 +1937,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     app.tool = Tool::Move;
                                     app.toolbar_visible = true;
                                     app.screen_stage = 1;
-                                    app.hint = Some("已选中当前屏（再按选虚拟桌面）".to_owned());
+                                    app.hint = Some(
+                                        tr(
+                                            "已选中当前屏（再按选虚拟桌面）",
+                                            "Current screen selected (press again for all monitors)",
+                                        )
+                                        .to_owned(),
+                                    );
                                 }
                             }
                             ShotAction::VirtualDesktop => {
@@ -1887,7 +1952,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 app.tool = Tool::Move;
                                 app.toolbar_visible = true;
                                 app.screen_stage = 2;
-                                app.hint = Some("已选中虚拟桌面".to_owned());
+                                app.hint = Some(tr("已选中虚拟桌面", "All monitors selected").to_owned());
                             }
                             ShotAction::Nudge => {
                                 if let Some(sel) = app.sel {
@@ -1915,9 +1980,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 app.toolbar_visible = !app.toolbar_visible;
                                 app.popup = None;
                                 app.hint = Some(if app.toolbar_visible {
-                                    "工具栏已显示".to_owned()
+                                    tr("工具栏已显示", "Toolbar shown").to_owned()
                                 } else {
-                                    "工具栏已隐藏，按空格再显示".to_owned()
+                                    tr(
+                                        "工具栏已隐藏，按空格再显示",
+                                        "Toolbar hidden (press Space to show)",
+                                    )
+                                    .to_owned()
                                 });
                             }
                             ShotAction::TextInput => {}
@@ -1931,9 +2000,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     if key == 0x10 && !repeat {
                                         app.picker_rgb_mode = !app.picker_rgb_mode;
                                         app.hint = Some(if app.picker_rgb_mode {
-                                            "取色格式已切换为 RGB".to_owned()
+                                            tr("取色格式已切换为 RGB", "Color format: RGB").to_owned()
                                         } else {
-                                            "取色格式已切换为 HEX".to_owned()
+                                            tr("取色格式已切换为 HEX", "Color format: HEX").to_owned()
                                         });
                                         InvalidateRect(hwnd, std::ptr::null(), 0);
                                         return 0;
@@ -1944,9 +2013,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                         app.color_index = PALETTE.len();
                                         let text = format_color(rgb, app.picker_rgb_mode);
                                         let _ = clipboard::write_text(&text);
-                                        app.hint = Some(format!(
-                                            "已复制色值 {text}（按 Esc 退出或继续选区）"
-                                        ));
+                                        app.hint = Some(if is_en() {
+                                            format!("Copied {text} (Esc to exit or keep selecting)")
+                                        } else {
+                                            format!("已复制色值 {text}（按 Esc 退出或继续选区）")
+                                        });
                                         InvalidateRect(hwnd, std::ptr::null(), 0);
                                         return 0;
                                     }
@@ -2661,7 +2732,11 @@ fn commit_number_seq_edit(app: &mut App) {
     };
     if let Ok(v) = buf.trim().parse::<u32>() {
         app.next_number = v.clamp(1, 999);
-        app.hint = Some(format!("下一个序号已设为 {}", app.next_number));
+        app.hint = Some(if is_en() {
+            format!("Next number set to {}", app.next_number)
+        } else {
+            format!("下一个序号已设为 {}", app.next_number)
+        });
     }
 }
 
@@ -2768,7 +2843,10 @@ fn apply_btn(app: &mut App, btn: Btn) {
                 app.pending_sticker = Some(s);
                 app.tool = Tool::Sticker;
                 app.popup = None;
-                app.hint = Some("在选区里点一下放下表情贴纸".to_owned());
+                app.hint = Some(
+                tr("在选区里点一下放下表情贴纸", "Click inside the selection to place sticker")
+                    .to_owned(),
+            );
             }
         }
         Btn::StickerPrev => {
@@ -2891,7 +2969,13 @@ fn apply_btn(app: &mut App, btn: Btn) {
             app.popup = None;
             app.picker_hex_edit = None;
             app.tool = Tool::Picker;
-            app.hint = Some("点击屏幕任意位置吸取颜色（按 C 复制色值）".to_owned());
+            app.hint = Some(
+                tr(
+                    "点击屏幕任意位置吸取颜色（按 C 复制色值）",
+                    "Click anywhere to pick color (press C to copy)",
+                )
+                .to_owned(),
+            );
         }
         Btn::PickerFmt => {
             commit_picker_hex(app);
@@ -3048,18 +3132,32 @@ fn apply_btn(app: &mut App, btn: Btn) {
         }
         Btn::Opt(toolbar::Opt::NumberSeqDec) => {
             app.next_number = app.next_number.saturating_sub(1).max(1);
-            app.hint = Some(format!("下一个序号：{}", app.next_number));
+            app.hint = Some(if is_en() {
+                format!("Next number: {}", app.next_number)
+            } else {
+                format!("下一个序号：{}", app.next_number)
+            });
         }
         Btn::Opt(toolbar::Opt::NumberSeqInc) => {
             app.next_number = (app.next_number + 1).min(999);
-            app.hint = Some(format!("下一个序号：{}", app.next_number));
+            app.hint = Some(if is_en() {
+                format!("Next number: {}", app.next_number)
+            } else {
+                format!("下一个序号：{}", app.next_number)
+            });
         }
         Btn::Opt(toolbar::Opt::NumberSeqVal) => {
             if app.number_seq_edit.is_some() {
                 commit_number_seq_edit(app);
             } else {
                 app.number_seq_edit = Some(app.next_number.to_string());
-                app.hint = Some("输入起始序号数字后按 Enter 确认".to_owned());
+                app.hint = Some(
+                tr(
+                    "输入起始序号数字后按 Enter 确认",
+                    "Type starting number and press Enter",
+                )
+                .to_owned(),
+            );
             }
         }
         Btn::Opt(toolbar::Opt::TextOutlineDrop) => {
@@ -3157,7 +3255,13 @@ fn apply_btn(app: &mut App, btn: Btn) {
                     app.width_px
                 };
                 app.size_edit = Some(cur.to_string());
-                app.hint = Some("直接输入数字并按 Enter 确认，Esc 取消".to_owned());
+                app.hint = Some(
+                tr(
+                    "直接输入数字并按 Enter 确认，Esc 取消",
+                    "Type a number and press Enter (Esc to cancel)",
+                )
+                .to_owned(),
+            );
             }
         }
         Btn::Opt(toolbar::Opt::Dec) => {
@@ -3251,12 +3355,21 @@ fn apply_btn(app: &mut App, btn: Btn) {
                         .ok()
                         .map(|bytes| clippin_core::emoji::import_png(&bytes, max, None))
                     {
-                        Some(Ok(_)) => app.hint = Some("已收藏到表情包".to_owned()),
-                        Some(Err(err)) => app.hint = Some(format!("收藏失败: {err}")),
-                        None => app.hint = Some("收藏失败: 合成图片出错".to_owned()),
+                        Some(Ok(_)) => {
+                            app.hint = Some(tr("已收藏到表情包", "Saved to Emoji Pack").to_owned())
+                        }
+                        Some(Err(err)) => {
+                            app.hint = Some(format!("{}: {err}", tr("收藏失败", "Save failed")))
+                        }
+                        None => {
+                            app.hint = Some(
+                                tr("收藏失败: 合成图片出错", "Save failed: image composition error")
+                                    .to_owned(),
+                            )
+                        }
                     }
                 }
-                Err(err) => app.hint = Some(format!("收藏失败: {err}")),
+                Err(err) => app.hint = Some(format!("{}: {err}", tr("收藏失败", "Save failed"))),
             }
         }
         Btn::CollectFolder => {
@@ -3266,10 +3379,16 @@ fn apply_btn(app: &mut App, btn: Btn) {
             // 快速保存：不弹对话框，按配置的收藏夹目录直接落一张原图
             match compose(app) {
                 Ok(frame) => match save_to_collect_dir(app, &frame) {
-                    Ok(path) => app.hint = Some(format!("已存入收藏夹：{}", path.display())),
-                    Err(err) => app.hint = Some(format!("保存失败: {err}")),
+                    Ok(path) => {
+                        app.hint = Some(format!(
+                            "{}{}",
+                            tr("已存入收藏夹：", "Saved to Favorites: "),
+                            path.display()
+                        ))
+                    }
+                    Err(err) => app.hint = Some(format!("{}: {err}", tr("保存失败", "Save failed"))),
                 },
-                Err(err) => app.hint = Some(format!("保存失败: {err}")),
+                Err(err) => app.hint = Some(format!("{}: {err}", tr("保存失败", "Save failed"))),
             }
         }
         Btn::Scroll => {
@@ -3330,7 +3449,9 @@ fn start_scroll(app: &mut App, hwnd: HWND) -> bool {
     };
     let (x0, y0, x1, y1) = rect;
     if x1 - x0 < 24 || y1 - y0 < 24 {
-        app.hint = Some("选区太小，无法进行长截图".to_owned());
+        app.hint = Some(
+            tr("选区太小，无法进行长截图", "Selection too small for scroll capture").to_owned(),
+        );
         return false;
     }
 
@@ -3823,9 +3944,11 @@ fn finish_scroll(app: &mut App, hwnd: HWND) {
         app.tool = Tool::Move;
         app.toolbar_visible = true;
         app.bar_offset = (0, 0);
-        app.hint = Some(format!(
-            "长截图已生成（{rw} × {rh} px）：拖动蓝框 8 个控制点可自由剪裁，支持标注后复制/保存/贴图"
-        ));
+        app.hint = Some(if is_en() {
+            format!("Scroll capture ready ({rw} × {rh} px): drag handles to crop, then annotate/copy/save/pin")
+        } else {
+            format!("长截图已生成（{rw} × {rh} px）：拖动蓝框 8 个控制点可自由剪裁，支持标注后复制/保存/贴图")
+        });
     } else {
         app.phase = Phase::Annotating;
     }
@@ -3979,7 +4102,7 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
     // OCR 不入库、不碰剪贴板，直接把图交给识别窗口
     if plan.ocr {
         if let Err(err) = spawn_ocr(&frame) {
-            set_overlay_hint(&format!("打开识别窗口失败: {err}"));
+            set_overlay_hint(&format!("{}: {err}", tr("打开识别窗口失败", "Failed to open OCR")));
             unsafe {
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
@@ -4001,7 +4124,7 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
                     ShowWindow(hwnd, SW_SHOW);
                     SetForegroundWindow(hwnd);
                 }
-                set_overlay_hint("已取消保存，继续编辑");
+                set_overlay_hint(tr("已取消保存，继续编辑", "Save cancelled; continue editing"));
                 return;
             }
             Err(err) => {
@@ -4009,7 +4132,7 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
                     ShowWindow(hwnd, SW_SHOW);
                     SetForegroundWindow(hwnd);
                 }
-                set_overlay_hint(&format!("保存失败: {err}"));
+                set_overlay_hint(&format!("{}: {err}", tr("保存失败", "Save failed")));
                 return;
             }
         },
@@ -4029,19 +4152,23 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
             }
             if let Some(err) = last_err {
                 if plan.requires_save_success {
-                    set_overlay_hint(&format!("保存失败（已重试 {attempts} 次）: {err}"));
+                    set_overlay_hint(&if is_en() {
+                        format!("Save failed (retried {attempts}x): {err}")
+                    } else {
+                        format!("保存失败（已重试 {attempts} 次）: {err}")
+                    });
                     unsafe {
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
                     return;
                 } else {
-                    errors.push(format!("自动保存失败: {err}"));
+                    errors.push(format!("{}: {err}", tr("自动保存失败", "Auto-save failed")));
                 }
             }
         }
     }
     if plan.requires_save_success && saved.is_none() {
-        set_overlay_hint("保存未完成，保持在编辑状态");
+        set_overlay_hint(tr("保存未完成，保持在编辑状态", "Save incomplete; staying in editor"));
         unsafe {
             InvalidateRect(hwnd, std::ptr::null(), 0);
         }
@@ -4109,20 +4236,32 @@ fn finish_capture(hwnd: HWND, action: FinishAction) {
     if config.notify_after_capture {
         let (title, text) = if let Some(reason) = &history_error {
             if copied_image {
-                ("已复制，未入历史", reason.clone())
+                (tr("已复制，未入历史", "Copied (not saved to history)"), reason.clone())
             } else if let Some(path) = &saved {
-                ("截图已保存，未入历史", format!("{path}\n{reason}"))
+                (
+                    tr("截图已保存，未入历史", "Saved (not added to history)"),
+                    format!("{path}\n{reason}"),
+                )
             } else {
-                ("截图完成，未入历史", reason.clone())
+                (tr("截图完成，未入历史", "Captured (not added to history)"), reason.clone())
             }
         } else if let Some(path) = &saved {
-            ("截图已保存", path.clone())
+            (tr("截图已保存", "Screenshot Saved"), path.clone())
         } else if copy_path {
-            ("路径已复制", "文件路径已在剪贴板".to_owned())
+            (
+                tr("路径已复制", "Path Copied"),
+                tr("文件路径已在剪贴板", "File path copied to clipboard").to_owned(),
+            )
         } else if copied_image {
-            ("截图已复制", format!("{} × {}", frame.width, frame.height))
+            (
+                tr("截图已复制", "Screenshot Copied"),
+                format!("{} × {}", frame.width, frame.height),
+            )
         } else {
-            ("截图完成", format!("{} × {}", frame.width, frame.height))
+            (
+                tr("截图完成", "Screenshot Done"),
+                format!("{} × {}", frame.width, frame.height),
+            )
         };
         let _ = ipc::call(&ipc::Request::Notify {
             title: title.to_owned(),
@@ -4324,7 +4463,7 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                     [0x3B, 0x48, 0x5C],
                     1,
                 );
-                let title = format!("长图预览 · {total_w}×{total_h}");
+                let title = format!("{} · {total_w}×{total_h}", tr("长图预览", "Scroll Preview"));
                 glass::caption(
                     hdc,
                     (pv_x + 4, pv_y + 2, pv_x + pv_w - 4, pv_y + header_h),
@@ -4361,7 +4500,13 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
 
             // 不透明深色底部状态胶囊（无色键彩边）
             let tip = if missed >= 10 {
-                format!("滚动过快未能对齐，请稍回滚或放慢速度 · 当前 {total_w}×{total_h} px · Enter 完成 · Esc 退出")
+                if is_en() {
+                    format!("Scrolling too fast — slow down slightly · {total_w}×{total_h} px · Enter Finish · Esc Exit")
+                } else {
+                    format!("滚动过快未能对齐，请稍回滚或放慢速度 · 当前 {total_w}×{total_h} px · Enter 完成 · Esc 退出")
+                }
+            } else if is_en() {
+                format!("Scroll Capturing · {total_w} × {total_h} px ({steps} stitched) · Scroll down · Enter Finish · Esc Exit")
             } else {
                 format!(
                     "长截图捕获中 · {total_w} × {total_h} px（已拼 {steps} 次）· 滚轮向下滚动 · Enter 完成并剪裁 · Esc 退出"
@@ -4517,23 +4662,37 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                 dim_rect(hdc, x1, y0, w, y1, dim);
                 draw_selection_frame(hdc, (x0, y0, x1, y1), app);
                 let tip = if app.win_stack.len() > 1 {
-                    format!(
-                        "单击选中 · 滚轮切换父/子层级 ({}/{}) · 拖动自选 · 双击全屏 · Esc 退出",
-                        app.win_depth + 1,
-                        app.win_stack.len()
-                    )
+                    if is_en() {
+                        format!(
+                            "Click to select · Scroll wheel for parent/child ({}/{}) · Drag region · Double-click fullscreen · Esc exit",
+                            app.win_depth + 1,
+                            app.win_stack.len()
+                        )
+                    } else {
+                        format!(
+                            "单击选中 · 滚轮切换父/子层级 ({}/{}) · 拖动自选 · 双击全屏 · Esc 退出",
+                            app.win_depth + 1,
+                            app.win_stack.len()
+                        )
+                    }
                 } else {
-                    "单击选中此区域 · 拖动可自选区域 · 双击全屏 · C 复制色值 · Esc 退出".to_owned()
+                    tr(
+                        "单击选中此区域 · 拖动可自选区域 · 双击全屏 · C 复制色值 · Esc 退出",
+                        "Click to select · Drag region · Double-click fullscreen · C copy color · Esc exit",
+                    )
+                    .to_owned()
                 };
                 let ty = (y1 + 8).min(h - 26);
                 annotate::label(hdc, (x0 + 2).max(12), ty, &tip, 15, [235, 235, 235]);
             } else {
                 dim_rect(hdc, 0, 0, w, y0_or_0(h), dim);
                 crosshair(hdc, app.cursor);
-                let tip = app
-                    .hint
-                    .as_deref()
-                    .unwrap_or("拖动选择区域 · 单击选窗口 · 双击全屏 · C 复制色值 · Esc 退出");
+                let tip = app.hint.as_deref().unwrap_or_else(|| {
+                    tr(
+                        "拖动选择区域 · 单击选窗口 · 双击全屏 · C 复制色值 · Esc 退出",
+                        "Drag to select · Click window · Double-click fullscreen · C copy color · Esc exit",
+                    )
+                });
                 let x = (w / 2 - 230).max(12);
                 annotate::label(hdc, x, app.height / 2 + 48, tip, 18, [235, 235, 235]);
             }
@@ -4846,7 +5005,7 @@ unsafe fn draw_selection_frame(hdc: HDC, rect: (i32, i32, i32, i32), app: &mut A
     let badge = if let (Some(result), Some(view)) = (&app.scroll_result, app.scroll_view) {
         let (sx0, sy0, sx1, sy1) =
             scroll::map_crop_to_full_res(rect, view, result.width, result.height);
-        format!("长截图剪裁  {} × {} px", sx1 - sx0, sy1 - sy0)
+        format!("{}  {} × {} px", tr("长截图剪裁", "Scroll Crop"), sx1 - sx0, sy1 - sy0)
     } else {
         format!(
             "{},{}  {} × {} px",

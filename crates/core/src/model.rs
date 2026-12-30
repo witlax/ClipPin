@@ -33,11 +33,11 @@ impl ItemKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            ItemKind::Text => "文本",
+            ItemKind::Text => crate::i18n::tr("文本", "Text"),
             ItemKind::Html => "HTML",
             ItemKind::Rtf => "RTF",
-            ItemKind::Image => "图片",
-            ItemKind::Files => "文件",
+            ItemKind::Image => crate::i18n::tr("图片", "Image"),
+            ItemKind::Files => crate::i18n::tr("文件", "Files"),
         }
     }
 }

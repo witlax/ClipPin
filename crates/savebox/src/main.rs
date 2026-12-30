@@ -14,6 +14,7 @@ use anyhow::{Context, Result};
 use clippin_capture::dib::Dib;
 use clippin_capture::screen::{load_png, save_image, Frame};
 use clippin_core::config::Config;
+use clippin_core::i18n::{self, is_en, tr};
 
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -127,9 +128,9 @@ impl Fmt {
     }
     fn label(self) -> &'static str {
         match self {
-            Fmt::Png => "PNG（无损）",
-            Fmt::Jpg => "JPG（有损，体积小）",
-            Fmt::Bmp => "BMP（无压缩）",
+            Fmt::Png => tr("PNG（无损）", "PNG (Lossless)"),
+            Fmt::Jpg => tr("JPG（有损，体积小）", "JPG (Smaller size)"),
+            Fmt::Bmp => tr("BMP（无压缩）", "BMP (Uncompressed)"),
         }
     }
     fn from_ext(s: &str) -> Fmt {
@@ -390,7 +391,7 @@ impl eframe::App for SaveApp {
         p.text(
             cancel.center(),
             egui::Align2::CENTER_CENTER,
-            "取消",
+            tr("取消", "Cancel"),
             egui::FontId::proportional(sc(13.0)),
             c.text,
         );
@@ -417,7 +418,7 @@ impl eframe::App for SaveApp {
         p.text(
             save.center() + egui::vec2(sc(9.0), 0.0),
             egui::Align2::CENTER_CENTER,
-            action(ActionId::SaveAs).zh,
+            tr("保存", "Save"),
             egui::FontId::proportional(sc(13.0)),
             c.on_accent,
         );
@@ -465,7 +466,7 @@ impl SaveApp {
         p.text(
             egui::pos2(rect.left() + sc(40.0), rect.center().y),
             egui::Align2::LEFT_CENTER,
-            "保存图像",
+            tr("保存图像", "Save Image"),
             egui::FontId::proportional(sc(15.0)),
             c.text,
         );
@@ -554,7 +555,11 @@ impl SaveApp {
         ui.painter().text(
             pill.center(),
             egui::Align2::CENTER_CENTER,
-            format!("原图 {w0} × {h0}"),
+            if is_en() {
+                format!("Source {w0} × {h0}")
+            } else {
+                format!("原图 {w0} × {h0}")
+            },
             egui::FontId::proportional(sc(11.0)),
             c.dim,
         );
@@ -569,11 +574,12 @@ impl SaveApp {
                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
             |ui| {
                 ui.set_min_width(inner.width());
-                label(ui, "保存位置", c.dim);
+                label(ui, tr("保存位置", "Save Location"), c.dim);
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [ui.available_width() - sc(82.0), sc(26.0)],
-                        egui::TextEdit::singleline(&mut self.dir).hint_text("选择文件夹"),
+                        egui::TextEdit::singleline(&mut self.dir)
+                            .hint_text(tr("选择文件夹", "Choose folder")),
                     );
                     let bw = sc(76.0);
                     let mut job = egui::text::LayoutJob::default();
@@ -590,7 +596,7 @@ impl SaveApp {
                         },
                     );
                     job.append(
-                        " 浏览",
+                        tr(" 浏览", " Browse"),
                         0.0,
                         egui::text::TextFormat {
                             font_id: egui::FontId::proportional(sc(12.0)),
@@ -602,7 +608,7 @@ impl SaveApp {
                     if resp.clicked() {
                         if let Some(dir) = clippin_core::shell::pick_folder(
                             clippin_core::shell::foreground_window(),
-                            "选择保存文件夹",
+                            tr("选择保存文件夹", "Choose Save Folder"),
                         ) {
                             self.dir = dir.to_string_lossy().into_owned();
                         }
@@ -610,14 +616,14 @@ impl SaveApp {
                 });
 
                 ui.add_space(8.0);
-                label(ui, "文件名", c.dim);
+                label(ui, tr("文件名", "File Name"), c.dim);
                 ui.add_sized(
                     [ui.available_width(), sc(26.0)],
                     egui::TextEdit::singleline(&mut self.name),
                 );
 
                 ui.add_space(10.0);
-                label(ui, "图像格式", c.dim);
+                label(ui, tr("图像格式", "Format"), c.dim);
                 ui.add_space(2.0);
                 egui::Frame::new()
                     .fill(c.bg)
@@ -628,9 +634,9 @@ impl SaveApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
                             for (f, short) in [
-                                (Fmt::Png, "PNG 无损"),
-                                (Fmt::Jpg, "JPG 轻量"),
-                                (Fmt::Bmp, "BMP 原图"),
+                                (Fmt::Png, tr("PNG 无损", "PNG Lossless")),
+                                (Fmt::Jpg, tr("JPG 轻量", "JPG Light")),
+                                (Fmt::Bmp, tr("BMP 原图", "BMP Raw")),
                             ] {
                                 let on = self.fmt == f;
                                 let btn = egui::Button::new(
@@ -657,7 +663,7 @@ impl SaveApp {
                     });
 
                 ui.add_space(10.0);
-                label(ui, "调整大小", c.dim);
+                label(ui, tr("调整大小", "Resize"), c.dim);
                 ui.add_space(2.0);
                 egui::Frame::new()
                     .fill(c.bg)
@@ -667,8 +673,10 @@ impl SaveApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            for (m, lbl) in [(Mode::Pixels, "按像素"), (Mode::Percent, "按百分比")]
-                            {
+                            for (m, lbl) in [
+                                (Mode::Pixels, tr("按像素", "By Pixels")),
+                                (Mode::Percent, tr("按百分比", "By Percent")),
+                            ] {
                                 let on = self.mode == m;
                                 let btn = egui::Button::new(
                                     egui::RichText::new(lbl)
@@ -706,7 +714,7 @@ impl SaveApp {
                             [sc(88.0), sc(26.0)],
                             egui::DragValue::new(&mut self.px_h).range(1..=20000),
                         );
-                        ui.checkbox(&mut self.keep_ratio, "锁定比例");
+                        ui.checkbox(&mut self.keep_ratio, tr("锁定比例", "Lock Aspect"));
                     });
                     if self.keep_ratio {
                         let ratio = self.frame.width as f32 / self.frame.height as f32;
@@ -753,7 +761,7 @@ impl SaveApp {
 
                 if self.fmt == Fmt::Jpg {
                     ui.add_space(6.0);
-                    label(ui, "图像质量", c.dim);
+                    label(ui, tr("图像质量", "Quality"), c.dim);
                     egui::Frame::new()
                         .fill(c.bg)
                         .stroke(egui::Stroke::new(1.0, c.line))
@@ -789,7 +797,7 @@ impl SaveApp {
                 let (tw, th) = self.target_size();
                 let est = match self.est {
                     Some(n) => human_size(n),
-                    None => "计算中…".to_owned(),
+                    None => tr("计算中…", "Calculating…").to_owned(),
                 };
                 egui::Frame::new()
                     .fill(c.bg)
@@ -799,9 +807,13 @@ impl SaveApp {
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.label(
-                            egui::RichText::new(format!("输出 {tw} × {th}  ·  预估 {est}"))
-                                .color(c.text)
-                                .size(sc(12.0)),
+                            egui::RichText::new(if is_en() {
+                                format!("Output {tw} × {th}  ·  Est. {est}")
+                            } else {
+                                format!("输出 {tw} × {th}  ·  预估 {est}")
+                            })
+                            .color(c.text)
+                            .size(sc(12.0)),
                         );
                     });
                 if let Some(err) = &self.err {
@@ -1047,6 +1059,7 @@ fn main() -> Result<()> {
     let src = src.context("用法: clippin-save <图片> [--out 结果文件]")?;
     let frame = load_png(&src.to_string_lossy()).context("读不到图片")?;
     let config = Config::load();
+    i18n::set_lang_str(&config.language);
     let ui_theme = if clippin_core::shell::resolve_dark_theme(&config.theme) {
         Theme::Dark
     } else {
@@ -1070,7 +1083,7 @@ fn main() -> Result<()> {
         .with_transparent(true)
         .with_resizable(true)
         .with_position(near_cursor(W * k(), H * k()))
-        .with_title("保存图像");
+        .with_title(tr("保存图像", "Save Image"));
     if let Some((rgba, w, h)) = clippin_core::shell::load_exe_icon_rgba(64) {
         viewport = viewport.with_icon(Arc::new(egui::IconData {
             rgba,

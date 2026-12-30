@@ -5,10 +5,30 @@
 //! 只在行内提示，避免把用户敲到一半的组合键写进配置。
 
 use std::collections::HashMap;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+const GITHUB_REPO_URL: &str = "https://github.com/witlax/ClipPin";
+const GITHUB_RELEASES_URL: &str = "https://github.com/witlax/ClipPin/releases";
+const GITHUB_ISSUES_URL: &str = "https://github.com/witlax/ClipPin/issues";
+const GITHUB_LATEST_API: &str = "https://api.github.com/repos/witlax/ClipPin/releases/latest";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateResult {
+    UpToDate(String),
+    Available { latest: String, url: String },
+    Error(String),
+}
+
+enum UpdateState {
+    Idle,
+    Checking(mpsc::Receiver<UpdateResult>),
+    Done(UpdateResult),
+}
 
 use eframe::egui;
 use clippin_core::config::Config;
+use clippin_core::i18n::{self, is_en, tr};
 use clippin_core::shot_actions::{self, BindingProfile, ProfileId, SwitchPlan};
 use clippin_core::{autostart, hotkey, shell};
 use clippin_ui_kit::{Role as UiRole, Theme as UiTheme};
@@ -43,25 +63,46 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
-            Tab::General => "通用",
-            Tab::Capture => "截图",
-            Tab::Save => "保存",
-            Tab::Clipboard => "剪贴板",
-            Tab::Hotkey => "热键",
-            Tab::Maintenance => "维护",
-            Tab::About => "关于",
+            Tab::General => tr("通用", "General"),
+            Tab::Capture => tr("截图", "Capture"),
+            Tab::Save => tr("保存", "Save"),
+            Tab::Clipboard => tr("剪贴板", "Clipboard"),
+            Tab::Hotkey => tr("热键", "Hotkeys"),
+            Tab::Maintenance => tr("维护", "Maintenance"),
+            Tab::About => tr("关于", "About"),
         }
     }
 
     fn subtitle(self) -> &'static str {
         match self {
-            Tab::General => "主题外观、字体大小与开机启动行为",
-            Tab::Capture => "截图后默认动作、工具栏排序与选区遮罩",
-            Tab::Save => "截图与收藏夹的默认目录、命名规则与格式",
-            Tab::Clipboard => "历史保留容量、表情包压缩与隐私过滤规则",
-            Tab::Hotkey => "全局唤醒热键、面板快捷键与截图动作方案",
-            Tab::Maintenance => "数据目录、配置备份迁移与历史清理维护",
-            Tab::About => "版本信息、开源许可与核心技术栈",
+            Tab::General => tr(
+                "主题外观、界面语言、字体大小与开机启动",
+                "Appearance, language, font size, and startup behavior",
+            ),
+            Tab::Capture => tr(
+                "截图后默认动作、工具栏排序与选区遮罩",
+                "Post-capture actions, toolbar order, and overlay dimming",
+            ),
+            Tab::Save => tr(
+                "截图与收藏夹的默认目录、命名规则与格式",
+                "Default folders, filename template, and image format",
+            ),
+            Tab::Clipboard => tr(
+                "历史保留容量、表情包压缩与隐私过滤规则",
+                "History retention, sticker compression, and privacy filters",
+            ),
+            Tab::Hotkey => tr(
+                "全局唤醒热键、面板快捷键与截图动作方案",
+                "Global hotkeys, panel shortcuts, and capture key profiles",
+            ),
+            Tab::Maintenance => tr(
+                "数据目录、配置备份迁移与历史清理维护",
+                "Data folders, config backup/restore, and history cleanup",
+            ),
+            Tab::About => tr(
+                "版本信息、项目主页、检查更新与开源许可",
+                "Version, GitHub repository, updates, and license",
+            ),
         }
     }
 
@@ -142,6 +183,8 @@ pub struct SettingsState {
     font_filter: String,
     /// 设置页实时剪贴板背景预览图缓存：(路径, 纹理)。
     bg_preview_tex: Option<(String, Option<egui::TextureHandle>)>,
+    /// GitHub Release 更新检查状态（后台非阻塞）。
+    update_state: UpdateState,
 }
 
 impl SettingsState {
@@ -173,6 +216,7 @@ impl SettingsState {
             system_fonts: None,
             font_filter: String::new(),
             bg_preview_tex: None,
+            update_state: UpdateState::Idle,
         }
     }
 }
@@ -232,9 +276,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut SettingsState) {
                             }
                             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                                 let mode = if clippin_core::paths::is_portable() {
-                                    "便携模式"
+                                    tr("便携模式", "Portable Mode")
                                 } else {
-                                    "标准模式"
+                                    tr("标准模式", "Standard Mode")
                                 };
                                 egui::Frame::new()
                                     .fill(p.card)
@@ -287,13 +331,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut SettingsState) {
                             ui,
                             &p,
                             icons::UNDO,
-                            "恢复本页默认",
-                            "只把这一页的设置恢复出厂值，其它页不动",
+                            tr("恢复本页默认", "Reset Tab"),
+                            tr(
+                                "只把这一页的设置恢复出厂值，其它页不动",
+                                "Reset settings on this tab to defaults",
+                            ),
                         )
                         .clicked()
                     {
                         reset_tab(state, state.tab);
-                        state.status = Some(("本页已恢复默认".to_owned(), true));
+                        state.status = Some((
+                            tr("本页已恢复默认", "Tab reset to defaults").to_owned(),
+                            true,
+                        ));
                     }
                 });
             });
@@ -313,7 +363,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut SettingsState) {
                         Tab::Clipboard => clipboard_page(ui, state),
                         Tab::Hotkey => hotkey_page(ui, state),
                         Tab::Maintenance => maintenance(ui, state),
-                        Tab::About => about(ui),
+                        Tab::About => about(ui, state),
                     }
                     ui.add_space(10.0);
                 });
@@ -343,7 +393,11 @@ fn live_apply(ui: &mut egui::Ui, state: &mut SettingsState) {
             &state.draft.search_hotkey,
         ] {
             if let Some(reason) = state.conflicts.get(spec) {
-                invalid = Some(format!("热键 {spec} {reason}"));
+                invalid = Some(if is_en() {
+                    format!("Hotkey {spec}: {reason}")
+                } else {
+                    format!("热键 {spec} {reason}")
+                });
                 break;
             }
         }
@@ -351,7 +405,14 @@ fn live_apply(ui: &mut egui::Ui, state: &mut SettingsState) {
     if let Some(reason) = invalid {
         if state.failed_draft.as_ref() != Some(&state.draft) {
             state.failed_draft = Some(state.draft.clone());
-            state.status = Some((format!("未生效：{reason}"), false));
+            state.status = Some((
+                if is_en() {
+                    format!("Not applied: {reason}")
+                } else {
+                    format!("未生效：{reason}")
+                },
+                false,
+            ));
         }
         state.dirty_for = Some(state.draft.clone());
         state.dirty_at = Some(Instant::now() + Duration::from_millis(APPLY_DELAY_MS));
@@ -375,7 +436,7 @@ fn live_apply(ui: &mut egui::Ui, state: &mut SettingsState) {
             .request_repaint_after(Duration::from_millis(APPLY_DELAY_MS));
         return;
     }
-    state.status = Some(("应用中…".to_owned(), true));
+    state.status = Some((tr("应用中…", "Applying…").to_owned(), true));
     apply_patch_now(state);
 }
 
@@ -430,7 +491,7 @@ pub(crate) fn handle_apply_reply(
             state.rev = rev;
             state.saved = state.draft.clone();
             state.failed_draft = None;
-            state.status = Some(("已生效".to_owned(), true));
+            state.status = Some((tr("已生效", "Applied").to_owned(), true));
             false
         }
         ApplyReply::Conflict { rev, toml } => {
@@ -444,19 +505,40 @@ pub(crate) fn handle_apply_reply(
                     state.saved = snapshot;
                     state.draft = merged;
                     state.failed_draft = None;
-                    state.status = Some(("已合并其他窗口的更改，正在重新应用".to_owned(), true));
+                    state.status = Some((
+                        tr(
+                            "已合并其他窗口的更改，正在重新应用",
+                            "Merged changes from another window, re-applying…",
+                        )
+                        .to_owned(),
+                        true,
+                    ));
                     true
                 }
                 Err(err) => {
                     state.failed_draft = Some(state.draft.clone());
-                    state.status = Some((format!("未生效：{err:#}"), false));
+                    state.status = Some((
+                        if is_en() {
+                            format!("Not applied: {err:#}")
+                        } else {
+                            format!("未生效：{err:#}")
+                        },
+                        false,
+                    ));
                     false
                 }
             }
         }
         ApplyReply::Failed(reason) => {
             state.failed_draft = Some(state.draft.clone());
-            state.status = Some((format!("未生效：{reason}"), false));
+            state.status = Some((
+                if is_en() {
+                    format!("Not applied: {reason}")
+                } else {
+                    format!("未生效：{reason}")
+                },
+                false,
+            ));
             false
         }
     }
@@ -558,6 +640,7 @@ fn reset_tab(state: &mut SettingsState, tab: Tab) {
     let d = Config::default();
     match tab {
         Tab::General => {
+            state.draft.language = d.language;
             state.draft.theme = d.theme;
             state.draft.panel_font_size = d.panel_font_size;
             state.draft.panel_animations = d.panel_animations;
@@ -567,6 +650,7 @@ fn reset_tab(state: &mut SettingsState, tab: Tab) {
             state.draft.panel_bg_image = d.panel_bg_image;
             state.draft.panel_bg_image_opacity = d.panel_bg_image_opacity;
             state.draft.start_with_windows = d.start_with_windows;
+            i18n::set_lang_str(&state.draft.language);
         }
         Tab::Capture => {
             state.draft.capture_to_clipboard = d.capture_to_clipboard;
@@ -946,7 +1030,10 @@ fn number_box_f32(
                 .update_while_editing(false)
                 .suffix(suffix),
         )
-        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        .on_hover_text(tr(
+            "单击直接输入数值，回车确认；或点两侧 − / + 步进",
+            "Click to type a value and press Enter, or use − / +",
+        ));
         if stepper_btn(ui, &p, "+") {
             *value = (*value + step).clamp(*range.start(), *range.end());
         }
@@ -973,7 +1060,10 @@ fn number_box_u32(
                 .update_while_editing(false)
                 .suffix(suffix),
         )
-        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        .on_hover_text(tr(
+            "单击直接输入数值，回车确认；或点两侧 − / + 步进",
+            "Click to type a value and press Enter, or use − / +",
+        ));
         if stepper_btn(ui, &p, "+") {
             *value = value.saturating_add(step).clamp(*range.start(), *range.end());
         }
@@ -1000,7 +1090,10 @@ fn number_box_u8(
                 .update_while_editing(false)
                 .suffix(suffix),
         )
-        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        .on_hover_text(tr(
+            "单击直接输入数值，回车确认；或点两侧 − / + 步进",
+            "Click to type a value and press Enter, or use − / +",
+        ));
         if stepper_btn(ui, &p, "+") {
             *value = value.saturating_add(step).clamp(*range.start(), *range.end());
         }
@@ -1027,7 +1120,10 @@ fn number_box_usize(
                 .update_while_editing(false)
                 .suffix(suffix),
         )
-        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        .on_hover_text(tr(
+            "单击直接输入数值，回车确认；或点两侧 − / + 步进",
+            "Click to type a value and press Enter, or use − / +",
+        ));
         if stepper_btn(ui, &p, "+") {
             *value = value.saturating_add(step).clamp(*range.start(), *range.end());
         }
@@ -1054,7 +1150,10 @@ fn number_box_i64(
                 .update_while_editing(false)
                 .suffix(suffix),
         )
-        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        .on_hover_text(tr(
+            "单击直接输入数值，回车确认；或点两侧 − / + 步进",
+            "Click to type a value and press Enter, or use − / +",
+        ));
         if stepper_btn(ui, &p, "+") {
             *value = value.saturating_add(step).clamp(*range.start(), *range.end());
         }
@@ -1070,11 +1169,35 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 
 fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
     let p = theme::current(ui);
-    card_group(ui, icons::PALETTE, "外观与显示", |ui| {
+    card_group(ui, icons::TRANSLATE, tr("界面语言", "Language"), |ui| {
         control_row_w(
             ui,
-            "主题模式",
-            "浅色贴近 Win11 开始菜单观感，深色自动压暗所有窗口",
+            tr("显示语言", "Display Language"),
+            tr(
+                "切换后立即应用于所有窗口（简体中文 / English）",
+                "Switch UI language immediately across all windows",
+            ),
+            216.0,
+            |ui| {
+                segmented_pills(
+                    ui,
+                    &p,
+                    &mut state.draft.language,
+                    &[("简体中文", "zh", None), ("English", "en", None)],
+                );
+                i18n::set_lang_str(&state.draft.language);
+            },
+        );
+    });
+
+    card_group(ui, icons::PALETTE, tr("外观与显示", "Appearance & Display"), |ui| {
+        control_row_w(
+            ui,
+            tr("主题模式", "Theme Mode"),
+            tr(
+                "浅色贴近 Win11 开始菜单观感，深色自动压暗所有窗口",
+                "Light matches Windows 11 Fluent style; Dark dims all surfaces",
+            ),
             246.0,
             |ui| {
                 segmented_pills(
@@ -1082,9 +1205,9 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
                     &p,
                     &mut state.draft.theme,
                     &[
-                        ("跟随系统", "system", Some(icons::HALF)),
-                        ("浅色", "light", Some(icons::SUN)),
-                        ("深色", "dark", Some(icons::MOON)),
+                        (tr("跟随系统", "System"), "system", Some(icons::HALF)),
+                        (tr("浅色", "Light"), "light", Some(icons::SUN)),
+                        (tr("深色", "Dark"), "dark", Some(icons::MOON)),
                     ],
                 );
             },
@@ -1092,8 +1215,11 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
         row_divider(ui);
         control_row(
             ui,
-            "面板字号",
-            "单击数值框直接输入，或点 − / + 调整（11~20 px）",
+            tr("面板字号", "Panel Font Size"),
+            tr(
+                "单击数值框直接输入，或点 − / + 调整（11~20 px）",
+                "Click to type or use − / + (11–20 px)",
+            ),
             |ui| {
                 number_box_f32(ui, &mut state.draft.panel_font_size, 11.0..=20.0, 0, 1.0, " px");
             },
@@ -1101,24 +1227,36 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
         row_divider(ui);
         toggle_row(
             ui,
-            "启用剪贴板弹出与切换动画",
-            "弹出渐入上浮、分类滑块、行选中高亮与搜索框展开带 150ms 平滑过渡；静止零 CPU 占用",
+            tr("启用剪贴板弹出与切换动画", "Enable Panel Pop-in & UI Animations"),
+            tr(
+                "弹出渐入上浮、分类滑块、行选中高亮与搜索框展开带 150ms 平滑过渡；静止零 CPU 占用",
+                "Smooth 150ms pop-in, tab slider, hover & search reveal; zero CPU when idle",
+            ),
             &mut state.draft.panel_animations,
         );
     });
 
-    card_group(ui, icons::IMAGE, "主题色与剪贴板背景", |ui| {
+    card_group(ui, icons::IMAGE, tr("主题色与剪贴板背景", "Accent & Clipboard Background"), |ui| {
         // 1. 主题强调色
         control_row_w(
             ui,
-            "主题强调色",
-            "影响按钮、激活分类、选中指示条与开关的高亮主色",
+            tr("主题强调色", "Accent Color"),
+            tr(
+                "影响按钮、激活分类、选中指示条与开关的高亮主色",
+                "Highlight color for buttons, active tabs, indicators, and toggles",
+            ),
             274.0,
             |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if subtle_pill_button(ui, &p, icons::UNDO, "默认", "恢复默认主题蓝")
-                        .clicked()
+                    if subtle_pill_button(
+                        ui,
+                        &p,
+                        icons::UNDO,
+                        tr("默认", "Default"),
+                        tr("恢复默认主题蓝", "Restore default accent blue"),
+                    )
+                    .clicked()
                     {
                         state.draft.theme_accent.clear();
                     }
@@ -1127,15 +1265,15 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
                     if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
                         state.draft.theme_accent = clippin_core::config::format_hex_rgb(rgb);
                     }
-                    const ACCENT_PRESETS: [(&str, [u8; 3]); 6] = [
-                        ("经典蓝", [0x15, 0x5B, 0xD7]),
-                        ("青碧", [0x08, 0x91, 0xB2]),
-                        ("翡翠绿", [0x10, 0xB9, 0x81]),
-                        ("琥珀橙", [0xEA, 0x58, 0x0C]),
-                        ("玫瑰红", [0xE1, 0x1D, 0x48]),
-                        ("靛紫", [0x7C, 0x3A, 0xED]),
+                    const ACCENT_PRESETS: [(&str, &str, [u8; 3]); 6] = [
+                        ("经典蓝", "Classic Blue", [0x15, 0x5B, 0xD7]),
+                        ("青碧", "Cyan", [0x08, 0x91, 0xB2]),
+                        ("翡翠绿", "Emerald", [0x10, 0xB9, 0x81]),
+                        ("琥珀橙", "Amber", [0xEA, 0x58, 0x0C]),
+                        ("玫瑰红", "Rose", [0xE1, 0x1D, 0x48]),
+                        ("靛紫", "Violet", [0x7C, 0x3A, 0xED]),
                     ];
-                    for (name, c) in ACCENT_PRESETS.iter().rev() {
+                    for (zh, en, c) in ACCENT_PRESETS.iter().rev() {
                         let hex = clippin_core::config::format_hex_rgb(*c);
                         let picked = state.draft.theme_accent.eq_ignore_ascii_case(&hex);
                         let (r, resp) =
@@ -1152,7 +1290,7 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
                                 egui::Stroke::new(2.0, p.text),
                             );
                         }
-                        if resp.on_hover_text(*name).clicked() {
+                        if resp.on_hover_text(tr(zh, en)).clicked() {
                             state.draft.theme_accent = hex;
                         }
                     }
@@ -1165,8 +1303,11 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
         // 2. 剪贴板窗口整体不透明度（只作用于剪贴板面板，并在下方实时预览）
         control_row(
             ui,
-            "剪贴板背景不透明度",
-            "仅作用于剪贴板弹出窗口（55%~100%，设置页保持清晰不透明）",
+            tr("剪贴板背景不透明度", "Clipboard Opacity"),
+            tr(
+                "仅作用于剪贴板弹出窗口（55%~100%，设置页保持清晰不透明）",
+                "Applies only to the Clipboard popup (55%–100%; Settings stays opaque)",
+            ),
             |ui| {
                 number_box_u8(ui, &mut state.draft.panel_opacity, 55..=100, 5, " %");
             },
@@ -1177,14 +1318,23 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
         // 3. 剪贴板自定义纯色背景
         control_row_w(
             ui,
-            "剪贴板纯色背景",
-            "自定义面板底色，系统会自动适配文字明暗保证清晰对比度",
+            tr("剪贴板纯色背景", "Solid Background Color"),
+            tr(
+                "自定义面板底色，系统会自动适配文字明暗保证清晰对比度",
+                "Custom panel surface color with automatic contrast adaptation",
+            ),
             274.0,
             |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if subtle_pill_button(ui, &p, icons::UNDO, "跟随主题", "恢复浅色/深色默认底色")
-                        .clicked()
+                    if subtle_pill_button(
+                        ui,
+                        &p,
+                        icons::UNDO,
+                        tr("跟随主题", "Auto"),
+                        tr("恢复浅色/深色默认底色", "Follow light/dark theme surface"),
+                    )
+                    .clicked()
                     {
                         state.draft.panel_bg_color.clear();
                     }
@@ -1194,14 +1344,14 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
                     if egui::color_picker::color_edit_button_srgb(ui, &mut bg_rgb).changed() {
                         state.draft.panel_bg_color = clippin_core::config::format_hex_rgb(bg_rgb);
                     }
-                    const BG_PRESETS: [(&str, [u8; 3]); 5] = [
-                        ("纯白", [0xFF, 0xFF, 0xFF]),
-                        ("冰雾灰", [0xF2, 0xF5, 0xFA]),
-                        ("暖羊皮", [0xFA, 0xF6, 0xEE]),
-                        ("夜海蓝", [0x14, 0x1C, 0x2B]),
-                        ("石墨黑", [0x18, 0x1A, 0x1F]),
+                    const BG_PRESETS: [(&str, &str, [u8; 3]); 5] = [
+                        ("纯白", "Pure White", [0xFF, 0xFF, 0xFF]),
+                        ("冰雾灰", "Ice Mist", [0xF2, 0xF5, 0xFA]),
+                        ("暖羊皮", "Warm Paper", [0xFA, 0xF6, 0xEE]),
+                        ("夜海蓝", "Night Navy", [0x14, 0x1C, 0x2B]),
+                        ("石墨黑", "Graphite", [0x18, 0x1A, 0x1F]),
                     ];
-                    for (name, c) in BG_PRESETS.iter().rev() {
+                    for (zh, en, c) in BG_PRESETS.iter().rev() {
                         let hex = clippin_core::config::format_hex_rgb(*c);
                         let picked = state.draft.panel_bg_color.eq_ignore_ascii_case(&hex);
                         let (r, resp) =
@@ -1223,7 +1373,7 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
                                 egui::Stroke::new(2.0, p.accent),
                             );
                         }
-                        if resp.on_hover_text(*name).clicked() {
+                        if resp.on_hover_text(tr(zh, en)).clicked() {
                             state.draft.panel_bg_color = hex;
                         }
                     }
@@ -1234,22 +1384,36 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
         row_divider(ui);
 
         // 4. 剪贴板自定义图片背景
-        ui.label(egui::RichText::new("剪贴板自定义图片背景").color(p.text));
+        ui.label(egui::RichText::new(tr("剪贴板自定义图片背景", "Custom Wallpaper Image")).color(p.text));
         ui.horizontal(|ui| {
             ui.add_sized(
                 [(ui.available_width() - 176.0).max(120.0), 28.0],
-                egui::TextEdit::singleline(&mut state.draft.panel_bg_image)
-                    .hint_text("未设置（点击右侧选择本地 PNG / JPG / BMP 图片）"),
+                egui::TextEdit::singleline(&mut state.draft.panel_bg_image).hint_text(tr(
+                    "未设置（点击右侧选择本地 PNG / JPG / BMP 图片）",
+                    "Not set (click Browse to pick a local PNG / JPG / BMP)",
+                )),
             );
-            if subtle_pill_button(ui, &p, icons::IMAGE, "选择图片…", "选取本地图片作为剪贴板壁纸")
-                .clicked()
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::IMAGE,
+                tr("选择图片…", "Browse…"),
+                tr("选取本地图片作为剪贴板壁纸", "Select a local image as clipboard wallpaper"),
+            )
+            .clicked()
             {
                 if let Some(path) = pick_bg_image_file() {
                     state.draft.panel_bg_image = path.to_string_lossy().into_owned();
                 }
             }
-            if subtle_pill_button(ui, &p, icons::X_LG, "清除", "移除自定义图片背景")
-                .clicked()
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::X_LG,
+                tr("清除", "Clear"),
+                tr("移除自定义图片背景", "Remove custom wallpaper"),
+            )
+            .clicked()
             {
                 state.draft.panel_bg_image.clear();
             }
@@ -1257,8 +1421,11 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
         if !state.draft.panel_bg_image.trim().is_empty() {
             control_row(
                 ui,
-                "背景图显现度",
-                "自动叠加半透明磨砂遮罩保护文字清晰度（5%~85%，推荐 25%~40%）",
+                tr("背景图显现度", "Wallpaper Visibility"),
+                tr(
+                    "自动叠加半透明磨砂遮罩保护文字清晰度（5%~85%，推荐 25%~40%）",
+                    "Auto scrim keeps text legible (5%–85%, recommended 25%–40%)",
+                ),
                 |ui| {
                     number_box_u8(
                         ui,
@@ -1276,27 +1443,26 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
         render_clipboard_preview(ui, state);
     });
 
-    card_group(ui, icons::POWER, "系统启动", |ui| {
+    card_group(ui, icons::POWER, tr("系统启动", "Startup"), |ui| {
         toggle_row(
             ui,
-            "开机自动启动",
-            "写入 HKCU\\...\\Run，仅静默拉起后台常驻服务，面板按热键再出现",
+            tr("开机自动启动", "Launch at Windows Startup"),
+            tr(
+                "写入 HKCU\\...\\Run，仅静默拉起后台常驻服务，面板按热键再出现",
+                "Adds HKCU\\...\\Run entry to silently start the background daemon",
+            ),
             &mut state.draft.start_with_windows,
         );
         if autostart::is_enabled() != state.draft.start_with_windows {
             ui.label(
-                egui::RichText::new("注册表当前状态与此不一致，停手后将自动同步")
-                    .small()
-                    .color(p.accent),
+                egui::RichText::new(tr(
+                    "注册表当前状态与此不一致，停手后将自动同步",
+                    "Registry differs from this setting; will sync automatically",
+                ))
+                .small()
+                .color(p.accent),
             );
         }
-    });
-
-    card_group(ui, icons::TRANSLATE, "界面语言", |ui| {
-        control_row(ui, "显示语言", "当前内置简体中文，多语言包规划中", |ui| {
-            let mut lang = "zh".to_owned();
-            segmented_pills(ui, &p, &mut lang, &[("简体中文", "zh", None)]);
-        });
     });
 }
 
@@ -1304,177 +1470,220 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
 
 fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
     let p = theme::current(ui);
-    card_group(ui, icons::CROP, "截图行为", |ui| {
+    card_group(ui, icons::CROP, tr("截图行为", "Capture Behavior"), |ui| {
         toggle_row(
             ui,
-            "截完自动复制到剪贴板",
-            "按下确认或复制按钮时，将合成图像写入系统剪贴板",
+            tr("截完自动复制到剪贴板", "Auto-copy to Clipboard"),
+            tr(
+                "按下确认或复制按钮时，将合成图像写入系统剪贴板",
+                "Copy the annotated screenshot to clipboard on confirm",
+            ),
             &mut state.draft.capture_to_clipboard,
         );
         row_divider(ui);
         toggle_row(
             ui,
-            "截完自动存成文件",
-            "自动按「保存」页的目录与命名模板落盘（关闭时工具栏仍可手动保存）",
+            tr("截完自动存成文件", "Auto-save to File"),
+            tr(
+                "自动按「保存」页的目录与命名模板落盘（关闭时工具栏仍可手动保存）",
+                "Automatically save using folder & template from the Save tab",
+            ),
             &mut state.draft.capture_auto_save,
         );
         row_divider(ui);
         toggle_row(
             ui,
-            "保存后弹出桌面通知",
-            "点击通知可直接定位并打开已保存的截图文件",
+            tr("保存后弹出桌面通知", "Show Notification After Saving"),
+            tr(
+                "点击通知可直接定位并打开已保存的截图文件",
+                "Display a notification when a screenshot is saved",
+            ),
             &mut state.draft.notify_after_capture,
         );
         row_divider(ui);
         toggle_row(
             ui,
-            "保存后将文件路径写入剪贴板",
-            "便于在终端或文档里直接粘贴本地图片路径",
+            tr("保存后将文件路径写入剪贴板", "Copy Saved File Path"),
+            tr(
+                "便于在终端或文档里直接粘贴本地图片路径",
+                "Copy the saved image path to clipboard for quick pasting",
+            ),
             &mut state.draft.copy_path_after_save,
         );
         row_divider(ui);
         toggle_row(
             ui,
-            "截图时包含鼠标指针",
-            "制作操作教程或问题反馈时连同当前光标一起捕获",
+            tr("截图时包含鼠标指针", "Include Mouse Cursor"),
+            tr(
+                "制作操作教程或问题反馈时连同当前光标一起捕获",
+                "Include the mouse pointer in captured screenshots",
+            ),
             &mut state.draft.include_cursor,
         );
         row_divider(ui);
         toggle_row(
             ui,
-            "允许同时开启多个截图窗口（重叠截图）",
-            "默认关闭：只允许一个截图层，防止误按热键重叠；开启后支持多次连续重叠截图",
+            tr(
+                "允许同时开启多个截图窗口（重叠截图）",
+                "Allow Multiple Capture Overlays",
+            ),
+            tr(
+                "默认关闭：只允许一个截图层，防止误按热键重叠；开启后支持多次连续重叠截图",
+                "Off by default to prevent accidental nested captures; turn on for layered captures",
+            ),
             &mut state.draft.allow_multi_capture,
         );
     });
 
-    card_group(ui, icons::PALETTE, "标注常驻快捷色板（5 色）", |ui| {
-        hint(
-            ui,
-            "自定义截图二级工具栏中常驻显示的 5 枚快捷色块；更多颜色可在截图时点调色板图标展开 18 色盘。",
-        );
-        let mut pal = state.draft.shot_palette();
-        let mut pal_changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            for (i, rgb) in pal.iter_mut().enumerate() {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    if egui::color_picker::color_edit_button_srgb(ui, rgb).changed() {
+    card_group(
+        ui,
+        icons::PALETTE,
+        tr("标注常驻快捷色板（5 色）", "Quick Color Palette (5 Colors)"),
+        |ui| {
+            hint(
+                ui,
+                tr(
+                    "自定义截图二级工具栏中常驻显示的 5 枚快捷色块；更多颜色可在截图时点调色板图标展开拾色器。",
+                    "Customize the 5 quick colors shown in the annotation bar; click the palette icon for full HSV picking.",
+                ),
+            );
+            let mut pal = state.draft.shot_palette();
+            let mut pal_changed = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                for (i, rgb) in pal.iter_mut().enumerate() {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        if egui::color_picker::color_edit_button_srgb(ui, rgb).changed() {
+                            pal_changed = true;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}{} {}",
+                                tr("色", "#"),
+                                i + 1,
+                                clippin_core::config::format_hex_rgb(*rgb)
+                            ))
+                            .size(10.5)
+                            .color(p.weak),
+                        );
+                    });
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if subtle_pill_button(
+                        ui,
+                        &p,
+                        icons::UNDO,
+                        tr("恢复默认色板", "Reset Palette"),
+                        tr("还原出厂的红 / 橙 / 绿 / 蓝 / 灰 5 色", "Restore the 5 default colors"),
+                    )
+                    .clicked()
+                    {
+                        pal = clippin_core::config::DEFAULT_SHOT_PALETTE;
                         pal_changed = true;
                     }
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "色{} {}",
-                            i + 1,
-                            clippin_core::config::format_hex_rgb(*rgb)
-                        ))
-                        .size(10.5)
-                        .color(p.weak),
-                    );
                 });
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if subtle_pill_button(
-                    ui,
-                    &p,
-                    icons::UNDO,
-                    "恢复默认色板",
-                    "还原出厂的红 / 橙 / 绿 / 蓝 / 灰 5 色",
-                )
-                .clicked()
-                {
-                    pal = clippin_core::config::DEFAULT_SHOT_PALETTE;
-                    pal_changed = true;
-                }
             });
-        });
-        if pal_changed {
-            state.draft.set_shot_palette(&pal);
-        }
-    });
-
-    card_group(ui, icons::TYPE, "文字标注常用字体（读取本机已安装字体）", |ui| {
-        hint(
-            ui,
-            "勾选或搜索本机已安装的字体加入常用列表，截图文字工具的下拉框将按此顺序显示。",
-        );
-        let mut selected = state.draft.shot_font_list();
-        let mut changed = false;
-
-        // 已选常用字体胶囊（支持排序与移除）
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let mut remove_idx: Option<usize> = None;
-            let mut move_left: Option<usize> = None;
-            for (i, face) in selected.iter().enumerate() {
-                egui::Frame::new()
-                    .fill(p.sel)
-                    .stroke(egui::Stroke::new(1.0, p.accent.gamma_multiply(0.45)))
-                    .corner_radius(6)
-                    .inner_margin(egui::Margin::symmetric(8, 3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let label = clippin_core::fonts::short_font_label(face);
-                            ui.label(egui::RichText::new(label).size(12.0).color(p.accent));
-                            if i > 0
-                                && ui
-                                    .add(egui::Button::new("‹").frame(false))
-                                    .on_hover_text("前移")
-                                    .clicked()
-                            {
-                                move_left = Some(i);
-                            }
-                            if selected.len() > 1
-                                && ui
-                                    .add(egui::Button::new("×").frame(false))
-                                    .on_hover_text("从常用字体中移除")
-                                    .clicked()
-                            {
-                                remove_idx = Some(i);
-                            }
-                        });
-                    });
+            if pal_changed {
+                state.draft.set_shot_palette(&pal);
             }
-            if let Some(i) = move_left {
-                selected.swap(i - 1, i);
-                changed = true;
-            }
-            if let Some(i) = remove_idx {
-                selected.remove(i);
-                changed = true;
-            }
-        });
+        },
+    );
 
-        row_divider(ui);
-
-        // 搜索并从本机所有字体中勾选
-        let all_fonts = state
-            .system_fonts
-            .get_or_insert_with(clippin_core::fonts::list_system_fonts);
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [240.0, 26.0],
-                egui::TextEdit::singleline(&mut state.font_filter)
-                    .hint_text(format!("搜索本机 {} 种已安装字体…", all_fonts.len())),
+    card_group(
+        ui,
+        icons::TYPE,
+        tr(
+            "文字标注常用字体（读取本机已安装字体）",
+            "Text Annotation Fonts (Installed System Fonts)",
+        ),
+        |ui| {
+            hint(
+                ui,
+                tr(
+                    "勾选或搜索本机已安装的字体加入常用列表，截图文字工具的下拉框将按此顺序显示。",
+                    "Pick installed fonts for the screenshot text tool dropdown.",
+                ),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if subtle_pill_button(
-                    ui,
-                    &p,
-                    icons::UNDO,
-                    "恢复默认字体",
-                    "还原默认 5 种常用字体",
-                )
-                .clicked()
-                {
-                    state.draft.shot_fonts = clippin_core::config::DEFAULT_SHOT_FONTS.to_owned();
-                    selected = state.draft.shot_font_list();
-                    changed = false;
+            let mut selected = state.draft.shot_font_list();
+            let mut changed = false;
+
+            // 已选常用字体胶囊（支持排序与移除）
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                let mut remove_idx: Option<usize> = None;
+                let mut move_left: Option<usize> = None;
+                for (i, face) in selected.iter().enumerate() {
+                    egui::Frame::new()
+                        .fill(p.sel)
+                        .stroke(egui::Stroke::new(1.0, p.accent.gamma_multiply(0.45)))
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let label = clippin_core::fonts::short_font_label(face);
+                                ui.label(egui::RichText::new(label).size(12.0).color(p.accent));
+                                if i > 0
+                                    && ui
+                                        .add(egui::Button::new("‹").frame(false))
+                                        .on_hover_text(tr("前移", "Move left"))
+                                        .clicked()
+                                {
+                                    move_left = Some(i);
+                                }
+                                if selected.len() > 1
+                                    && ui
+                                        .add(egui::Button::new("×").frame(false))
+                                        .on_hover_text(tr("从常用字体中移除", "Remove font"))
+                                        .clicked()
+                                {
+                                    remove_idx = Some(i);
+                                }
+                            });
+                        });
+                }
+                if let Some(i) = move_left {
+                    selected.swap(i - 1, i);
+                    changed = true;
+                }
+                if let Some(i) = remove_idx {
+                    selected.remove(i);
+                    changed = true;
                 }
             });
-        });
+
+            row_divider(ui);
+
+            // 搜索并从本机所有字体中勾选
+            let all_fonts = state
+                .system_fonts
+                .get_or_insert_with(clippin_core::fonts::list_system_fonts);
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [240.0, 26.0],
+                    egui::TextEdit::singleline(&mut state.font_filter).hint_text(if is_en() {
+                        format!("Search {} installed fonts…", all_fonts.len())
+                    } else {
+                        format!("搜索本机 {} 种已安装字体…", all_fonts.len())
+                    }),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if subtle_pill_button(
+                        ui,
+                        &p,
+                        icons::UNDO,
+                        tr("恢复默认字体", "Reset Fonts"),
+                        tr("还原默认 5 种常用字体", "Restore the 5 default fonts"),
+                    )
+                    .clicked()
+                    {
+                        state.draft.shot_fonts = clippin_core::config::DEFAULT_SHOT_FONTS.to_owned();
+                        selected = state.draft.shot_font_list();
+                        changed = false;
+                    }
+                });
+            });
 
         let kw = state.font_filter.trim().to_ascii_lowercase();
         let filtered: Vec<&String> = all_fonts
@@ -1532,11 +1741,14 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
         }
     });
 
-    card_group(ui, icons::HALF, "遮罩与画质", |ui| {
+    card_group(ui, icons::HALF, tr("遮罩与画质", "Overlay & Image Quality"), |ui| {
         control_row(
             ui,
-            "选区外遮罩浓度",
-            "0 = 不压暗，0.85 = 强烈聚焦（单击输入或点 − / + 调整）",
+            tr("选区外遮罩浓度", "Outside Dimming Opacity"),
+            tr(
+                "0 = 不压暗，0.85 = 强烈聚焦（单击输入或点 − / + 调整）",
+                "0 = clear, 0.85 = strong focus dimming",
+            ),
             |ui| {
                 number_box_f32(ui, &mut state.draft.overlay_dim, 0.0..=0.85, 2, 0.05, "");
             },
@@ -1544,19 +1756,29 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
         row_divider(ui);
         control_row(
             ui,
-            "历史图片最长边上限",
-            "超出会降采样入库以节省内存；设为 0 表示保留原图分辨率",
+            tr("历史图片最长边上限", "Max Stored Image Side"),
+            tr(
+                "超出会降采样入库以节省内存；设为 0 表示保留原图分辨率",
+                "Downscale images above this size in history; 0 keeps full resolution",
+            ),
             |ui| {
                 number_box_u32(ui, &mut state.draft.image_max_px, 0..=8192, 256, " px");
             },
         );
     });
 
-    card_group(ui, icons::TOOLS, "工具栏功能顺序（支持拖拽排序）", |ui| {
-        hint(
-            ui,
-            "按住左侧拖拽握把上下拖动即可调整截图工具栏顺序，右侧开关控制显示/隐藏（仍保留 ↑↓ 微调）。",
-        );
+    card_group(
+        ui,
+        icons::TOOLS,
+        tr("工具栏功能顺序（支持拖拽排序）", "Toolbar Order (Drag to Reorder)"),
+        |ui| {
+            hint(
+                ui,
+                tr(
+                    "按住左侧拖拽握把上下拖动即可调整截图工具栏顺序，右侧开关控制显示/隐藏（仍保留 ↑↓ 微调）。",
+                    "Drag the handle on the left to reorder toolbar items; toggle switches to show/hide.",
+                ),
+            );
         let enabled = state.draft.toolbar_items();
         let mut order = enabled.clone();
         for key in clippin_core::config::TOOLBAR_ITEM_KEYS {
@@ -1749,23 +1971,38 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
 
 fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
     let p = theme::current(ui);
-    card_group(ui, icons::FOLDER_OPEN, "目录位置", |ui| {
-        ui.label(egui::RichText::new("默认截图保存目录").color(p.text));
+    card_group(ui, icons::FOLDER_OPEN, tr("目录位置", "Folders"), |ui| {
+        ui.label(egui::RichText::new(tr("默认截图保存目录", "Default Save Folder")).color(p.text));
         ui.horizontal(|ui| {
             ui.add_sized(
                 [(ui.available_width() - 168.0).max(120.0), 28.0],
                 egui::TextEdit::singleline(&mut state.draft.save_dir),
             );
-            if subtle_pill_button(ui, &p, icons::FOLDER_OPEN, "选择…", "调系统对话框选目录")
-                .clicked()
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::FOLDER_OPEN,
+                tr("选择…", "Browse…"),
+                tr("调系统对话框选目录", "Choose save folder"),
+            )
+            .clicked()
             {
                 let owner = shell::foreground_window();
-                if let Some(dir) = shell::pick_folder(owner, "选择截图保存目录") {
+                if let Some(dir) = shell::pick_folder(
+                    owner,
+                    tr("选择截图保存目录", "Select Screenshot Folder"),
+                ) {
                     state.draft.save_dir = dir.to_string_lossy().into_owned();
                 }
             }
-            if subtle_pill_button(ui, &p, icons::FOLDER, "打开", "在资源管理器里打开目录")
-                .clicked()
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::FOLDER,
+                tr("打开", "Open"),
+                tr("在资源管理器里打开目录", "Open in File Explorer"),
+            )
+            .clicked()
             {
                 let dir = state.draft.save_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -1774,12 +2011,16 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         });
         hint(
             ui,
-            &format!("支持自定义任意文件夹；当前落盘路径：{}", state.draft.save_dir().display()),
+            &format!(
+                "{}{}",
+                tr("支持自定义任意文件夹；当前落盘路径：", "Current save folder: "),
+                state.draft.save_dir().display()
+            ),
         );
 
         row_divider(ui);
 
-        ui.label(egui::RichText::new("收藏夹文件夹").color(p.text));
+        ui.label(egui::RichText::new(tr("收藏夹文件夹", "Favorites Folder")).color(p.text));
         ui.horizontal(|ui| {
             ui.add_sized(
                 [(ui.available_width() - 168.0).max(120.0), 28.0],
@@ -1789,18 +2030,30 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
                 ui,
                 &p,
                 icons::FOLDER_OPEN,
-                "选择…",
-                "截图工具栏「更多 → 存到收藏夹」落在这里",
+                tr("选择…", "Browse…"),
+                tr(
+                    "截图工具栏「更多 → 存到收藏夹」落在这里",
+                    "Destination for Toolbar → More → Save to Favorites",
+                ),
             )
             .clicked()
             {
                 let owner = shell::foreground_window();
-                if let Some(dir) = shell::pick_folder(owner, "选择收藏夹文件夹") {
+                if let Some(dir) = shell::pick_folder(
+                    owner,
+                    tr("选择收藏夹文件夹", "Select Favorites Folder"),
+                ) {
                     state.draft.collect_dir = dir.to_string_lossy().into_owned();
                 }
             }
-            if subtle_pill_button(ui, &p, icons::FOLDER, "打开", "在资源管理器里打开目录")
-                .clicked()
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::FOLDER,
+                tr("打开", "Open"),
+                tr("在资源管理器里打开目录", "Open in File Explorer"),
+            )
+            .clicked()
             {
                 let dir = state.draft.collect_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -1810,17 +2063,18 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         hint(
             ui,
             &format!(
-                "一键收藏直接保存原图 PNG，不弹保存框。当前：{}",
+                "{}{}",
+                tr("一键收藏直接保存原图 PNG，不弹保存框。当前：", "Quick-saved as PNG without dialog. Current: "),
                 state.draft.collect_dir().display()
             ),
         );
     });
 
-    card_group(ui, icons::FILE_IMAGE, "命名与格式", |ui| {
+    card_group(ui, icons::FILE_IMAGE, tr("命名与格式", "Naming & Format"), |ui| {
         control_row_w(
             ui,
-            "文件名模板",
-            "可用占位：{date} {time} {w} {h}",
+            tr("文件名模板", "Filename Template"),
+            tr("可用占位：{date} {time} {w} {h}", "Placeholders: {date} {time} {w} {h}"),
             224.0,
             |ui| {
                 ui.add_sized(
@@ -1833,7 +2087,8 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         hint(
             ui,
             &format!(
-                "预览文件名：{}.{}",
+                "{}{}.{}",
+                tr("预览文件名：", "Preview: "),
                 state.draft.file_stem(1920, 1080),
                 state.draft.image_ext()
             ),
@@ -1843,24 +2098,35 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
 
         control_row_w(
             ui,
-            "默认图像格式",
-            "普通截图推荐无损 PNG；长截图与照片可用 JPG 节省体积",
+            tr("默认图像格式", "Default Format"),
+            tr(
+                "普通截图推荐无损 PNG；长截图与照片可用 JPG 节省体积",
+                "Lossless PNG for sharp UI; JPG for smaller long captures & photos",
+            ),
             210.0,
             |ui| {
                 segmented_pills(
                     ui,
                     &p,
                     &mut state.draft.image_format,
-                    &[("PNG（无损）", "png", None), ("JPG（轻量）", "jpg", None)],
+                    &[
+                        (tr("PNG（无损）", "PNG (Lossless)"), "png", None),
+                        (tr("JPG（轻量）", "JPG (Compact)"), "jpg", None),
+                    ],
                 );
             },
         );
 
         if state.draft.image_format.eq_ignore_ascii_case("jpg") {
             row_divider(ui);
-            control_row(ui, "JPG 压缩质量", "建议 88~92（单击输入或点 − / + 调整）", |ui| {
-                number_box_u8(ui, &mut state.draft.jpg_quality, 10..=100, 2, " %");
-            });
+            control_row(
+                ui,
+                tr("JPG 压缩质量", "JPG Quality"),
+                tr("建议 88~92（单击输入或点 − / + 调整）", "Recommended 88–92"),
+                |ui| {
+                    number_box_u8(ui, &mut state.draft.jpg_quality, 10..=100, 2, " %");
+                },
+            );
         }
     });
 }
@@ -1869,11 +2135,14 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
 
 fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
     let p = theme::current(ui);
-    card_group(ui, icons::IMAGE, "悬浮放大预览", |ui| {
+    card_group(ui, icons::IMAGE, tr("悬浮放大预览", "QuickLook Hover Preview"), |ui| {
         control_row_w(
             ui,
-            "悬浮放大预览触发方式",
-            "支持高清放大图片与完整长文本，不抢焦点、不关闭剪贴板",
+            tr("悬浮放大预览触发方式", "QuickLook Trigger"),
+            tr(
+                "支持高清放大图片与完整长文本，不抢焦点、不关闭剪贴板",
+                "Zoom images or inspect full text without stealing focus",
+            ),
             312.0,
             |ui| {
                 segmented_pills(
@@ -1881,77 +2150,113 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
                     &p,
                     &mut state.draft.preview_trigger,
                     &[
-                        ("悬停+Alt", "alt", None),
-                        ("Space 开关", "space", None),
-                        ("悬停自动", "hover", None),
-                        ("关闭", "off", None),
+                        (tr("悬停+Alt", "Alt+Hover"), "alt", None),
+                        (tr("Space 开关", "Space"), "space", None),
+                        (tr("悬停自动", "Hover"), "hover", None),
+                        (tr("关闭", "Off"), "off", None),
                     ],
                 );
             },
         );
     });
 
-    card_group(ui, icons::TOOLS, "截图条目显示信息（拖拽排序 · 开启 2~3 项）", |ui| {
-        let enabled = state.draft.image_info_list();
-        let hdr_w = ui.available_width().max(220.0);
-        ui.horizontal(|ui| {
-            ui.set_min_width(hdr_w);
-            ui.set_max_width(hdr_w);
-            let txt_w = (hdr_w - 86.0).max(120.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(txt_w, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_max_width(txt_w);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                "按住左侧拖拽握把调整显示顺序，右侧开关控制显隐（前 2 项显示在标题，第 3 项显示在副标题）。",
+    card_group(
+        ui,
+        icons::TOOLS,
+        tr(
+            "截图条目显示信息（拖拽排序 · 开启 2~3 项）",
+            "Screenshot Item Fields (Drag to Reorder · 2–3 Enabled)",
+        ),
+        |ui| {
+            let enabled = state.draft.image_info_list();
+            let hdr_w = ui.available_width().max(220.0);
+            ui.horizontal(|ui| {
+                ui.set_min_width(hdr_w);
+                ui.set_max_width(hdr_w);
+                let txt_w = (hdr_w - 86.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(txt_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_max_width(txt_w);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(tr(
+                                    "按住左侧拖拽握把调整显示顺序，右侧开关控制显隐（前 2 项显示在标题，第 3 项显示在副标题）。",
+                                    "Drag handles on the left to reorder; toggle switches on the right (first 2 in title, 3rd in subtitle).",
+                                ))
+                                .small()
+                                .color(p.weak),
                             )
-                            .small()
-                            .color(p.weak),
-                        )
-                        .wrap(),
-                    );
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::vec2(76.0, 0.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    egui::Frame::new()
-                        .fill(p.sel)
-                        .corner_radius(6)
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("已选 {} / 3", enabled.len()))
+                            .wrap(),
+                        );
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(76.0, 0.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        egui::Frame::new()
+                            .fill(p.sel)
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(if is_en() {
+                                        format!("{} / 3", enabled.len())
+                                    } else {
+                                        format!("已选 {} / 3", enabled.len())
+                                    })
                                     .small()
                                     .strong()
                                     .color(p.accent),
-                            );
-                        });
-                },
-            );
-        });
+                                );
+                            });
+                    },
+                );
+            });
 
-        let mut order = enabled.clone();
-        for key in clippin_core::config::IMAGE_INFO_FIELD_KEYS {
-            if !order.iter().any(|k| k == key) {
-                order.push(key.to_owned());
+            let mut order = enabled.clone();
+            for key in clippin_core::config::IMAGE_INFO_FIELD_KEYS {
+                if !order.iter().any(|k| k == key) {
+                    order.push(key.to_owned());
+                }
             }
-        }
-        let field_meta = |k: &str| -> (&'static str, &'static str) {
-            match k {
-                "daily_seq" => ("每日自动编号", "按每天截图顺序显示「截图1、截图2…」"),
-                "time" => ("截图时间", "精确到秒（14:23:05 / 跨天含日期）"),
-                "dims" => ("分辨率尺寸", "显示宽高像素（1,920×1,080）"),
-                "source" => ("来源应用", "记录截图时前景窗口名称（Chrome / 微信）"),
-                "size" => ("文件体积", "显示图片占用大小（186 KB）"),
-                "ratio" => ("画幅比例", "常见标准比例（16:9 / 4:3 / 1:1）"),
-                _ => ("未知字段", ""),
-            }
-        };
+            let field_meta = |k: &str| -> (&'static str, &'static str) {
+                match k {
+                    "daily_seq" => (
+                        tr("每日自动编号", "Daily Shot Number"),
+                        tr(
+                            "按每天截图顺序显示「截图1、截图2…」",
+                            "Auto-numbered per day (Shot 1, Shot 2…)",
+                        ),
+                    ),
+                    "time" => (
+                        tr("截图时间", "Timestamp"),
+                        tr("精确到秒（14:23:05 / 跨天含日期）", "Exact time to the second (14:23:05)"),
+                    ),
+                    "dims" => (
+                        tr("分辨率尺寸", "Dimensions"),
+                        tr("显示宽高像素（1,920×1,080）", "Width × height in pixels (1,920×1,080)"),
+                    ),
+                    "source" => (
+                        tr("来源应用", "Source App"),
+                        tr(
+                            "记录截图时前景窗口名称（Chrome / 微信）",
+                            "Foreground window app name (Chrome, etc.)",
+                        ),
+                    ),
+                    "size" => (
+                        tr("文件体积", "File Size"),
+                        tr("显示图片占用大小（186 KB）", "Image byte size (186 KB)"),
+                    ),
+                    "ratio" => (
+                        tr("画幅比例", "Aspect Ratio"),
+                        tr("常见标准比例（16:9 / 4:3 / 1:1）", "Standard ratio (16:9 / 4:3 / 1:1)"),
+                    ),
+                    _ => (tr("未知字段", "Unknown"), ""),
+                }
+            };
 
         let mut changed_fields: Option<Vec<String>> = None;
         let pointer_y = ui.ctx().input(|i| i.pointer.interact_pos().map(|pos| pos.y));
@@ -2129,7 +2434,7 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         let sample_parts: Vec<&str> = active_now
             .iter()
             .map(|k| match k.as_str() {
-                "daily_seq" => "截图3",
+                "daily_seq" => tr("截图3", "Shot 3"),
                 "time" => "14:23:05",
                 "dims" => "1,920×1,080",
                 "source" => "Chrome",
@@ -2143,7 +2448,7 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         let preview_title = sample_parts[..split].join(" · ");
         let mut sub_parts = sample_parts[split..].to_vec();
         sub_parts.push("PNG");
-        sub_parts.push("刚刚");
+        sub_parts.push(tr("刚刚", "Just now"));
         let preview_sub = sub_parts.join(" · ");
         egui::Frame::new()
             .fill(p.bg)
@@ -2152,65 +2457,118 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("预览").small().color(p.accent));
+                    ui.label(egui::RichText::new(tr("预览", "Preview")).small().color(p.accent));
                     ui.label(icons::bold_text(&preview_title, 12.5, p.text));
                     ui.label(egui::RichText::new(format!("·  {preview_sub}")).small().color(p.weak));
                 });
             });
     });
 
-    card_group(ui, icons::DATABASE, "历史容量", |ui| {
-        control_row(ui, "最多保留条数", "超出自动清理最早未置顶记录（置顶不受限制）", |ui| {
-            number_box_usize(ui, &mut state.draft.max_items, 100..=20_000, 100, " 条");
-        });
+    card_group(ui, icons::DATABASE, tr("历史容量", "History Retention"), |ui| {
+        control_row(
+            ui,
+            tr("最多保留条数", "Max History Items"),
+            tr(
+                "超出自动清理最早未置顶记录（置顶不受限制）",
+                "Oldest unpinned items are pruned automatically (pinned items stay)",
+            ),
+            |ui| {
+                number_box_usize(
+                    ui,
+                    &mut state.draft.max_items,
+                    100..=20_000,
+                    100,
+                    tr(" 条", ""),
+                );
+            },
+        );
         row_divider(ui);
-        control_row(ui, "历史保留天数", "超过该天数的未置顶记录自动清理", |ui| {
-            number_box_i64(ui, &mut state.draft.max_days, 1..=3650, 5, " 天");
-        });
+        control_row(
+            ui,
+            tr("历史保留天数", "Retention Days"),
+            tr(
+                "超过该天数的未置顶记录自动清理",
+                "Automatically remove unpinned items older than this",
+            ),
+            |ui| {
+                number_box_i64(ui, &mut state.draft.max_days, 1..=3650, 5, tr(" 天", " d"));
+            },
+        );
         row_divider(ui);
-        control_row(ui, "单条文本上限", "防止巨型文本撑大数据库，超出截断保存", |ui| {
-            number_box_usize(ui, &mut state.draft.max_text_kb, 1..=4096, 32, " KB");
-        });
+        control_row(
+            ui,
+            tr("单条文本上限", "Max Text Size per Item"),
+            tr(
+                "防止巨型文本撑大数据库，超出截断保存",
+                "Truncate oversized text entries to keep the database fast",
+            ),
+            |ui| {
+                number_box_usize(ui, &mut state.draft.max_text_kb, 1..=4096, 32, " KB");
+            },
+        );
     });
 
-    card_group(ui, icons::CHECK2, "采集与隐私保护", |ui| {
+    card_group(ui, icons::CHECK2, tr("采集与隐私保护", "Capture & Privacy"), |ui| {
         toggle_row(
             ui,
-            "记录剪贴板图片",
-            "开启后自动生成缩略图并存入本地历史库",
+            tr("记录剪贴板图片", "Record Clipboard Images"),
+            tr(
+                "开启后自动生成缩略图并存入本地历史库",
+                "Store copied images and thumbnails in local history",
+            ),
             &mut state.draft.store_images,
         );
         row_divider(ui);
         toggle_row(
             ui,
-            "表情包 / 收藏图自动压缩",
-            "收藏表情时自动等比缩小，加快发送与加载速度",
+            tr("表情包 / 收藏图自动压缩", "Auto-compress Saved Stickers"),
+            tr(
+                "收藏表情时自动等比缩小，加快发送与加载速度",
+                "Downscale stickers when importing for faster sending",
+            ),
             &mut state.draft.emoji_auto_compress,
         );
         if state.draft.emoji_auto_compress {
-            control_row(ui, "表情包最长边", "超过该像素自动等比缩放（单击输入或微调）", |ui| {
-                number_box_u32(ui, &mut state.draft.emoji_max_px, 64..=1024, 32, " px");
-            });
+            control_row(
+                ui,
+                tr("表情包最长边", "Sticker Max Side"),
+                tr(
+                    "超过该像素自动等比缩放（单击输入或微调）",
+                    "Resize larger stickers down to this pixel limit",
+                ),
+                |ui| {
+                    number_box_u32(ui, &mut state.draft.emoji_max_px, 64..=1024, 32, " px");
+                },
+            );
         }
         row_divider(ui);
         toggle_row(
             ui,
-            "自动跳过敏感令牌",
-            "检测疑似 API Key / 私钥 / JWT 时跳过入库",
+            tr("自动跳过敏感令牌", "Skip Sensitive Tokens"),
+            tr(
+                "检测疑似 API Key / 私钥 / JWT 时跳过入库",
+                "Automatically skip likely API keys, private keys, and JWTs",
+            ),
             &mut state.draft.skip_sensitive,
         );
         row_divider(ui);
         toggle_row(
             ui,
-            "严格隐私模式",
-            "无法识别来源进程名时宁可不记录，适合密码管理器高频用户",
+            tr("严格隐私模式", "Strict Privacy Mode"),
+            tr(
+                "无法识别来源进程名时宁可不记录，适合密码管理器高频用户",
+                "Skip recording whenever the source app cannot be identified",
+            ),
             &mut state.draft.privacy_strict,
         );
         row_divider(ui);
         control_row_w(
             ui,
-            "排除来源应用",
-            "逗号或分号分隔进程名（不区分大小写，可省略 .exe）",
+            tr("排除来源应用", "Excluded Apps"),
+            tr(
+                "逗号或分号分隔进程名（不区分大小写，可省略 .exe）",
+                "Comma/semicolon-separated process names (case-insensitive)",
+            ),
             224.0,
             |ui| {
                 ui.add_sized(
@@ -2263,7 +2621,7 @@ fn danger_color(dark: bool) -> egui::Color32 {
 fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
     let p = theme::current(ui);
     let danger = danger_color(p.dark);
-    card_group(ui, icons::CROP, "截图动作方案", |ui| {
+    card_group(ui, icons::CROP, tr("截图动作方案", "Capture Shortcut Profile"), |ui| {
         ui.horizontal_wrapped(|ui| {
             egui::Frame::new()
                 .fill(p.sel)
@@ -2272,10 +2630,14 @@ fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
                 .inner_margin(egui::Margin::symmetric(8, 4))
                 .show(ui, |ui| {
                     ui.label(
-                        egui::RichText::new(format!("当前方案：{}", scheme_label(&state.draft)))
-                            .small()
-                            .strong()
-                            .color(p.accent),
+                        egui::RichText::new(format!(
+                            "{}{}",
+                            tr("当前方案：", "Current Profile: "),
+                            scheme_label(&state.draft)
+                        ))
+                        .small()
+                        .strong()
+                        .color(p.accent),
                     );
                 });
             let is_quick = ProfileId::parse(&state.draft.shot_profile) == Some(ProfileId::Quick);
@@ -2284,8 +2646,11 @@ fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
                     ui,
                     &p,
                     icons::RELOAD,
-                    "预览切换到快捷截图",
-                    "先看变更列表与冲突，确认后才切换",
+                    tr("预览切换到快捷截图", "Preview Quick Capture"),
+                    tr(
+                        "先看变更列表与冲突，确认后才切换",
+                        "Review key changes and conflicts before switching",
+                    ),
                 )
                 .clicked()
             {
@@ -2296,15 +2661,25 @@ fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
                     ui,
                     &p,
                     icons::UNDO,
-                    "恢复原方案",
-                    "恢复切换前的按键绑定（包括你自定义过的键）",
+                    tr("恢复原方案", "Restore Previous"),
+                    tr(
+                        "恢复切换前的按键绑定（包括你自定义过的键）",
+                        "Restore previous key bindings including custom keys",
+                    ),
                 )
                 .clicked()
             {
                 match restore_scheme(&mut state.draft) {
                     Ok(id) => {
                         state.scheme_preview = None;
-                        state.status = Some((format!("已恢复{}", id.label()), true));
+                        state.status = Some((
+                            if is_en() {
+                                format!("Restored {}", id.label())
+                            } else {
+                                format!("已恢复{}", id.label())
+                            },
+                            true,
+                        ));
                     }
                     Err(err) => state.status = Some((err, false)),
                 }
@@ -2326,9 +2701,12 @@ fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
                     }
                     for conflict in &plan.conflicts {
                         ui.label(
-                            egui::RichText::new(format!("冲突：{conflict}"))
-                                .small()
-                                .color(danger),
+                            egui::RichText::new(format!(
+                                "{}{conflict}",
+                                tr("冲突：", "Conflict: ")
+                            ))
+                            .small()
+                            .color(danger),
                         );
                     }
                     ui.add_space(4.0);
@@ -2338,22 +2716,35 @@ fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
                                 ui,
                                 &p,
                                 icons::CHECK2,
-                                "确认切换",
-                                "应用这份变更列表；原方案会保存供恢复",
+                                tr("确认切换", "Confirm Switch"),
+                                tr(
+                                    "应用这份变更列表；原方案会保存供恢复",
+                                    "Apply these bindings; previous profile is backed up",
+                                ),
                             )
                             .clicked()
                         {
                             match apply_scheme_switch(&mut state.draft, plan.to) {
                                 Ok(_) => {
                                     state.scheme_preview = None;
-                                    state.status = Some(("已切换方案，正在生效".to_owned(), true));
+                                    state.status = Some((
+                                        tr("已切换方案，正在生效", "Profile switched, applying…")
+                                            .to_owned(),
+                                        true,
+                                    ));
                                     state.dirty_at = Some(Instant::now());
                                 }
                                 Err(err) => state.status = Some((err, false)),
                             }
                         }
-                        if subtle_pill_button(ui, &p, icons::X_LG, "取消", "不应用这次切换")
-                            .clicked()
+                        if subtle_pill_button(
+                            ui,
+                            &p,
+                            icons::X_LG,
+                            tr("取消", "Cancel"),
+                            tr("不应用这次切换", "Cancel profile switch"),
+                        )
+                        .clicked()
                         {
                             state.scheme_preview = None;
                         }
@@ -2362,69 +2753,81 @@ fn hotkey_page(ui: &mut egui::Ui, state: &mut SettingsState) {
         }
         hint(
             ui,
-            "切换前先列出变更与冲突；只改截图窗口内的动作键，不影响全局热键，确认后可一键还原。",
+            tr(
+                "切换前先列出变更与冲突；只改截图窗口内的动作键，不影响全局热键，确认后可一键还原。",
+                "Shows all changes and conflicts first; only updates in-capture keys and keeps global hotkeys intact.",
+            ),
         );
     });
 
-    card_group(ui, icons::KEYBOARD, "全局热键", |ui| {
+    card_group(ui, icons::KEYBOARD, tr("全局热键", "Global Hotkeys"), |ui| {
         egui::Grid::new("hotkey-grid")
             .num_columns(3)
             .spacing([12.0, 10.0])
             .show(ui, |ui| {
-                hotkey_row(ui, state, Rec::HotkeyPanel, "历史面板", "Ctrl+Shift+V");
-                hotkey_row(ui, state, Rec::HotkeyCapture, "区域截图", "Ctrl+Shift+A");
-                hotkey_row(ui, state, Rec::HotkeySearch, "呼出并搜索", "Ctrl+Shift+F");
+                hotkey_row(ui, state, Rec::HotkeyPanel, tr("历史面板", "Clipboard Panel"), "Ctrl+Shift+V");
+                hotkey_row(ui, state, Rec::HotkeyCapture, tr("区域截图", "Region Capture"), "Ctrl+Shift+A");
+                hotkey_row(ui, state, Rec::HotkeySearch, tr("呼出并搜索", "Open & Search"), "Ctrl+Shift+F");
             });
         hint(
             ui,
-            "点「录制」后按下组合键即可，Esc 取消；也支持手输，冲突会实时提示。",
+            tr(
+                "点「录制」后按下组合键即可，Esc 取消；也支持手输，冲突会实时提示。",
+                "Click Record and press a shortcut (Esc to cancel), or type directly.",
+            ),
         );
     });
 
-    card_group(ui, icons::CLIPBOARD, "面板内快捷键", |ui| {
+    card_group(ui, icons::CLIPBOARD, tr("面板内快捷键", "Panel Shortcuts"), |ui| {
         egui::Grid::new("panel-binding-grid")
             .num_columns(3)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                key_row(ui, state, Rec::KeyPaste, "粘贴选中项", "Enter");
-                key_row(ui, state, Rec::KeyCopy, "只复制不粘贴", "Ctrl+C");
-                key_row(ui, state, Rec::KeyPin, "置顶 / 取消置顶", "Ctrl+P");
-                key_row(ui, state, Rec::KeyDelete, "删除选中", "Delete");
-                key_row(ui, state, Rec::KeyClose, "关闭面板", "Esc");
+                key_row(ui, state, Rec::KeyPaste, tr("粘贴选中项", "Paste Selected"), "Enter");
+                key_row(ui, state, Rec::KeyCopy, tr("只复制不粘贴", "Copy Only"), "Ctrl+C");
+                key_row(ui, state, Rec::KeyPin, tr("置顶 / 取消置顶", "Pin / Unpin"), "Ctrl+P");
+                key_row(ui, state, Rec::KeyDelete, tr("删除选中", "Delete Selected"), "Delete");
+                key_row(ui, state, Rec::KeyClose, tr("关闭面板", "Close Panel"), "Esc");
             });
         hint(
             ui,
-            "支持单键（Enter / Delete / Esc）或组合键。方向键与 Tab 切换筛选为固定键。",
+            tr(
+                "支持单键（Enter / Delete / Esc）或组合键。方向键与 Tab 切换筛选为固定键。",
+                "Supports single keys or combos. Arrow keys and Tab filter switching are built-in.",
+            ),
         );
     });
 
-    card_group(ui, icons::CROP, "截图工具内快捷键", |ui| {
+    card_group(ui, icons::CROP, tr("截图工具内快捷键", "Capture Overlay Shortcuts"), |ui| {
         egui::Grid::new("overlay-keys")
             .num_columns(3)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                key_row(ui, state, Rec::ShotConfirm, "确认并复制", "Enter");
-                key_row(ui, state, Rec::ShotCopy, "只复制", "Ctrl+C");
-                key_row(ui, state, Rec::ShotSave, "另存为（选择位置）", "Ctrl+S");
+                key_row(ui, state, Rec::ShotConfirm, tr("确认并复制", "Confirm & Copy"), "Enter");
+                key_row(ui, state, Rec::ShotCopy, tr("只复制", "Copy"), "Ctrl+C");
+                key_row(ui, state, Rec::ShotSave, tr("另存为（选择位置）", "Save As"), "Ctrl+S");
                 key_row(
                     ui,
                     state,
                     Rec::ShotQuickSave,
-                    "快速保存（已验证目录）",
-                    "未绑定",
+                    tr("快速保存（已验证目录）", "Quick Save"),
+                    tr("未绑定", "Unbound"),
                 );
-                key_row(ui, state, Rec::ShotPin, "贴图到屏幕", "Ctrl+T");
-                key_row(ui, state, Rec::ShotScroll, "滚动长截图", "L");
-                key_row(ui, state, Rec::ShotOcr, "识别文字（OCR）", "Shift+C");
-                key_row(ui, state, Rec::ShotScreen, "当前屏 / 虚拟桌面", "Ctrl+A");
-                key_row(ui, state, Rec::ShotUndo, "撤销", "Ctrl+Z");
-                key_row(ui, state, Rec::ShotRedo, "重做", "Ctrl+Y");
-                key_row(ui, state, Rec::ShotBack, "退回重选 / 返回", "Backspace");
-                key_row(ui, state, Rec::ShotClose, "退出截图", "Esc");
+                key_row(ui, state, Rec::ShotPin, tr("贴图到屏幕", "Pin to Screen"), "Ctrl+T");
+                key_row(ui, state, Rec::ShotScroll, tr("滚动长截图", "Scroll Capture"), "L");
+                key_row(ui, state, Rec::ShotOcr, tr("识别文字（OCR）", "OCR Text"), "Shift+C");
+                key_row(ui, state, Rec::ShotScreen, tr("当前屏 / 虚拟桌面", "Screen / All Monitors"), "Ctrl+A");
+                key_row(ui, state, Rec::ShotUndo, tr("撤销", "Undo"), "Ctrl+Z");
+                key_row(ui, state, Rec::ShotRedo, tr("重做", "Redo"), "Ctrl+Y");
+                key_row(ui, state, Rec::ShotBack, tr("退回重选 / 返回", "Back / Reselect"), "Backspace");
+                key_row(ui, state, Rec::ShotClose, tr("退出截图", "Exit Capture"), "Esc");
             });
         hint(
             ui,
-            "留空表示未绑定；截图窗口每次启动读取最新配置。",
+            tr(
+                "留空表示未绑定；截图窗口每次启动读取最新配置。",
+                "Leave blank to unbind; overlay loads latest config on each launch.",
+            ),
         );
     });
 }
@@ -2502,11 +2905,15 @@ fn hotkey_row(
         );
     }
     ui.horizontal(|ui| {
-        let text = if recording { "按组合键…" } else { "录制" };
-        let tip = if recording {
-            "正在录制，按下组合键；Esc 取消"
+        let text = if recording {
+            tr("按组合键…", "Press keys…")
         } else {
-            "点一下再按组合键，自动填写"
+            tr("录制", "Record")
+        };
+        let tip = if recording {
+            tr("正在录制，按下组合键；Esc 取消", "Recording shortcut; press Esc to cancel")
+        } else {
+            tr("点一下再按组合键，自动填写", "Click then press a shortcut")
         };
         if subtle_pill_button(ui, &p, icons::RECORD, text, tip).clicked() {
             state.recording = if recording { None } else { Some(rec) };
@@ -2527,18 +2934,21 @@ fn hotkey_row(
                 .unwrap_or(0.0);
             if waited > 4.0 {
                 ui.label(
-                    egui::RichText::new("没收到按键 · 可能被别的程序占着，也可以直接在框里改")
-                        .small()
-                        .color(p.danger),
+                    egui::RichText::new(tr(
+                        "没收到按键 · 可能被别的程序占着，也可以直接在框里改",
+                        "No key received; may be grabbed by another app—you can also type it",
+                    ))
+                    .small()
+                    .color(p.danger),
                 );
             }
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(300));
         } else if bad_format {
-            ui.label(egui::RichText::new("格式不对").small().color(p.accent));
+            ui.label(egui::RichText::new(tr("格式不对", "Invalid")).small().color(p.accent));
         } else if same {
             ui.label(
-                egui::RichText::new("和另一个热键重复")
+                egui::RichText::new(tr("和另一个热键重复", "Duplicate hotkey"))
                     .small()
                     .color(p.danger),
             );
@@ -2548,7 +2958,10 @@ fn hotkey_row(
                     .small()
                     .color(p.danger),
             )
-            .on_hover_text("这个组合键已被其他程序注册，换一个，或先关掉占用它的程序");
+            .on_hover_text(tr(
+                "这个组合键已被其他程序注册，换一个，或先关掉占用它的程序",
+                "Already registered by another app; choose another shortcut",
+            ));
         }
     });
     ui.end_row();
@@ -2575,8 +2988,20 @@ fn key_row(ui: &mut egui::Ui, state: &mut SettingsState, rec: Rec, label: &str, 
         );
     }
     ui.horizontal(|ui| {
-        let text = if recording { "按键…" } else { "录制" };
-        if subtle_pill_button(ui, &p, icons::RECORD, text, "点一下，然后按想用的键").clicked() {
+        let text = if recording {
+            tr("按键…", "Press…")
+        } else {
+            tr("录制", "Record")
+        };
+        if subtle_pill_button(
+            ui,
+            &p,
+            icons::RECORD,
+            text,
+            tr("点一下，然后按想用的键", "Click then press a key"),
+        )
+        .clicked()
+        {
             state.recording = if recording { None } else { Some(rec) };
             state.rec_start = if recording {
                 None
@@ -2592,15 +3017,18 @@ fn key_row(ui: &mut egui::Ui, state: &mut SettingsState, rec: Rec, label: &str, 
                 .unwrap_or(0.0);
             if waited > 4.0 {
                 ui.label(
-                    egui::RichText::new("没收到按键 · 也可以直接在框里改")
-                        .small()
-                        .color(p.danger),
+                    egui::RichText::new(tr(
+                        "没收到按键 · 也可以直接在框里改",
+                        "No key received; you can also type it",
+                    ))
+                    .small()
+                    .color(p.danger),
                 );
             }
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(300));
         } else if bad {
-            ui.label(egui::RichText::new("认不出这个键").small().color(p.accent));
+            ui.label(egui::RichText::new(tr("认不出这个键", "Unknown key")).small().color(p.accent));
         }
     });
     ui.end_row();
@@ -2745,66 +3173,110 @@ fn key_name(key: egui::Key) -> Option<&'static str> {
 
 fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
     let p = theme::current(ui);
-    card_group(ui, icons::FOLDER, "目录与日志", |ui| {
+    card_group(ui, icons::FOLDER, tr("目录与日志", "Folders & Logs"), |ui| {
         ui.horizontal_wrapped(|ui| {
-            if subtle_pill_button(ui, &p, icons::FOLDER_OPEN, "截图目录", "截图默认落在这里")
-                .clicked()
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::FOLDER_OPEN,
+                tr("截图目录", "Screenshots"),
+                tr("截图默认落在这里", "Default screenshot output folder"),
+            )
+            .clicked()
             {
                 let dir = state.draft.save_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = shell::open_path(&dir);
             }
-            if subtle_pill_button(ui, &p, icons::DATABASE, "数据目录", "数据库、图片与日志")
-                .clicked()
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::DATABASE,
+                tr("数据目录", "Data Folder"),
+                tr("数据库、图片与日志", "Database, cached images, and logs"),
+            )
+            .clicked()
             {
                 let _ = shell::open_path(&clippin_core::paths::data_dir());
             }
-            if subtle_pill_button(ui, &p, icons::FILE_TEXT, "配置文件", "config.toml").clicked() {
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::FILE_TEXT,
+                tr("配置文件", "Config File"),
+                "config.toml",
+            )
+            .clicked()
+            {
                 let _ = shell::open_path(&clippin_core::paths::config_path());
             }
-            if subtle_pill_button(ui, &p, icons::INFO, "运行日志", "查看 clippin.log 排查问题")
-                .clicked()
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::INFO,
+                tr("运行日志", "Runtime Log"),
+                tr("查看 clippin.log 排查问题", "Open clippin.log for troubleshooting"),
+            )
+            .clicked()
             {
                 let log = clippin_core::paths::log_path();
                 if log.exists() {
                     let _ = shell::open_path(&log);
                 } else {
-                    state.status = Some(("日志文件尚未生成".to_owned(), true));
+                    state.status = Some((
+                        tr("日志文件尚未生成", "Log file has not been created yet").to_owned(),
+                        true,
+                    ));
                 }
             }
         });
         let mode_note = if clippin_core::paths::is_portable() {
             format!(
-                "当前为便携模式（检测到 portable.txt），数据存放在：{}",
+                "{}{}",
+                tr(
+                    "当前为便携模式（检测到 portable.txt），数据存放在：",
+                    "Portable Mode (portable.txt found). Data folder: ",
+                ),
                 clippin_core::paths::data_dir().display()
             )
         } else {
             format!(
-                "当前为标准模式；在程序目录放入空的 portable.txt 即可切换便携模式。当前数据目录：{}",
+                "{}{}",
+                tr(
+                    "当前为标准模式；在程序目录放入空的 portable.txt 即可切换便携模式。当前数据目录：",
+                    "Standard Mode. Place an empty portable.txt next to the exe for Portable Mode. Data folder: ",
+                ),
                 clippin_core::paths::data_dir().display()
             )
         };
         hint(ui, &mode_note);
     });
 
-    card_group(ui, icons::SAVE, "配置备份与迁移", |ui| {
+    card_group(ui, icons::SAVE, tr("配置备份与迁移", "Backup & Restore"), |ui| {
         ui.horizontal_wrapped(|ui| {
             if subtle_pill_button(
                 ui,
                 &p,
                 icons::SAVE,
-                "导出配置…",
-                "把当前全部设置保存为 TOML 备份文件",
+                tr("导出配置…", "Export Config…"),
+                tr("把当前全部设置保存为 TOML 备份文件", "Save current settings to a TOML file"),
             )
             .clicked()
             {
                 if let Some(path) = pick_config_file(true) {
                     match state.draft.export_to(&path) {
                         Ok(()) => {
-                            state.status =
-                                Some((format!("配置已导出到 {}", path.display()), true))
+                            state.status = Some((
+                                format!("{}{}", tr("配置已导出到 ", "Config exported to "), path.display()),
+                                true,
+                            ))
                         }
-                        Err(err) => state.status = Some((format!("导出失败：{err:#}"), false)),
+                        Err(err) => {
+                            state.status = Some((
+                                format!("{}{err:#}", tr("导出失败：", "Export failed: ")),
+                                false,
+                            ))
+                        }
                     }
                 }
             }
@@ -2812,8 +3284,11 @@ fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
                 ui,
                 &p,
                 icons::FOLDER_OPEN,
-                "导入配置…",
-                "从 TOML 备份恢复设置并即时应用（先校验后生效）",
+                tr("导入配置…", "Import Config…"),
+                tr(
+                    "从 TOML 备份恢复设置并即时应用（先校验后生效）",
+                    "Restore settings from a TOML backup (validated before applying)",
+                ),
             )
             .clicked()
             {
@@ -2821,34 +3296,53 @@ fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
                     match Config::import_from(&path) {
                         Ok(imported) => {
                             state.draft = imported;
+                            i18n::set_lang_str(&state.draft.language);
                             state.probed.clear();
                             state.failed_draft = None;
                             state.dirty_at = Some(Instant::now());
-                            state.status = Some(("配置已导入，正在验证并应用…".to_owned(), true));
+                            state.status = Some((
+                                tr("配置已导入，正在验证并应用…", "Config imported, applying…")
+                                    .to_owned(),
+                                true,
+                            ));
                         }
-                        Err(err) => state.status = Some((format!("导入失败：{err:#}"), false)),
+                        Err(err) => {
+                            state.status = Some((
+                                format!("{}{err:#}", tr("导入失败：", "Import failed: ")),
+                                false,
+                            ))
+                        }
                     }
                 }
             }
         });
         hint(
             ui,
-            "导入前会校验所有热键与参数范围；若有冲突将自动拒绝并保留现有配置。",
+            tr(
+                "导入前会校验所有热键与参数范围；若有冲突将自动拒绝并保留现有配置。",
+                "All hotkeys and ranges are validated before import; conflicting files are rejected safely.",
+            ),
         );
     });
 
-    card_group(ui, icons::TOOLS, "维护动作", |ui| {
+    card_group(ui, icons::TOOLS, tr("维护动作", "Actions"), |ui| {
         ui.horizontal_wrapped(|ui| {
-            if subtle_pill_button(ui, &p, icons::TRASH, "清空未收藏项", "保留置顶项，其余删除")
-                .clicked()
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::TRASH,
+                tr("清空未收藏项", "Clear Unpinned"),
+                tr("保留置顶项，其余删除", "Delete all unpinned clipboard items"),
+            )
+            .clicked()
             {
                 let reply = clippin_core::ipc::call(&clippin_core::ipc::Request::ClearUnpinned);
                 let ok = matches!(reply, Ok(clippin_core::ipc::Response::Ok));
                 state.status = Some((
                     if ok {
-                        "已清空未收藏项".to_owned()
+                        tr("已清空未收藏项", "Cleared unpinned items").to_owned()
                     } else {
-                        "清空失败：daemon 没在跑？".to_owned()
+                        tr("清空失败：daemon 没在跑？", "Clear failed: daemon not running?").to_owned()
                     },
                     ok,
                 ));
@@ -2857,16 +3351,25 @@ fn maintenance(ui: &mut egui::Ui, state: &mut SettingsState) {
                 ui,
                 &p,
                 icons::RELOAD,
-                "重载配置",
-                "改完 config.toml 不想重启 daemon 时用",
+                tr("重载配置", "Reload Config"),
+                tr("改完 config.toml 不想重启 daemon 时用", "Reload config.toml without restarting daemon"),
             )
             .clicked()
             {
                 let _ = clippin_core::ipc::call(&clippin_core::ipc::Request::ReloadConfig);
-                state.status = Some(("已通知 daemon 重载".to_owned(), true));
+                state.status = Some((
+                    tr("已通知 daemon 重载", "Daemon reload requested").to_owned(),
+                    true,
+                ));
             }
         });
-        hint(ui, "改动自动落盘并同步重注册热键与开机自启，无需重启 daemon。");
+        hint(
+            ui,
+            tr(
+                "改动自动落盘并同步重注册热键与开机自启，无需重启 daemon。",
+                "Settings save automatically and update hotkeys & startup without restarting.",
+            ),
+        );
     });
 }
 
@@ -2886,7 +3389,10 @@ fn pick_config_file(save: bool) -> Option<std::path::PathBuf> {
             buf[i] = c;
         }
     }
-    let filter: Vec<u16> = "TOML 配置文件 (*.toml)\0*.toml\0所有文件 (*.*)\0*.*\0"
+    let filter: Vec<u16> = tr(
+        "TOML 配置文件 (*.toml)\0*.toml\0所有文件 (*.*)\0*.*\0",
+        "TOML Config (*.toml)\0*.toml\0All Files (*.*)\0*.*\0",
+    )
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -2923,12 +3429,14 @@ fn pick_bg_image_file() -> Option<std::path::PathBuf> {
         GetOpenFileNameW, OPENFILENAMEW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST,
     };
     let mut buf = vec![0u16; 1024];
-    let filter: Vec<u16> =
-        "图片文件 (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0所有文件\0*.*\0"
+    let filter: Vec<u16> = tr(
+        "图片文件 (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0所有文件\0*.*\0",
+        "Images (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0All Files\0*.*\0",
+    )
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
-    let title: Vec<u16> = "选择剪贴板自定义背景图片"
+    let title: Vec<u16> = tr("选择剪贴板自定义背景图片", "Select Clipboard Wallpaper Image")
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -2988,10 +3496,19 @@ fn render_clipboard_preview(ui: &mut egui::Ui, state: &mut SettingsState) {
     }
 
     ui.horizontal(|ui| {
-        ui.label(icons::bold_text("剪贴板实时预览", 13.0, p_ui.text));
+        ui.label(icons::bold_text(tr("剪贴板实时预览", "Live Clipboard Preview"), 13.0, p_ui.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let tag = if img_path.is_empty() {
-                format!("窗口不透明度 {}%", state.draft.panel_opacity)
+                if is_en() {
+                    format!("Opacity {}%", state.draft.panel_opacity)
+                } else {
+                    format!("窗口不透明度 {}%", state.draft.panel_opacity)
+                }
+            } else if is_en() {
+                format!(
+                    "Opacity {}% · Wallpaper {}%",
+                    state.draft.panel_opacity, state.draft.panel_bg_image_opacity
+                )
             } else {
                 format!(
                     "窗口不透明度 {}% · 壁纸显现度 {}%",
@@ -3143,7 +3660,15 @@ fn render_clipboard_preview(ui: &mut egui::Ui, state: &mut SettingsState) {
         egui::vec2(40.0, 18.0),
     );
     painter.rect_filled(active_pill, 4.5, with_a(preview_p.card, win_alpha));
-    for (i, name) in ["全部", "文本", "图片", "文件"].iter().enumerate() {
+    for (i, name) in [
+        tr("全部", "All"),
+        tr("文本", "Text"),
+        tr("图片", "Image"),
+        tr("文件", "Files"),
+    ]
+    .iter()
+    .enumerate()
+    {
         let tx = tabs_r.left() + 22.0 + i as f32 * 42.0;
         painter.text(
             egui::pos2(tx, tabs_r.center().y),
@@ -3183,14 +3708,14 @@ fn render_clipboard_preview(ui: &mut egui::Ui, state: &mut SettingsState) {
     painter.text(
         egui::pos2(ico1.right() + 8.0, row1.center().y - 6.0),
         egui::Align2::LEFT_CENTER,
-        "截图1 · 15:18:02",
+        tr("截图1 · 15:18:02", "Shot 1 · 15:18:02"),
         icons::bold_font(11.5),
         with_a(preview_p.text, win_alpha),
     );
     painter.text(
         egui::pos2(ico1.right() + 8.0, row1.center().y + 8.0),
         egui::Align2::LEFT_CENTER,
-        "1,920×1,080 · PNG · 刚刚",
+        tr("1,920×1,080 · PNG · 刚刚", "1,920×1,080 · PNG · Just now"),
         egui::FontId::proportional(9.5),
         with_a(preview_p.weak, win_alpha),
     );
@@ -3215,32 +3740,152 @@ fn render_clipboard_preview(ui: &mut egui::Ui, state: &mut SettingsState) {
     painter.text(
         egui::pos2(ico2.right() + 8.0, row2.center().y - 6.0),
         egui::Align2::LEFT_CENTER,
-        "项目设计规范与发布清单",
+        tr("项目设计规范与发布清单", "Design Spec & Release Checklist"),
         egui::FontId::proportional(11.5),
         with_a(preview_p.text, win_alpha),
     );
     painter.text(
         egui::pos2(ico2.right() + 8.0, row2.center().y + 8.0),
         egui::Align2::LEFT_CENTER,
-        "文本 · 2 分钟前",
+        tr("文本 · 2 分钟前", "Text · 2m ago"),
         egui::FontId::proportional(9.5),
         with_a(preview_p.weak, win_alpha),
     );
 
     if !img_path.is_empty() && state.bg_preview_tex.as_ref().is_some_and(|(_, t)| t.is_none()) {
         ui.label(
-            egui::RichText::new("⚠ 无法读取该背景图片，请确认文件存在且为 PNG / JPG / BMP 格式")
-                .small()
-                .color(p_ui.danger),
+            egui::RichText::new(tr(
+                "⚠ 无法读取该背景图片，请确认文件存在且为 PNG / JPG / BMP 格式",
+                "⚠ Cannot load wallpaper image; ensure the PNG / JPG / BMP file exists",
+            ))
+            .small()
+            .color(p_ui.danger),
         );
     }
 }
 
-fn about(ui: &mut egui::Ui) {
+fn start_update_check() -> mpsc::Receiver<UpdateResult> {
+    let (tx, rx) = mpsc::channel();
+    let current = env!("CARGO_PKG_VERSION").to_owned();
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let output = std::process::Command::new("curl.exe")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "8",
+                "-H",
+                "User-Agent: ClipPin",
+                "-H",
+                "Accept: application/vnd.github+json",
+                GITHUB_LATEST_API,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let result = match output {
+            Ok(out) if out.status.success() => {
+                let body = String::from_utf8_lossy(&out.stdout);
+                match parse_release_json(&body) {
+                    Some((tag, url)) => {
+                        if is_newer_version(&current, &tag) {
+                            UpdateResult::Available {
+                                latest: tag,
+                                url: if url.is_empty() {
+                                    GITHUB_RELEASES_URL.to_owned()
+                                } else {
+                                    url
+                                },
+                            }
+                        } else {
+                            UpdateResult::UpToDate(tag)
+                        }
+                    }
+                    None => UpdateResult::Error(
+                        tr("未能解析版本信息", "Could not parse release info").to_owned(),
+                    ),
+                }
+            }
+            _ => UpdateResult::Error(
+                tr(
+                    "暂时无法连接 GitHub，请稍后重试或手动打开发布页",
+                    "Could not reach GitHub; try again later or open Releases",
+                )
+                .to_owned(),
+            ),
+        };
+        let _ = tx.send(result);
+    });
+    rx
+}
+
+fn json_string_field(body: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let start = body.find(&needle)? + needle.len();
+    let rest = &body[start..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let after = after.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in after.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn parse_release_json(body: &str) -> Option<(String, String)> {
+    let tag = json_string_field(body, "tag_name")?;
+    let url = json_string_field(body, "html_url").unwrap_or_default();
+    Some((tag, url))
+}
+
+fn parse_semver_tuple(raw: &str) -> Option<(u32, u32, u32)> {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    let main = clean.split('-').next().unwrap_or(clean);
+    let mut it = main.split('.');
+    let major = it.next()?.parse::<u32>().ok()?;
+    let minor = it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    let patch = it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver_tuple(current), parse_semver_tuple(latest)) {
+        (Some(cur), Some(lat)) => lat > cur,
+        _ => false,
+    }
+}
+
+fn about(ui: &mut egui::Ui, state: &mut SettingsState) {
+    // 轮询后台更新检查结果（不阻塞界面）
+    if let UpdateState::Checking(rx) = &state.update_state {
+        match rx.try_recv() {
+            Ok(res) => state.update_state = UpdateState::Done(res),
+            Err(mpsc::TryRecvError::Empty) => {
+                ui.ctx().request_repaint_after(Duration::from_millis(120));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                state.update_state = UpdateState::Done(UpdateResult::Error(
+                    tr("检查更新被中断", "Update check interrupted").to_owned(),
+                ));
+            }
+        }
+    }
+
     let p = theme::current(ui);
     card_group(ui, icons::CLIPBOARD, "ClipPin", |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(icons::bold_text("ClipPin", 16.0, p.text));
+            ui.label(icons::bold_text("ClipPin", 17.0, p.text));
             egui::Frame::new()
                 .fill(p.sel)
                 .corner_radius(6)
@@ -3260,41 +3905,160 @@ fn about(ui: &mut egui::Ui) {
                     .corner_radius(6)
                     .inner_margin(egui::Margin::symmetric(8, 2))
                     .show(ui, |ui| {
-                        ui.label(egui::RichText::new("便携模式").small().color(p.weak));
+                        ui.label(
+                            egui::RichText::new(tr("便携模式", "Portable"))
+                                .small()
+                                .color(p.weak),
+                        );
                     });
             }
         });
         hint(
             ui,
-            "剪贴板历史管理 + 截图贴图二合一桌面工具，纯 Rust + Win32 原生构建，常驻内存低至数 MB。",
+            tr(
+                "Windows 剪贴板历史管理与截图贴图二合一工具。",
+                "Windows clipboard history, screenshot & pin utility.",
+            ),
         );
-        row_divider(ui);
-        ui.horizontal_wrapped(|ui| {
-            hint(ui, "软件许可：Apache-2.0");
-            hint(ui, "·");
-            hint(ui, "图标：Microsoft Fluent System Icons（MIT）");
-        });
-    });
 
-    card_group(ui, icons::TOOLS, "核心架构", |ui| {
-        for (idx, (name, desc)) in [
-            ("捕获与标注", "Win32 + GDI 自绘覆盖层，零重型前端框架，毫秒级弹出"),
-            ("历史与设置", "egui + eframe（glow 后端），统一 Fluent 视觉与亮暗主题"),
-            ("存储引擎", "SQLite（WAL 模式）+ SHA-256 内容指纹去重"),
-            ("常驻后台", "独立轻量 daemon 单进程，托盘 + 全局热键 + 命名管道 IPC"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if idx > 0 {
-                row_divider(ui);
+        row_divider(ui);
+
+        // 项目主页、检查更新、发行版本、问题反馈
+        let checking = matches!(state.update_state, UpdateState::Checking(_));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::INFO,
+                tr("GitHub 主页", "GitHub"),
+                GITHUB_REPO_URL,
+            )
+            .clicked()
+            {
+                let _ = shell::open_url(GITHUB_REPO_URL);
             }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(egui::RichText::new(*name).color(p.text));
-                ui.add(egui::Label::new(egui::RichText::new(*desc).small().color(p.weak)).wrap());
-            });
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::RELOAD,
+                if checking {
+                    tr("检查中…", "Checking…")
+                } else {
+                    tr("检查更新", "Check for Updates")
+                },
+                tr(
+                    "连接 GitHub Releases 检查是否有新版本",
+                    "Check GitHub Releases for a newer version",
+                ),
+            )
+            .clicked()
+                && !checking
+            {
+                state.update_state = UpdateState::Checking(start_update_check());
+            }
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::FOLDER_OPEN,
+                tr("发布页", "Releases"),
+                GITHUB_RELEASES_URL,
+            )
+            .clicked()
+            {
+                let _ = shell::open_url(GITHUB_RELEASES_URL);
+            }
+            if subtle_pill_button(
+                ui,
+                &p,
+                icons::FILE_TEXT,
+                tr("问题反馈", "Issues"),
+                GITHUB_ISSUES_URL,
+            )
+            .clicked()
+            {
+                let _ = shell::open_url(GITHUB_ISSUES_URL);
+            }
+        });
+
+        match &state.update_state {
+            UpdateState::Idle => {}
+            UpdateState::Checking(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new(tr(
+                            "正在检查 GitHub 最新版本…",
+                            "Checking GitHub for the latest release…",
+                        ))
+                        .small()
+                        .color(p.weak),
+                    );
+                });
+            }
+            UpdateState::Done(UpdateResult::UpToDate(tag)) => {
+                ui.label(
+                    egui::RichText::new(if is_en() {
+                        format!("✓ You're up to date ({tag})")
+                    } else {
+                        format!("✓ 当前已是最新版本（{tag}）")
+                    })
+                    .small()
+                    .color(egui::Color32::from_rgb(16, 124, 65)),
+                );
+            }
+            UpdateState::Done(UpdateResult::Available { latest, url }) => {
+                let dl_url = url.clone();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(if is_en() {
+                            format!("New version available: {latest}")
+                        } else {
+                            format!("发现新版本：{latest}")
+                        })
+                        .small()
+                        .strong()
+                        .color(p.accent),
+                    );
+                    if subtle_pill_button(
+                        ui,
+                        &p,
+                        icons::SAVE,
+                        tr("前往下载", "Download"),
+                        &dl_url,
+                    )
+                    .clicked()
+                    {
+                        let _ = shell::open_url(&dl_url);
+                    }
+                });
+            }
+            UpdateState::Done(UpdateResult::Error(msg)) => {
+                ui.label(egui::RichText::new(msg).small().color(p.danger));
+            }
         }
+
+        row_divider(ui);
+
+        // 开源许可
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(icons::bold_text(tr("开源许可", "Open Source License"), 12.5, p.text));
+            hint(
+                ui,
+                tr(
+                    "本项目基于 Apache-2.0 许可协议开源（github.com/witlax/ClipPin）。",
+                    "Licensed under the Apache-2.0 License (github.com/witlax/ClipPin).",
+                ),
+            );
+            hint(
+                ui,
+                tr(
+                    "图标：Microsoft Fluent System Icons（MIT） · 离线 OCR：RapidOCR / PaddleOCR（Apache-2.0）。",
+                    "Icons: Microsoft Fluent System Icons (MIT) · Offline OCR: RapidOCR / PaddleOCR (Apache-2.0).",
+                ),
+            );
+        });
     });
 }
 
@@ -3419,6 +4183,18 @@ mod live_tests {
         let mut c = Config::default();
         c.jpg_quality = 250;
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn about_release_json_and_semver_comparison_work() {
+        let json = r#"{"tag_name": "v0.7.0", "html_url": "https://github.com/witlax/ClipPin/releases/tag/v0.7.0"}"#;
+        let (tag, url) = parse_release_json(json).expect("should parse release json");
+        assert_eq!(tag, "v0.7.0");
+        assert_eq!(url, "https://github.com/witlax/ClipPin/releases/tag/v0.7.0");
+        assert!(is_newer_version("0.6.0", "v0.7.0"));
+        assert!(is_newer_version("0.6.0", "v0.6.1"));
+        assert!(!is_newer_version("0.6.0", "v0.6.0"));
+        assert!(!is_newer_version("0.6.0", "v0.5.9"));
     }
 }
 

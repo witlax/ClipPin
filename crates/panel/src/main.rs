@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use clippin_core::db::Store;
+use clippin_core::i18n::{self, is_en, tr};
 use clippin_core::model::{ClipItem, ItemKind};
 use clippin_core::{config::Config, paths};
 use clippin_ui_kit::{action, ActionId, Metrics};
@@ -62,6 +63,7 @@ fn main() -> eframe::Result {
     let view_image_path = parse_arg_value("--view");
     // 配置以 daemon 生效值为准（附带修订号）；daemon 不在时退回本地文件。
     let (config, config_rev) = fetch_config_snapshot().unwrap_or_else(|| (Config::load(), 0));
+    i18n::set_lang_str(&config.language);
     let store = Store::open_readonly(&paths::db_path()).ok();
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -89,7 +91,7 @@ fn main() -> eframe::Result {
             .with_resizable(true);
     } else if view_image_path.is_some() {
         viewport = viewport
-            .with_title("ClipPin 图片预览")
+            .with_title(tr("ClipPin 图片预览", "ClipPin Image Viewer"))
             .with_inner_size([VIEWER_W, VIEWER_H])
             .with_position(centered(VIEWER_W, VIEWER_H))
             .with_resizable(true);
@@ -273,7 +275,10 @@ fn pick_save_path(src: &std::path::Path) -> Option<std::path::PathBuf> {
     for (i, c) in name.encode_utf16().take(buf.len() - 1).enumerate() {
         buf[i] = c;
     }
-    let filter: Vec<u16> = "PNG 图片\0*.png\0JPG 图片\0*.jpg;*.jpeg\0所有文件\0*.*\0"
+    let filter: Vec<u16> = tr(
+        "PNG 图片\0*.png\0JPG 图片\0*.jpg;*.jpeg\0所有文件\0*.*\0",
+        "PNG Image\0*.png\0JPG Image\0*.jpg;*.jpeg\0All Files\0*.*\0",
+    )
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -395,8 +400,8 @@ const LIST_FILTERS: [Filter; 5] = [
 impl Filter {
     fn label(self) -> &'static str {
         match self {
-            Filter::Emoji => "表情",
-            other => action(other.action_id()).zh,
+            Filter::Emoji => tr("表情", "Emoji"),
+            other => action(other.action_id()).label(is_en()),
         }
     }
 
@@ -512,11 +517,11 @@ impl ClearRange {
 
     fn label(self) -> &'static str {
         match self {
-            ClearRange::Hour => "最近 1 小时",
-            ClearRange::Day => "最近 24 小时",
-            ClearRange::Week => "最近 7 天",
-            ClearRange::Month => "最近 4 周",
-            ClearRange::All => "全部",
+            ClearRange::Hour => tr("最近 1 小时", "Last hour"),
+            ClearRange::Day => tr("最近 24 小时", "Last 24 hours"),
+            ClearRange::Week => tr("最近 7 天", "Last 7 days"),
+            ClearRange::Month => tr("最近 4 周", "Last 4 weeks"),
+            ClearRange::All => tr("全部", "All time"),
         }
     }
 
@@ -871,7 +876,13 @@ impl PanelApp {
                     ));
                 }
                 None => {
-                    st.load_err = Some("无法读取图片文件，可能已被删除或格式不受支持".to_owned());
+                    st.load_err = Some(
+                        tr(
+                            "无法读取图片文件，可能已被删除或格式不受支持",
+                            "Failed to read image file (deleted or unsupported format)",
+                        )
+                        .to_owned(),
+                    );
                 }
             }
         }
@@ -896,7 +907,7 @@ impl PanelApp {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 ui.horizontal(|ui| {
-                    ui.label(icons::bold_text("图片预览", 14.5, p.text));
+                    ui.label(icons::bold_text(tr("图片预览", "Image Viewer"), 14.5, p.text));
                     if st.nat_size.0 > 0 {
                         let meta = format!(
                             "{} × {} · {}",
@@ -907,14 +918,14 @@ impl PanelApp {
                         ui.label(egui::RichText::new(meta).size(12.0).color(p.weak));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icons::icon_button(ui, icons::X_LG, "关闭预览（Esc）").clicked() {
+                        if icons::icon_button(ui, icons::X_LG, tr("关闭预览（Esc）", "Close (Esc)")).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         if icons::text_button(
                             ui,
                             clippin_ui_kit::IconId::Ocr.code(),
                             "OCR",
-                            "识别图中文字",
+                            tr("识别图中文字", "Recognize text in image"),
                         )
                         .clicked()
                         {
@@ -923,19 +934,30 @@ impl PanelApp {
                         if icons::text_button(
                             ui,
                             clippin_ui_kit::IconId::PinWindow.code(),
-                            "贴图",
-                            "贴到桌面最上层",
+                            tr("贴图", "Pin"),
+                            tr("贴到桌面最上层", "Pin image on top of desktop"),
                         )
                         .clicked()
                         {
                             act = Some(Action::PinWindow(path_clone.clone()));
                         }
-                        if icons::text_button(ui, icons::SAVE, "保存", "另存为图片文件").clicked()
+                        if icons::text_button(
+                            ui,
+                            icons::SAVE,
+                            tr("保存", "Save"),
+                            tr("另存为图片文件", "Save image as file"),
+                        )
+                        .clicked()
                         {
                             act = Some(Action::SaveAs(path_clone.clone()));
                         }
-                        if icons::text_button(ui, icons::COPY, "复制", "复制原图到剪贴板")
-                            .clicked()
+                        if icons::text_button(
+                            ui,
+                            icons::COPY,
+                            tr("复制", "Copy"),
+                            tr("复制原图到剪贴板", "Copy original image to clipboard"),
+                        )
+                        .clicked()
                         {
                             if let Ok(raw) = std::fs::read(&path_clone) {
                                 if let Ok(img) = image::load_from_memory(&raw) {
@@ -950,7 +972,7 @@ impl PanelApp {
                                     )
                                     .is_ok()
                                     {
-                                        self.set_toast("已复制原图到剪贴板");
+                                        self.set_toast(tr("已复制原图到剪贴板", "Image copied to clipboard"));
                                     }
                                 }
                             }
@@ -968,15 +990,20 @@ impl PanelApp {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if icons::text_button(ui, icons::RELOAD, "适应窗口", "缩放至完整适配窗口")
-                        .clicked()
+                    if icons::text_button(
+                        ui,
+                        icons::RELOAD,
+                        tr("适应窗口", "Fit"),
+                        tr("缩放至完整适配窗口", "Fit image to window"),
+                    )
+                    .clicked()
                     {
                         st.fit = true;
                         st.pan = egui::Vec2::ZERO;
                     }
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("1:1 原尺寸").color(p.text))
+                            egui::Button::new(egui::RichText::new(tr("1:1 原尺寸", "1:1 Actual")).color(p.text))
                                 .fill(p.bg)
                                 .stroke(egui::Stroke::new(1.0, p.line))
                                 .corner_radius(6.0),
@@ -1024,7 +1051,13 @@ impl PanelApp {
                             .as_ref()
                             .filter(|(_, t)| std::time::Instant::now() < *t)
                             .map(|(s, _)| format!("✓ {s}"))
-                            .unwrap_or_else(|| "滚轮缩放 · 拖拽平移 · 双击切换 1:1 / 适应".to_owned());
+                            .unwrap_or_else(|| {
+                                tr(
+                                    "滚轮缩放 · 拖拽平移 · 双击切换 1:1 / 适应",
+                                    "Scroll to zoom · Drag to pan · Double-click 1:1 / Fit",
+                                )
+                                .to_owned()
+                            });
                         ui.label(egui::RichText::new(msg).size(11.5).color(p.weak));
                     });
                 });
@@ -1102,7 +1135,7 @@ impl PanelApp {
         match send_config_patch(&mut self.config_rev, patch) {
             Ok(()) => true,
             Err(err) => {
-                self.error = Some(format!("保存设置失败: {err}"));
+                self.error = Some(format!("{}: {err}", tr("保存设置失败", "Failed to save settings")));
                 false
             }
         }
@@ -1124,6 +1157,7 @@ impl PanelApp {
                 } else {
                     self.config = Config::load();
                 }
+                i18n::set_lang_str(&self.config.language);
                 // 让主题/字号重新按落盘的配置应用一次
                 self.look.clear();
                 self.window_dressed = false;
@@ -1148,8 +1182,9 @@ impl PanelApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        // 设置页只同步主题模式、强调色与字号；剪贴板纯色背景与不透明度仅作用于剪贴板及设置内实时预览卡片。
+        // 设置页只同步语言、主题模式、强调色与字号；剪贴板纯色背景与不透明度仅作用于剪贴板及设置内实时预览卡片。
         if let Some(state) = self.settings.as_ref() {
+            i18n::set_lang_str(&state.draft.language);
             let mut settings_cfg = state.draft.clone();
             settings_cfg.panel_bg_color.clear();
             let sig = look_signature(&settings_cfg);
@@ -1218,16 +1253,21 @@ impl PanelApp {
                         }
                     }
                     ui.add_space(4.0);
-                    ui.label(icons::bold_text("ClipPin 设置", 15.0, p.text));
+                    ui.label(icons::bold_text(tr("ClipPin 设置", "ClipPin Settings"), 15.0, p.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icons::icon_button(ui, icons::X_LG, "关闭设置（Esc）").clicked() {
+                        if icons::icon_button(ui, icons::X_LG, tr("关闭设置（Esc）", "Close Settings (Esc)")).clicked() {
                             if let Some(state) = self.settings.as_mut() {
                                 settings::flush_before_close(state);
                             }
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        if icons::text_button(ui, icons::ARROW_LEFT, "返回历史", "回到剪贴板历史")
-                            .clicked()
+                        if icons::text_button(
+                            ui,
+                            icons::ARROW_LEFT,
+                            tr("返回历史", "History"),
+                            tr("回到剪贴板历史", "Back to clipboard history"),
+                        )
+                        .clicked()
                         {
                             self.toggle_view();
                         }
@@ -1265,9 +1305,12 @@ impl PanelApp {
                         ui.label(icons::colored_job(icon, &text, 12.0, color));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
-                                egui::RichText::new("改动即时生效，无需保存")
-                                    .small()
-                                    .color(ui.visuals().weak_text_color()),
+                                egui::RichText::new(tr(
+                                    "改动即时生效，无需保存",
+                                    "Changes apply automatically",
+                                ))
+                                .small()
+                                .color(ui.visuals().weak_text_color()),
                             );
                         });
                     });
@@ -1294,7 +1337,7 @@ impl PanelApp {
 
     fn refresh(&mut self) {
         let Some(store) = self.store.as_ref() else {
-            self.error = Some("打不开数据库，先启动 daemon".to_owned());
+            self.error = Some(tr("打不开数据库，先启动 daemon", "Cannot open database; start ClipPin daemon first").to_owned());
             return;
         };
         // 类型/置顶过滤下推到 SQL，再分页取，避免“先取最新 300 条再在内存里筛”。
@@ -1319,7 +1362,7 @@ impl PanelApp {
                 self.error = None;
             }
             Err(err) => {
-                self.error = Some(format!("查询失败: {err}"));
+                self.error = Some(format!("{}: {err}", tr("查询失败", "Query failed")));
             }
         }
         // 从数据库独立统计每日图片顺序编号，保证筛选或搜索时「截图1、截图2」编号稳定不变
@@ -1361,7 +1404,7 @@ impl PanelApp {
                 self.apply_filter();
             }
             Err(err) => {
-                self.error = Some(format!("查询失败: {err}"));
+                self.error = Some(format!("{}: {err}", tr("查询失败", "Query failed")));
             }
         }
     }
@@ -1471,10 +1514,10 @@ impl PanelApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             paste::PasteOutcome::CopiedOnly => {
-                self.set_toast("已复制，请手动粘贴");
+                self.set_toast(tr("已复制，请手动粘贴", "Copied; paste manually"));
             }
             paste::PasteOutcome::Failed(err) => {
-                self.error = Some(format!("写入剪贴板失败: {err}"));
+                self.error = Some(format!("{}: {err}", tr("写入剪贴板失败", "Clipboard write failed")));
             }
         }
     }
@@ -1482,17 +1525,17 @@ impl PanelApp {
     /// 图片条目的「识别文字」：把历史图库里的图片交给独立 OCR 窗口（只读路径）。
     fn open_ocr(&mut self, path: &str) {
         if path.trim().is_empty() {
-            self.error = Some("图片路径丢失".to_owned());
+            self.error = Some(tr("图片路径丢失", "Image path missing").to_owned());
             return;
         }
         let exe = clippin_core::paths::sibling_exe("clippin-ocr");
         if !exe.exists() {
-            self.error = Some("找不到 clippin-ocr.exe".to_owned());
+            self.error = Some(tr("找不到 clippin-ocr.exe", "clippin-ocr.exe not found").to_owned());
             return;
         }
         match std::process::Command::new(exe).arg(path).spawn() {
-            Ok(_) => self.set_toast("已打开文字识别"),
-            Err(err) => self.error = Some(format!("打开识别窗口失败: {err}")),
+            Ok(_) => self.set_toast(tr("已打开文字识别", "Opened OCR")),
+            Err(err) => self.error = Some(format!("{}: {err}", tr("打开识别窗口失败", "Failed to open OCR"))),
         }
     }
 
@@ -1517,8 +1560,8 @@ impl PanelApp {
                 .map_err(|e| e.to_string())
         };
         match result {
-            Ok(()) => self.set_toast("已另存为文件"),
-            Err(err) => self.error = Some(format!("另存为失败: {err}")),
+            Ok(()) => self.set_toast(tr("已另存为文件", "Saved image")),
+            Err(err) => self.error = Some(format!("{}: {err}", tr("另存为失败", "Save As failed"))),
         }
     }
 
@@ -1528,9 +1571,9 @@ impl PanelApp {
         match clippin_core::emoji::import_path(std::path::Path::new(path), max) {
             Ok(_) => {
                 self.emoji_items = clippin_core::emoji::list();
-                self.set_toast("已收藏到表情包");
+                self.set_toast(tr("已收藏到表情包", "Saved to Emoji Pack"));
             }
-            Err(err) => self.error = Some(format!("收藏失败: {err}")),
+            Err(err) => self.error = Some(format!("{}: {err}", tr("收藏失败", "Save failed"))),
         }
     }
 
@@ -1541,13 +1584,13 @@ impl PanelApp {
         let mut focus = paste::SystemFocus;
         match paste::paste_emoji(&mut writer, &mut focus, target, content) {
             paste::PasteOutcome::Pasted => {
-                self.set_toast("已粘贴表情");
+                self.set_toast(tr("已粘贴表情", "Emoji pasted"));
             }
             paste::PasteOutcome::CopiedOnly => {
-                self.set_toast("已复制表情，请手动粘贴");
+                self.set_toast(tr("已复制表情，请手动粘贴", "Emoji copied; paste manually"));
             }
             paste::PasteOutcome::Failed(err) => {
-                self.error = Some(format!("粘贴表情失败: {err}"));
+                self.error = Some(format!("{}: {err}", tr("粘贴表情失败", "Paste emoji failed")));
             }
         }
     }
@@ -1557,16 +1600,16 @@ impl PanelApp {
             Action::Pin(id) => match ipc_mut(clippin_core::ipc::Request::TogglePin(id)) {
                 Ok(()) => {
                     self.refresh();
-                    self.set_toast("置顶状态已更新");
+                    self.set_toast(tr("置顶状态已更新", "Pin state updated"));
                 }
-                Err(err) => self.error = Some(format!("置顶失败: {err}")),
+                Err(err) => self.error = Some(format!("{}: {err}", tr("置顶失败", "Pin failed"))),
             },
             Action::Delete(id) => match ipc_mut(clippin_core::ipc::Request::Delete(id)) {
                 Ok(()) => {
                     self.refresh();
-                    self.set_toast("已删除");
+                    self.set_toast(tr("已删除", "Deleted"));
                 }
-                Err(err) => self.error = Some(format!("删除失败: {err}")),
+                Err(err) => self.error = Some(format!("{}: {err}", tr("删除失败", "Delete failed"))),
             },
             Action::Paste(index) => self.paste(index, ctx),
             Action::Copy(index) => self.copy_only(index),
@@ -1585,9 +1628,13 @@ impl PanelApp {
                     Ok(()) => {
                         self.picked.clear();
                         self.refresh();
-                        self.set_toast(format!("已删除 {} 条", ids.len()));
+                        self.set_toast(if is_en() {
+                            format!("Deleted {} items", ids.len())
+                        } else {
+                            format!("已删除 {} 条", ids.len())
+                        });
                     }
-                    Err(err) => self.error = Some(format!("批量删除失败: {err}")),
+                    Err(err) => self.error = Some(format!("{}: {err}", tr("批量删除失败", "Batch delete failed"))),
                 }
             }
         }
@@ -1596,7 +1643,7 @@ impl PanelApp {
     /// 独立进程打开交互式图片预览窗口（不随剪贴板面板关闭，支持缩放/拖动/复制/保存/贴图/OCR）。
     fn spawn_image_viewer(&mut self, path: &str) {
         if path.trim().is_empty() {
-            self.error = Some("图片路径丢失".to_owned());
+            self.error = Some(tr("图片路径丢失", "Image path missing").to_owned());
             return;
         }
         if let Ok(exe) = std::env::current_exe() {
@@ -1605,8 +1652,8 @@ impl PanelApp {
                 .arg(path)
                 .spawn()
             {
-                Ok(_) => self.set_toast("已打开图片预览窗口"),
-                Err(err) => self.error = Some(format!("打开看图窗口失败: {err}")),
+                Ok(_) => self.set_toast(tr("已打开图片预览窗口", "Opened image viewer")),
+                Err(err) => self.error = Some(format!("{}: {err}", tr("打开看图窗口失败", "Failed to open viewer"))),
             }
         }
     }
@@ -1615,15 +1662,15 @@ impl PanelApp {
     fn open_pin_window(&mut self, path: &str, ctx: &egui::Context) {
         let exe = clippin_core::paths::sibling_exe("clippin-pin");
         if !exe.exists() {
-            self.error = Some("找不到 clippin-pin.exe".to_owned());
+            self.error = Some(tr("找不到 clippin-pin.exe", "clippin-pin.exe not found").to_owned());
             return;
         }
         match std::process::Command::new(exe).arg(path).spawn() {
             Ok(_) => {
-                self.set_toast("已贴到屏幕");
+                self.set_toast(tr("已贴到屏幕", "Pinned to screen"));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Err(err) => self.error = Some(format!("贴图启动失败: {err}")),
+            Err(err) => self.error = Some(format!("{}: {err}", tr("贴图启动失败", "Failed to launch pin"))),
         }
     }
 
@@ -1636,8 +1683,10 @@ impl PanelApp {
         let mut writer = paste::SystemClipboard;
         let mut echo = paste::SystemEcho;
         match paste::copy_item(&mut writer, &mut echo, &item) {
-            paste::CopyOutcome::Copied => self.set_toast("已复制到剪贴板"),
-            paste::CopyOutcome::Failed(err) => self.error = Some(format!("写入剪贴板失败: {err}")),
+            paste::CopyOutcome::Copied => self.set_toast(tr("已复制到剪贴板", "Copied to clipboard")),
+            paste::CopyOutcome::Failed(err) => {
+                self.error = Some(format!("{}: {err}", tr("写入剪贴板失败", "Clipboard write failed")));
+            }
         }
     }
 
@@ -1650,8 +1699,10 @@ impl PanelApp {
         let mut writer = paste::SystemClipboard;
         let mut echo = paste::SystemEcho;
         match paste::copy_path_item(&mut writer, &mut echo, &item) {
-            paste::CopyOutcome::Copied => self.set_toast("已复制路径"),
-            paste::CopyOutcome::Failed(err) => self.error = Some(format!("复制路径失败: {err}")),
+            paste::CopyOutcome::Copied => self.set_toast(tr("已复制路径", "Path copied")),
+            paste::CopyOutcome::Failed(err) => {
+                self.error = Some(format!("{}: {err}", tr("复制路径失败", "Failed to copy path")));
+            }
         }
     }
 }
@@ -2012,7 +2063,11 @@ impl eframe::App for PanelApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
-                        let more = icons::icon_button(ui, icons::THREE_DOTS, "更多操作与设置（Ctrl+,）");
+                        let more = icons::icon_button(
+                            ui,
+                            icons::THREE_DOTS,
+                            tr("更多操作与设置（Ctrl+,）", "More & Settings (Ctrl+,)"),
+                        );
                         if more.clicked() {
                             let x = (more.rect.right() - MENU_W - 12.0).max(10.0);
                             self.menu_at = Some(egui::pos2(x, more.rect.bottom() + 4.0));
@@ -2021,7 +2076,7 @@ impl eframe::App for PanelApp {
                         if icons::icon_button(
                             ui,
                             clippin_ui_kit::IconId::PinWindow.code(),
-                            "贴图到屏幕（Ctrl+T）",
+                            tr("贴图到屏幕（Ctrl+T）", "Pin Clipboard to Screen (Ctrl+T)"),
                         )
                         .clicked()
                         {
@@ -2030,7 +2085,13 @@ impl eframe::App for PanelApp {
                             );
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        if icons::icon_button(ui, icons::CROP, "开始区域截图（F2）").clicked() {
+                        if icons::icon_button(
+                            ui,
+                            icons::CROP,
+                            tr("开始区域截图（F2）", "Capture Screenshot (F2)"),
+                        )
+                        .clicked()
+                        {
                             let _ = clippin_core::ipc::call(&clippin_core::ipc::Request::StartCapture);
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
@@ -2041,9 +2102,9 @@ impl eframe::App for PanelApp {
                             icons::SEARCH
                         };
                         let search_tip = if self.search_open {
-                            "收起搜索（Esc）"
+                            tr("收起搜索（Esc）", "Close Search (Esc)")
                         } else {
-                            "搜索历史（/ 或 Ctrl+F）"
+                            tr("搜索历史（/ 或 Ctrl+F）", "Search History (/ or Ctrl+F)")
                         };
                         if icons::icon_button(ui, search_icon, search_tip).clicked() {
                             self.search_open = !self.search_open;
@@ -2207,7 +2268,10 @@ impl eframe::App for PanelApp {
                             if active || hot { p.accent } else { p.weak },
                         );
                         if resp
-                            .on_hover_text("表情与收藏图库（Tab 可循环切换）")
+                            .on_hover_text(tr(
+                                "表情与收藏图库（Tab 可循环切换）",
+                                "Emoji & Stickers (cycle with Tab)",
+                            ))
                             .clicked()
                         {
                             self.filter = if active { Filter::All } else { Filter::Emoji };
@@ -2250,7 +2314,10 @@ impl eframe::App for PanelApp {
                                         .frame(egui::Frame::NONE)
                                         .desired_width(w)
                                         .font(egui::FontId::proportional(13.0))
-                                        .hint_text("搜索文字、路径或拼音首字母…"),
+                                        .hint_text(tr(
+                                            "搜索文字、路径或拼音首字母…",
+                                            "Search text, paths or initials…",
+                                        )),
                                 );
                                 if self.focus_search && search_want {
                                     response.request_focus();
@@ -2276,7 +2343,7 @@ impl eframe::App for PanelApp {
                                         icons::font(12.0),
                                         if cresp.hovered() { p.accent } else { p.weak },
                                     );
-                                    if cresp.on_hover_text("清空搜索").clicked() {
+                                    if cresp.on_hover_text(tr("清空搜索", "Clear search")).clicked() {
                                         self.query.clear();
                                         self.selected = 0;
                                         self.refresh();
@@ -2368,11 +2435,14 @@ impl eframe::App for PanelApp {
                     }
                 } else {
                     let left_txt = if self.filter == Filter::Emoji {
-                        "方向键 选 · Space 切组 · Tab 返回"
+                        tr(
+                            "方向键 选 · Space 切组 · Tab 返回",
+                            "Arrows · Space Switch · Tab Back",
+                        )
                     } else if compact_footer {
-                        "↑↓ · Tab · / 搜索"
+                        tr("↑↓ · Tab · / 搜索", "↑↓ · Tab · / Find")
                     } else {
-                        "↑↓ 选 · Tab 切类 · / 搜索"
+                        tr("↑↓ 选 · Tab 切类 · / 搜索", "↑↓ Select · Tab Filter · / Search")
                     };
                     painter.text(
                         egui::pos2(rect.left(), cy),
@@ -2382,10 +2452,34 @@ impl eframe::App for PanelApp {
                         p.weak,
                     );
                     let right_txt = match self.config.preview_trigger.as_str() {
-                        "off" => format!("{paste_key} 粘贴 · 1-9 快贴"),
-                        "space" => format!("Space 预览 · {paste_key} 粘贴"),
-                        "hover" => format!("悬停预览 · {paste_key} 粘贴"),
-                        _ => format!("Alt/Space 预览 · {paste_key} 粘贴"),
+                        "off" => {
+                            if is_en() {
+                                format!("{paste_key} Paste · 1-9 Quick")
+                            } else {
+                                format!("{paste_key} 粘贴 · 1-9 快贴")
+                            }
+                        }
+                        "space" => {
+                            if is_en() {
+                                format!("Space Preview · {paste_key} Paste")
+                            } else {
+                                format!("Space 预览 · {paste_key} 粘贴")
+                            }
+                        }
+                        "hover" => {
+                            if is_en() {
+                                format!("Hover Preview · {paste_key} Paste")
+                            } else {
+                                format!("悬停预览 · {paste_key} 粘贴")
+                            }
+                        }
+                        _ => {
+                            if is_en() {
+                                format!("Alt/Space Preview · {paste_key} Paste")
+                            } else {
+                                format!("Alt/Space 预览 · {paste_key} 粘贴")
+                            }
+                        }
                     };
                     painter.text(
                         egui::pos2(rect.right(), cy),
@@ -2410,30 +2504,43 @@ impl eframe::App for PanelApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new(format!("已选 {count} 条"))
-                                .small()
-                                .color(p.accent),
+                            egui::RichText::new(if is_en() {
+                                format!("{count} selected")
+                            } else {
+                                format!("已选 {count} 条")
+                            })
+                            .small()
+                            .color(p.accent),
                         );
                         if icons::text_button(
                             ui,
                             icons::TRASH,
-                            "删除选中",
-                            "把选中的这几条一起删掉",
+                            tr("删除选中", "Delete"),
+                            tr("把选中的这几条一起删掉", "Delete selected items"),
                         )
                         .clicked()
                         {
                             action =
                                 Some(Action::DeleteMany(self.picked.iter().copied().collect()));
                         }
-                        if icons::text_button(ui, icons::X_LG, "取消选择", "清空多选").clicked()
+                        if icons::text_button(
+                            ui,
+                            icons::X_LG,
+                            tr("取消选择", "Clear"),
+                            tr("清空多选", "Clear selection"),
+                        )
+                        .clicked()
                         {
                             self.picked.clear();
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
-                                egui::RichText::new("Ctrl 点选 · Shift 连选")
-                                    .small()
-                                    .color(p.weak),
+                                egui::RichText::new(tr(
+                                    "Ctrl 点选 · Shift 连选",
+                                    "Ctrl Toggle · Shift Range",
+                                ))
+                                .small()
+                                .color(p.weak),
                             );
                         });
                     });
@@ -2482,22 +2589,33 @@ impl eframe::App for PanelApp {
                         );
                         ui.add_space(10.0);
                         let title = if self.query.is_empty() {
-                            "还没有剪贴板记录"
+                            tr("还没有剪贴板记录", "No clipboard history yet")
                         } else {
-                            "没有找到匹配的记录"
+                            tr("没有找到匹配的记录", "No matching items found")
                         };
                         ui.label(icons::bold_text(title, 13.5, p.text));
                         ui.add_space(3.0);
                         let sub = if self.query.is_empty() {
-                            "复制文字、图片或截图后会自动出现在这里"
+                            tr(
+                                "复制文字、图片或截图后会自动出现在这里",
+                                "Copied text, images, and screenshots will appear here",
+                            )
                         } else {
-                            "试试更短的关键词或切换上方分类筛选"
+                            tr(
+                                "试试更短的关键词或切换上方分类筛选",
+                                "Try a shorter keyword or switch the filter above",
+                            )
                         };
                         ui.label(egui::RichText::new(sub).size(12.0).color(p.weak));
                         if self.query.is_empty() {
                             ui.add_space(12.0);
-                            if icons::text_button(ui, icons::CROP, "立即截图", "启动区域截图")
-                                .clicked()
+                            if icons::text_button(
+                                ui,
+                                icons::CROP,
+                                tr("立即截图", "Capture Now"),
+                                tr("启动区域截图", "Start region screenshot"),
+                            )
+                            .clicked()
                             {
                                 let _ = clippin_core::ipc::call(
                                     &clippin_core::ipc::Request::StartCapture,
@@ -2606,7 +2724,7 @@ impl eframe::App for PanelApp {
                         .inner_margin(egui::Margin::symmetric(6, 6))
                         .show(ui, |ui| {
                             ui.set_width(MENU_W);
-                            if menu_row(ui, icons::CROP, "开始截图") {
+                            if menu_row(ui, icons::CROP, tr("开始截图", "Capture Screenshot")) {
                                 let _ = clippin_core::ipc::call(&clippin_core::ipc::Request::StartCapture);
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 close = true;
@@ -2614,45 +2732,45 @@ impl eframe::App for PanelApp {
                             if menu_row(
                                 ui,
                                 clippin_ui_kit::IconId::PinWindow.code(),
-                                "贴图（当前剪贴板）",
+                                tr("贴图（当前剪贴板）", "Pin Clipboard"),
                             ) {
                                 let _ =
                                     clippin_core::ipc::call(&clippin_core::ipc::Request::PinClipboard);
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 close = true;
                             }
-                            if menu_row(ui, icons::UNDO, "恢复上次贴图") {
+                            if menu_row(ui, icons::UNDO, tr("恢复上次贴图", "Restore Last Pin")) {
                                 let _ =
                                     clippin_core::ipc::call(&clippin_core::ipc::Request::RestoreLastPin);
                                 close = true;
                             }
                             ui.separator();
-                            if menu_row(ui, icons::GEAR, "设置…") {
+                            if menu_row(ui, icons::GEAR, tr("设置…", "Settings…")) {
                                 open_settings = true;
                                 close = true;
                             }
-                            if menu_row(ui, icons::TRASH, "清除记录…") {
+                            if menu_row(ui, icons::TRASH, tr("清除记录…", "Clear History…")) {
                                 self.clear_open = true;
                                 self.clear_armed = None;
                                 close = true;
                             }
-                            if menu_row(ui, icons::TRASH, "清空未收藏") {
+                            if menu_row(ui, icons::TRASH, tr("清空未收藏", "Clear Unpinned")) {
                                 let _ =
                                     clippin_core::ipc::call(&clippin_core::ipc::Request::ClearUnpinned);
-                                self.set_toast("已清空未收藏");
+                                self.set_toast(tr("已清空未收藏", "Unpinned items cleared"));
                                 self.refresh();
                                 close = true;
                             }
-                            if menu_row(ui, icons::FOLDER_OPEN, "打开数据目录") {
+                            if menu_row(ui, icons::FOLDER_OPEN, tr("打开数据目录", "Open Data Folder")) {
                                 let _ = clippin_core::shell::open_path(&clippin_core::paths::data_dir());
                                 close = true;
                             }
-                            if menu_row(ui, icons::RELOAD, "重新载入") {
+                            if menu_row(ui, icons::RELOAD, tr("重新载入", "Reload")) {
                                 self.refresh();
                                 close = true;
                             }
                             ui.separator();
-                            if menu_row(ui, icons::POWER, "退出 ClipPin") {
+                            if menu_row(ui, icons::POWER, tr("退出 ClipPin", "Quit ClipPin")) {
                                 let _ = clippin_core::ipc::call(&clippin_core::ipc::Request::Shutdown);
                                 close = true;
                             }
@@ -2843,6 +2961,8 @@ fn card_detail(item: &ClipItem) -> String {
             let chars = item.text.as_deref().map(|t| t.chars().count()).unwrap_or(0);
             if chars == 0 {
                 item.kind.label().to_owned()
+            } else if is_en() {
+                format!("{} · {chars} chars", item.kind.label())
             } else {
                 format!("{} · {chars} 字符", item.kind.label())
             }
@@ -2853,7 +2973,13 @@ fn card_detail(item: &ClipItem) -> String {
             if chars == 0 {
                 String::new()
             } else if lines > 1 {
-                format!("{chars} 字符 · {lines} 行")
+                if is_en() {
+                    format!("{chars} chars · {lines} lines")
+                } else {
+                    format!("{chars} 字符 · {lines} 行")
+                }
+            } else if is_en() {
+                format!("{chars} chars")
             } else {
                 format!("{chars} 字符")
             }
@@ -3193,13 +3319,13 @@ impl PanelApp {
                     _ => action(*aid).icon,
                 };
                 let tip = match act {
-                    RowAction::Pin if pinned => "取消置顶（Ctrl+P）",
-                    RowAction::Pin => "置顶条目（Ctrl+P）",
-                    RowAction::ViewImage => "查看大图（打开独立预览界面）",
-                    RowAction::More => "更多操作",
-                    RowAction::Ocr => "识别文字（Ctrl+O）",
-                    RowAction::Copy => "复制（Ctrl+C）",
-                    RowAction::Paste => "粘贴（Enter）",
+                    RowAction::Pin if pinned => tr("取消置顶（Ctrl+P）", "Unpin (Ctrl+P)"),
+                    RowAction::Pin => tr("置顶条目（Ctrl+P）", "Pin (Ctrl+P)"),
+                    RowAction::ViewImage => tr("查看大图（打开独立预览界面）", "View Image"),
+                    RowAction::More => tr("更多操作", "More"),
+                    RowAction::Ocr => tr("识别文字（Ctrl+O）", "OCR Text (Ctrl+O)"),
+                    RowAction::Copy => tr("复制（Ctrl+C）", "Copy (Ctrl+C)"),
+                    RowAction::Paste => tr("粘贴（Enter）", "Paste (Enter)"),
                 };
                 let resp = ui
                     .interact(
@@ -3280,7 +3406,11 @@ impl PanelApp {
                 let total_chars = full.chars().count();
                 let snippet: String = full.chars().take(1000).collect();
                 let tip_body = if total_chars > 1000 {
-                    format!("{snippet}…\n（共 {total_chars} 字符）")
+                    if is_en() {
+                        format!("{snippet}…\n({total_chars} chars total)")
+                    } else {
+                        format!("{snippet}…\n（共 {total_chars} 字符）")
+                    }
                 } else {
                     snippet
                 };
@@ -3671,7 +3801,7 @@ impl PanelApp {
             .unwrap_or_else(|| item.preview.clone());
 
         let builder = egui::ViewportBuilder::default()
-            .with_title("ClipPin 预览")
+            .with_title(tr("ClipPin 预览", "ClipPin Preview"))
             .with_decorations(false)
             .with_always_on_top()
             .with_active(false)
@@ -3735,7 +3865,11 @@ impl PanelApp {
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(if truncated {
-                                                format!("{shown}\n\n…（共 {} 字符）", full_text.chars().count())
+                                                if is_en() {
+                                                    format!("{shown}\n\n…({} chars total)", full_text.chars().count())
+                                                } else {
+                                                    format!("{shown}\n\n…（共 {} 字符）", full_text.chars().count())
+                                                }
                                             } else {
                                                 shown
                                             })
@@ -3807,28 +3941,35 @@ impl PanelApp {
                         ui.vertical(|ui| {
                             ui.label(icons::colored_job(
                                 icons::TRASH,
-                                "清除剪贴板记录",
+                                tr("清除剪贴板记录", "Clear Clipboard History"),
                                 16.0,
                                 p.text,
                             ));
                             ui.add_space(3.0);
                             ui.label(
-                                egui::RichText::new("选一个时间段，这个范围内的记录会被删掉。")
-                                    .small()
-                                    .color(p.weak),
+                                egui::RichText::new(tr(
+                                    "选一个时间段，这个范围内的记录会被删掉。",
+                                    "Choose a time range to delete matching history items.",
+                                ))
+                                .small()
+                                .color(p.weak),
                             );
                             ui.add_space(10.0);
                             for r in ClearRange::ALL {
                                 ui.selectable_value(&mut range, r, r.label());
                             }
                             ui.add_space(8.0);
-                            ui.checkbox(&mut keep, "保留置顶项");
+                            ui.checkbox(&mut keep, tr("保留置顶项", "Keep pinned items"));
                             ui.add_space(6.0);
                             let danger = egui::Color32::from_rgb(176, 44, 44);
                             ui.label(
-                                egui::RichText::new(format!("将删除 {count} 条记录"))
-                                    .small()
-                                    .color(if count > 0 { p.text } else { p.weak }),
+                                egui::RichText::new(if is_en() {
+                                    format!("{count} items will be deleted")
+                                } else {
+                                    format!("将删除 {count} 条记录")
+                                })
+                                .small()
+                                .color(if count > 0 { p.text } else { p.weak }),
                             );
                             if keep != self.clear_keep_pinned {
                                 // 勾选变了，计数需要按新口径重算，下一帧再画
@@ -3836,8 +3977,13 @@ impl PanelApp {
                             }
                             ui.add_space(10.0);
                             ui.horizontal(|ui| {
-                                if icons::text_button(ui, icons::X_LG, "取消", "什么都不做")
-                                    .clicked()
+                                if icons::text_button(
+                                    ui,
+                                    icons::X_LG,
+                                    tr("取消", "Cancel"),
+                                    tr("什么都不做", "Cancel"),
+                                )
+                                .clicked()
                                 {
                                     cancel = true;
                                 }
@@ -3847,9 +3993,9 @@ impl PanelApp {
                                         let armed_now =
                                             armed.is_some_and(|t| std::time::Instant::now() < t);
                                         let label = if armed_now {
-                                            "再点一次，确认清除"
+                                            tr("再点一次，确认清除", "Click again to confirm")
                                         } else {
-                                            "清除"
+                                            tr("清除", "Clear")
                                         };
                                         let button = egui::Button::new(icons::colored_job(
                                             if armed_now { icons::WARN } else { icons::TRASH },
@@ -3910,9 +4056,9 @@ impl PanelApp {
                 Ok(()) => {
                     self.picked.clear();
                     self.refresh();
-                    self.set_toast("已清除所选时间段记录");
+                    self.set_toast(tr("已清除所选时间段记录", "Cleared selected history"));
                 }
-                Err(err) => self.error = Some(format!("清除失败: {err}")),
+                Err(err) => self.error = Some(format!("{}: {err}", tr("清除失败", "Clear failed"))),
             }
             self.clear_open = false;
             self.clear_armed = None;
@@ -4255,7 +4401,13 @@ pub(crate) fn row_texts_with_fields(
             "daily_seq" => {
                 let n = daily_num.unwrap_or(1);
                 if is_today {
-                    Some(format!("截图{n}"))
+                    Some(if is_en() {
+                        format!("Shot {n}")
+                    } else {
+                        format!("截图{n}")
+                    })
+                } else if is_en() {
+                    Some(format!("{:02}-{:02} Shot {n}", p.month, p.day))
                 } else {
                     Some(format!("{:02}-{:02} 截图{n}", p.month, p.day))
                 }
@@ -4274,7 +4426,7 @@ pub(crate) fn row_texts_with_fields(
         }
     }
     if chosen.is_empty() {
-        chosen.push("区域截图".to_owned());
+        chosen.push(tr("区域截图", "Screenshot").to_owned());
         chosen.push(clock);
     }
 
@@ -4394,58 +4546,62 @@ fn row_menu_items(
 ) -> Option<RowClick> {
     ui.set_width(MENU_W);
     let mut picked = None;
-    if menu_row(ui, icons::CLIPBOARD, "粘贴") {
+    if menu_row(ui, icons::CLIPBOARD, tr("粘贴", "Paste")) {
         picked = Some(RowClick::Paste);
         ui.close();
     }
-    if menu_row(ui, icons::COPY, "复制") {
+    if menu_row(ui, icons::COPY, tr("复制", "Copy")) {
         picked = Some(RowClick::Copy);
         ui.close();
     }
-    if kind == ItemKind::Files && menu_row(ui, icons::FOLDER, "复制路径") {
+    if kind == ItemKind::Files && menu_row(ui, icons::FOLDER, tr("复制路径", "Copy Path")) {
         picked = Some(RowClick::CopyPath);
         ui.close();
     }
     // 图片专属：查看大图 / 贴到屏幕 / 另存为 / 识别文字 / 收藏到表情包
     if kind == ItemKind::Image {
         if let Some(path) = blob_path.filter(|p| !p.is_empty()) {
-            if menu_row(ui, icons::IMAGE, "查看大图（预览窗口）") {
+            if menu_row(ui, icons::IMAGE, tr("查看大图（预览窗口）", "View Image")) {
                 picked = Some(RowClick::ViewImage(path.to_owned()));
                 ui.close();
             }
             if menu_row(
                 ui,
                 clippin_ui_kit::IconId::PinWindow.code(),
-                "贴到屏幕（贴图）",
+                tr("贴到屏幕（贴图）", "Pin to Screen"),
             ) {
                 picked = Some(RowClick::PinWindow(path.to_owned()));
                 ui.close();
             }
-            if menu_row(ui, icons::SAVE, "另存为…") {
+            if menu_row(ui, icons::SAVE, tr("另存为…", "Save As…")) {
                 picked = Some(RowClick::SaveAs(path.to_owned()));
                 ui.close();
             }
-            if menu_row(ui, clippin_ui_kit::IconId::Ocr.code(), "识别文字（OCR）") {
+            if menu_row(ui, clippin_ui_kit::IconId::Ocr.code(), tr("识别文字（OCR）", "OCR Text")) {
                 picked = Some(RowClick::Ocr(path.to_owned()));
                 ui.close();
             }
-            if menu_row(ui, icons::COLLECTION, "收藏到表情包") {
+            if menu_row(ui, icons::COLLECTION, tr("收藏到表情包", "Save to Emoji Pack")) {
                 picked = Some(RowClick::CollectEmoji(path.to_owned()));
                 ui.close();
             }
         }
     }
-    let pin_text = if pinned { "取消置顶" } else { "置顶" };
+    let pin_text = if pinned {
+        tr("取消置顶", "Unpin")
+    } else {
+        tr("置顶", "Pin")
+    };
     if menu_row(ui, icons::PIN, pin_text) {
         picked = Some(RowClick::Pin(id));
         ui.close();
     }
-    if menu_row(ui, icons::TRASH, "删除") {
+    if menu_row(ui, icons::TRASH, tr("删除", "Delete")) {
         picked = Some(RowClick::Delete(id));
         ui.close();
     }
     ui.separator();
-    if menu_row(ui, icons::GEAR, "设置…") {
+    if menu_row(ui, icons::GEAR, tr("设置…", "Settings…")) {
         picked = Some(RowClick::Settings);
         ui.close();
     }
@@ -4550,7 +4706,17 @@ fn thumb_bytes(blob: &str) -> Option<Vec<u8>> {
 
 fn ago(ts: i64) -> String {
     let delta = clippin_core::db::now_ts() - ts;
-    if delta < 60 {
+    if is_en() {
+        if delta < 60 {
+            "Just now".to_owned()
+        } else if delta < 3600 {
+            format!("{}m ago", delta / 60)
+        } else if delta < 86_400 {
+            format!("{}h ago", delta / 3600)
+        } else {
+            format!("{}d ago", delta / 86_400)
+        }
+    } else if delta < 60 {
         "刚刚".to_owned()
     } else if delta < 3600 {
         format!("{} 分钟前", delta / 60)
@@ -4692,9 +4858,13 @@ impl PanelApp {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(
-                    self.emoji_msg
-                        .clone()
-                        .unwrap_or_else(|| format!("内置 {} 个表情，双击/回车粘贴", BUILTIN_EMOJI.len())),
+                    self.emoji_msg.clone().unwrap_or_else(|| {
+                        if is_en() {
+                            format!("{} built-in emoji · Double-click / Enter to paste", BUILTIN_EMOJI.len())
+                        } else {
+                            format!("内置 {} 个表情，双击/回车粘贴", BUILTIN_EMOJI.len())
+                        }
+                    }),
                 )
                 .size(11.5)
                 .color(dim),
@@ -4726,7 +4896,10 @@ impl PanelApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.spacing_mut().button_padding = egui::vec2(10.0, 0.0);
-            for (tab, name) in [(0u8, "内置表情"), (1u8, "收藏表情")] {
+            for (tab, name) in [
+                (0u8, tr("内置表情", "Emoji")),
+                (1u8, tr("收藏表情", "Saved")),
+            ] {
                 let on = self.emoji_tab == tab;
                 let label = if on {
                     icons::bold_text(name, 12.5, accent)
@@ -4748,24 +4921,37 @@ impl PanelApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::icon_button(ui, icons::FOLDER, "打开表情包目录").clicked() {
+                if icons::icon_button(ui, icons::FOLDER, tr("打开表情包目录", "Open Emoji Folder")).clicked() {
                     let _ = clippin_core::shell::open_path(&clippin_core::emoji::dir());
                 }
-                if icons::icon_button(ui, icons::IMAGE, "导入文件夹").clicked() {
+                if icons::icon_button(ui, icons::IMAGE, tr("导入文件夹", "Import Folder")).clicked() {
                     let hwnd = clippin_core::shell::foreground_window();
-                    if let Some(dir) = clippin_core::shell::pick_folder(hwnd, "选择表情包文件夹")
-                    {
+                    if let Some(dir) = clippin_core::shell::pick_folder(
+                        hwnd,
+                        tr("选择表情包文件夹", "Select Emoji Folder"),
+                    ) {
                         match clippin_core::emoji::import_folder(&dir, self.config.emoji_max_px) {
                             Ok(n) => {
                                 self.emoji_items = clippin_core::emoji::list();
                                 self.emoji_tab = 1;
-                                self.emoji_msg = Some(format!("已导入 {n} 张"));
+                                self.emoji_msg = Some(if is_en() {
+                                    format!("Imported {n} images")
+                                } else {
+                                    format!("已导入 {n} 张")
+                                });
                             }
-                            Err(err) => self.emoji_msg = Some(format!("导入失败：{err}")),
+                            Err(err) => {
+                                self.emoji_msg = Some(format!("{}: {err}", tr("导入失败", "Import failed")));
+                            }
                         }
                     }
                 }
-                if icons::icon_button(ui, icons::CLIPBOARD, "把剪贴板里的图片存成表情").clicked()
+                if icons::icon_button(
+                    ui,
+                    icons::CLIPBOARD,
+                    tr("把剪贴板里的图片存成表情", "Save clipboard image as emoji"),
+                )
+                .clicked()
                 {
                     match clippin_core::clipboard::read_image_png() {
                         Some((bytes, _w, _h)) => {
@@ -4778,12 +4964,14 @@ impl PanelApp {
                                 Ok(_) => {
                                     self.emoji_items = clippin_core::emoji::list();
                                     self.emoji_tab = 1;
-                                    self.emoji_msg = Some("已从剪贴板添加".to_owned());
+                                    self.emoji_msg = Some(tr("已从剪贴板添加", "Added from clipboard").to_owned());
                                 }
-                                Err(err) => self.emoji_msg = Some(format!("添加失败：{err}")),
+                                Err(err) => {
+                                    self.emoji_msg = Some(format!("{}: {err}", tr("添加失败", "Add failed")));
+                                }
                             }
                         }
-                        None => self.emoji_msg = Some("剪贴板里没有图片".to_owned()),
+                        None => self.emoji_msg = Some(tr("剪贴板里没有图片", "No image in clipboard").to_owned()),
                     }
                 }
             });
@@ -4802,7 +4990,10 @@ impl PanelApp {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "还没有表情\n把图片拖进来、从剪贴板添加，或用截图工具栏的「收藏」按钮",
+                tr(
+                    "还没有表情\n把图片拖进来、从剪贴板添加，或用截图工具栏的「收藏」按钮",
+                    "No saved stickers yet\nDrop images here, add from clipboard, or save from screenshot toolbar",
+                ),
                 egui::FontId::proportional(13.0),
                 dim,
             );
@@ -4989,9 +5180,11 @@ impl PanelApp {
                 Ok(_) => {
                     self.emoji_tex.remove(&path);
                     self.emoji_items = clippin_core::emoji::list();
-                    self.emoji_msg = Some("已删除".to_owned());
+                    self.emoji_msg = Some(tr("已删除", "Deleted").to_owned());
                 }
-                Err(err) => self.emoji_msg = Some(format!("删除失败：{err}")),
+                Err(err) => {
+                    self.emoji_msg = Some(format!("{}: {err}", tr("删除失败", "Delete failed")));
+                }
             }
         }
 
@@ -5016,16 +5209,23 @@ impl PanelApp {
                 }
             }
             self.emoji_items = clippin_core::emoji::list();
-            self.emoji_msg = Some(format!("已拖入 {n} 张"));
+            self.emoji_msg = Some(if is_en() {
+                format!("Added {n} dropped images")
+            } else {
+                format!("已拖入 {n} 张")
+            });
         }
 
         // ---- 底部提示
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            let msg = self
-                .emoji_msg
-                .clone()
-                .unwrap_or_else(|| "左键复制 · 右键删除 · 直接把图片拖进窗口也能加".to_owned());
+            let msg = self.emoji_msg.clone().unwrap_or_else(|| {
+                tr(
+                    "左键复制 · 右键删除 · 直接把图片拖进窗口也能加",
+                    "Double-click to paste · Right-click to delete · Drop images to add",
+                )
+                .to_owned()
+            });
             let color = if self.emoji_msg.is_some() {
                 accent
             } else {

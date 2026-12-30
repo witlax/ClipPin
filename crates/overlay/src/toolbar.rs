@@ -12,6 +12,7 @@ use crate::color_picker::{GraphicDraw, GraphicKind};
 use crate::glass;
 use crate::glass::ico;
 use crate::App;
+use clippin_core::i18n::{is_en, tr};
 use clippin_core::shot_actions::{BindingProfile, ShotAction};
 use clippin_ui_kit::{action, ActionId, Metrics, Role, Theme};
 
@@ -204,116 +205,121 @@ pub enum Btn {
 
 impl Btn {
     pub fn tip(self) -> String {
+        let en = is_en();
         match self {
             Btn::Tool(i) | Btn::PopTool(i) => Tool::ALL[i.min(Tool::ALL.len() - 1)].label().into(),
-            Btn::Group(Group::Shapes) => "形状（矩形 / 椭圆 / 聚光灯）".into(),
-            Btn::Group(Group::Brushes) => "画笔 / 荧光高亮".into(),
-            Btn::Group(Group::Mosaic) => "马赛克 / 平滑模糊".into(),
-            Btn::Group(Group::More) => "更多（取色 / 贴纸 / 收藏）".into(),
-            Btn::Group(Group::Sticker) => "表情贴纸".into(),
-            Btn::Group(Group::Collect) => "收藏".into(),
-            Btn::Group(Group::ColorPalette) => "自定义选择颜色".into(),
-            Btn::Group(Group::ShapeStyle) => "选择形状样式".into(),
-            Btn::Group(Group::ArrowStyle) => "选择箭头样式".into(),
-            Btn::Group(Group::LineStyle) => "选择线条样式".into(),
-            Btn::Group(Group::NumberStyle) => "选择序号样式".into(),
-            Btn::Group(Group::TextFont) => "选择文字字体".into(),
-            Btn::Group(Group::TextOutline) => "文字描边设置".into(),
-            Btn::Group(Group::TextBox) => "文本框设置".into(),
-            Btn::PopFont(_) => "切换此字体".into(),
-            Btn::TextOutlineToggle => "开关文字描边".into(),
-            Btn::TextOutlineSlider => "拖动调整描边粗细（1~6）".into(),
-            Btn::TextOutlineColor(_) => "选择描边颜色".into(),
-            Btn::TextBoxToggle => "开关文本框背景".into(),
-            Btn::TextBoxOpacitySlider => "拖动调整文本框不透明度（0~100%）".into(),
-            Btn::TextBoxRadiusSlider => "拖动调整文本框圆角（0~20）".into(),
-            Btn::TextBoxPadSlider => "拖动调整文本框内边距（2~24）".into(),
-            Btn::TextBoxColor(_) => "选择文本框背景色".into(),
+            Btn::Group(Group::Shapes) => tr("形状（矩形 / 椭圆 / 聚光灯）", "Shapes (Rect / Ellipse / Spotlight)").into(),
+            Btn::Group(Group::Brushes) => tr("画笔 / 荧光高亮", "Pen / Highlighter").into(),
+            Btn::Group(Group::Mosaic) => tr("马赛克 / 平滑模糊", "Mosaic / Blur").into(),
+            Btn::Group(Group::More) => tr("更多（取色 / 贴纸 / 收藏）", "More (Picker / Sticker / Favorites)").into(),
+            Btn::Group(Group::Sticker) => tr("表情贴纸", "Stickers").into(),
+            Btn::Group(Group::Collect) => tr("收藏", "Favorites").into(),
+            Btn::Group(Group::ColorPalette) => tr("自定义选择颜色", "Pick Custom Color").into(),
+            Btn::Group(Group::ShapeStyle) => tr("选择形状样式", "Shape Style").into(),
+            Btn::Group(Group::ArrowStyle) => tr("选择箭头样式", "Arrow Style").into(),
+            Btn::Group(Group::LineStyle) => tr("选择线条样式", "Line Style").into(),
+            Btn::Group(Group::NumberStyle) => tr("选择序号样式", "Number Style").into(),
+            Btn::Group(Group::TextFont) => tr("选择文字字体", "Font Family").into(),
+            Btn::Group(Group::TextOutline) => tr("文字描边设置", "Text Outline").into(),
+            Btn::Group(Group::TextBox) => tr("文本框设置", "Text Box").into(),
+            Btn::PopFont(_) => tr("切换此字体", "Select font").into(),
+            Btn::TextOutlineToggle => tr("开关文字描边", "Toggle text outline").into(),
+            Btn::TextOutlineSlider => tr("拖动调整描边粗细（1~6）", "Drag to adjust outline width (1–6)").into(),
+            Btn::TextOutlineColor(_) => tr("选择描边颜色", "Outline color").into(),
+            Btn::TextBoxToggle => tr("开关文本框背景", "Toggle text box background").into(),
+            Btn::TextBoxOpacitySlider => tr("拖动调整文本框不透明度（0~100%）", "Text box opacity (0–100%)").into(),
+            Btn::TextBoxRadiusSlider => tr("拖动调整文本框圆角（0~20）", "Text box corner radius (0–20)").into(),
+            Btn::TextBoxPadSlider => tr("拖动调整文本框内边距（2~24）", "Text box padding (2–24)").into(),
+            Btn::TextBoxColor(_) => tr("选择文本框背景色", "Text box background color").into(),
             Btn::PopColor(i) => match PALETTE.get(i) {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
-                None => "取色器抓到的颜色".into(),
+                None => tr("取色器抓到的颜色", "Picked color").into(),
             },
             Btn::PopExtColor(i) => match EXTENDED_PALETTE.get(i) {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
-                None => "调色板颜色".into(),
+                None => tr("调色板颜色", "Palette color").into(),
             },
-            Btn::PickerSv => "点击或拖动调整饱和度与亮度".into(),
-            Btn::PickerHue => "点击或拖动调整色相".into(),
-            Btn::PickerEyedropper => "从屏幕吸取颜色".into(),
-            Btn::PickerFmt => "切换 Hex / RGB 色值显示".into(),
-            Btn::PickerHex => "点击直接输入 #RRGGBB 色值并回车确认".into(),
-            Btn::PickerOk => "确认使用当前颜色".into(),
-            Btn::PickerCancel => "取消并恢复原颜色".into(),
-            Btn::Slider => "拖动调整粗细 / 字号".into(),
-            Btn::Opt(Opt::Dec) => "变细 / 变小  [".into(),
-            Btn::Opt(Opt::Inc) => "加粗 / 变大  ]".into(),
-            Btn::Opt(Opt::ValueEdit) => "点击直接输入具体字号 / 线宽数值".into(),
+            Btn::PickerSv => tr("点击或拖动调整饱和度与亮度", "Click/drag for saturation & value").into(),
+            Btn::PickerHue => tr("点击或拖动调整色相", "Click/drag for hue").into(),
+            Btn::PickerEyedropper => tr("从屏幕吸取颜色", "Eyedropper from screen").into(),
+            Btn::PickerFmt => tr("切换 Hex / RGB 色值显示", "Switch Hex / RGB").into(),
+            Btn::PickerHex => tr("点击直接输入 #RRGGBB 色值并回车确认", "Click to type #RRGGBB and press Enter").into(),
+            Btn::PickerOk => tr("确认使用当前颜色", "Apply color").into(),
+            Btn::PickerCancel => tr("取消并恢复原颜色", "Cancel").into(),
+            Btn::Slider => tr("拖动调整粗细 / 字号", "Drag to adjust size").into(),
+            Btn::Opt(Opt::Dec) => tr("变细 / 变小  [", "Smaller  [").into(),
+            Btn::Opt(Opt::Inc) => tr("加粗 / 变大  ]", "Larger  ]").into(),
+            Btn::Opt(Opt::ValueEdit) => tr("点击直接输入具体字号 / 线宽数值", "Click to type size").into(),
             Btn::Opt(Opt::Color(i)) => match PALETTE.get(i) {
                 Some(rgb) => format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
-                None => "自定义颜色".into(),
+                None => tr("自定义颜色", "Custom color").into(),
             },
-            Btn::Opt(Opt::ColorPalette) => "自定义调色板（HSV / Hex 选色）".into(),
-            Btn::Opt(Opt::ShapeStyleDrop) => "形状样式下拉选框".into(),
-            Btn::Opt(Opt::ArrowStyleDrop) => "箭头样式下拉选框".into(),
-            Btn::Opt(Opt::LineStyleDrop) => "线条样式下拉选框".into(),
-            Btn::Opt(Opt::NumberStyleDrop) => "序号样式下拉选框".into(),
-            Btn::Opt(Opt::ShapeHollow) => "空心直角".into(),
-            Btn::Opt(Opt::ShapeHollowRound) => "空心圆角".into(),
-            Btn::Opt(Opt::ShapeFilled) => "实心填充".into(),
-            Btn::Opt(Opt::ShapeFilledRound) => "实心圆角".into(),
-            Btn::Opt(Opt::LineSolid) => "实线".into(),
-            Btn::Opt(Opt::LineDashed) => "虚线".into(),
-            Btn::Opt(Opt::LineDotted) => "点线".into(),
+            Btn::Opt(Opt::ColorPalette) => tr("自定义调色板（HSV / Hex 选色）", "Color Picker (HSV / Hex)").into(),
+            Btn::Opt(Opt::ShapeStyleDrop) => tr("形状样式下拉选框", "Shape Style").into(),
+            Btn::Opt(Opt::ArrowStyleDrop) => tr("箭头样式下拉选框", "Arrow Style").into(),
+            Btn::Opt(Opt::LineStyleDrop) => tr("线条样式下拉选框", "Line Style").into(),
+            Btn::Opt(Opt::NumberStyleDrop) => tr("序号样式下拉选框", "Number Style").into(),
+            Btn::Opt(Opt::ShapeHollow) => tr("空心直角", "Outline").into(),
+            Btn::Opt(Opt::ShapeHollowRound) => tr("空心圆角", "Rounded Outline").into(),
+            Btn::Opt(Opt::ShapeFilled) => tr("实心填充", "Filled").into(),
+            Btn::Opt(Opt::ShapeFilledRound) => tr("实心圆角", "Rounded Filled").into(),
+            Btn::Opt(Opt::LineSolid) => tr("实线", "Solid").into(),
+            Btn::Opt(Opt::LineDashed) => tr("虚线", "Dashed").into(),
+            Btn::Opt(Opt::LineDotted) => tr("点线", "Dotted").into(),
             Btn::Opt(Opt::ArrowKind(st)) => match st {
-                ArrowStyle::PlainLine => "纯直线（不含箭头）".into(),
-                ArrowStyle::Solid => "实心单箭头".into(),
-                ArrowStyle::DoubleSolid => "实心双向箭头".into(),
-                ArrowStyle::Open => "折线单箭头".into(),
-                ArrowStyle::DoubleOpen => "折线双向箭头".into(),
-                ArrowStyle::HollowTaper => "空心锥形箭头".into(),
-                ArrowStyle::SolidTaper => "实心锥形箭头".into(),
-                ArrowStyle::Dimension => "标尺线段".into(),
-                ArrowStyle::DoubleDimension => "双向标尺箭头".into(),
+                ArrowStyle::PlainLine => tr("纯直线（不含箭头）", "Plain Line").into(),
+                ArrowStyle::Solid => tr("实心单箭头", "Solid Arrow").into(),
+                ArrowStyle::DoubleSolid => tr("实心双向箭头", "Double Solid Arrow").into(),
+                ArrowStyle::Open => tr("折线单箭头", "Open Arrow").into(),
+                ArrowStyle::DoubleOpen => tr("折线双向箭头", "Double Open Arrow").into(),
+                ArrowStyle::HollowTaper => tr("空心锥形箭头", "Hollow Tapered Arrow").into(),
+                ArrowStyle::SolidTaper => tr("实心锥形箭头", "Solid Tapered Arrow").into(),
+                ArrowStyle::Dimension => tr("标尺线段", "Dimension Line").into(),
+                ArrowStyle::DoubleDimension => tr("双向标尺箭头", "Double Dimension Arrow").into(),
             },
-            Btn::Opt(Opt::NumberSeqDec) => "下一个序号减 1".into(),
-            Btn::Opt(Opt::NumberSeqVal) => "点击直接设置下一个序号数值".into(),
-            Btn::Opt(Opt::NumberSeqInc) => "下一个序号加 1".into(),
-            Btn::Opt(Opt::TextFont) => "点击展开常用字体下拉框（可在设置中自定义）".into(),
-            Btn::Opt(Opt::TextBold) => "文字加粗".into(),
-            Btn::Opt(Opt::TextItalic) => "文字斜体".into(),
-            Btn::Opt(Opt::TextOutlineDrop) => "文字描边（大小与颜色）".into(),
-            Btn::Opt(Opt::TextBoxDrop) => "文本框背景（不透明度/圆角/内边距/颜色）".into(),
-            Btn::Opt(Opt::NumberSolid) => "实心圆序号".into(),
-            Btn::Opt(Opt::NumberHollow) => "空心圈序号".into(),
-            Btn::Opt(Opt::MosaicPixel) => "像素马赛克".into(),
-            Btn::Opt(Opt::MosaicBlur) => "平滑模糊".into(),
-            Btn::Opt(Opt::SpotRect) => "矩形聚光灯".into(),
-            Btn::Opt(Opt::SpotEllipse) => "椭圆聚光灯".into(),
+            Btn::Opt(Opt::NumberSeqDec) => tr("下一个序号减 1", "Decrease next number").into(),
+            Btn::Opt(Opt::NumberSeqVal) => tr("点击直接设置下一个序号数值", "Click to set next number").into(),
+            Btn::Opt(Opt::NumberSeqInc) => tr("下一个序号加 1", "Increase next number").into(),
+            Btn::Opt(Opt::TextFont) => tr("点击展开常用字体下拉框（可在设置中自定义）", "Choose font (customize in Settings)").into(),
+            Btn::Opt(Opt::TextBold) => tr("文字加粗", "Bold").into(),
+            Btn::Opt(Opt::TextItalic) => tr("文字斜体", "Italic").into(),
+            Btn::Opt(Opt::TextOutlineDrop) => tr("文字描边（大小与颜色）", "Text Outline").into(),
+            Btn::Opt(Opt::TextBoxDrop) => tr("文本框背景（不透明度/圆角/内边距/颜色）", "Text Box Background").into(),
+            Btn::Opt(Opt::NumberSolid) => tr("实心圆序号", "Filled Badge").into(),
+            Btn::Opt(Opt::NumberHollow) => tr("空心圈序号", "Hollow Ring").into(),
+            Btn::Opt(Opt::MosaicPixel) => tr("像素马赛克", "Pixel Mosaic").into(),
+            Btn::Opt(Opt::MosaicBlur) => tr("平滑模糊", "Smooth Blur").into(),
+            Btn::Opt(Opt::SpotRect) => tr("矩形聚光灯", "Rectangle Spotlight").into(),
+            Btn::Opt(Opt::SpotEllipse) => tr("椭圆聚光灯", "Ellipse Spotlight").into(),
             Btn::Width(w) => {
                 if w > 0 {
-                    "加粗  ]".into()
+                    tr("加粗  ]", "Larger  ]").into()
                 } else {
-                    "变细  [".to_string()
+                    tr("变细  [", "Smaller  [").into()
                 }
             }
-            Btn::Undo => format!("{}  Ctrl+Z", action(ActionId::Undo).zh),
-            Btn::Redo => format!("{}  Ctrl+Y", action(ActionId::Redo).zh),
-            Btn::Copy => format!("{}  Enter / Ctrl+C", action(ActionId::Copy).zh),
-            Btn::Save => format!("{}  Ctrl+S", action(ActionId::SaveAs).zh),
+            Btn::Undo => format!("{}  Ctrl+Z", action(ActionId::Undo).label(en)),
+            Btn::Redo => format!("{}  Ctrl+Y", action(ActionId::Redo).label(en)),
+            Btn::Copy => format!("{}  Enter / Ctrl+C", action(ActionId::Copy).label(en)),
+            Btn::Save => format!("{}  Ctrl+S", action(ActionId::SaveAs).label(en)),
             Btn::Ocr => format!(
                 "{}  {}",
-                action(ActionId::Ocr).zh,
-                action(ActionId::Ocr).tip
+                action(ActionId::Ocr).label(en),
+                action(ActionId::Ocr).tooltip(en)
             ),
-            Btn::Emoji => format!("{}：表情包 / 收藏夹", action(ActionId::Collect).zh),
-            Btn::StickerPick(i) => format!("贴纸 #{i}"),
-            Btn::StickerPrev => "上一页表情".into(),
-            Btn::StickerNext => "下一页表情".into(),
-            Btn::CollectEmoji => "收藏到表情包（自动压缩）".into(),
-            Btn::CollectFolder => "快速保存到收藏夹文件夹".into(),
-            Btn::Pin => format!("{}  Ctrl+T / 中键", action(ActionId::Pin).zh),
-            Btn::Scroll => format!("{}  L / Ctrl+Shift+S", action(ActionId::ScrollCapture).zh),
-            Btn::Close => format!("{}  Esc", action(ActionId::Close).zh),
+            Btn::Emoji => tr("收藏：表情包 / 收藏夹", "Favorites: Emoji / Folder").into(),
+            Btn::StickerPick(i) => format!("{} #{i}", tr("贴纸", "Sticker")),
+            Btn::StickerPrev => tr("上一页表情", "Previous page").into(),
+            Btn::StickerNext => tr("下一页表情", "Next page").into(),
+            Btn::CollectEmoji => tr("收藏到表情包（自动压缩）", "Save to Emoji Pack").into(),
+            Btn::CollectFolder => tr("快速保存到收藏夹文件夹", "Save to Favorites Folder").into(),
+            Btn::Pin => format!(
+                "{}  {}",
+                action(ActionId::Pin).label(en),
+                tr("Ctrl+T / 中键", "Ctrl+T / Middle Click")
+            ),
+            Btn::Scroll => format!("{}  L / Ctrl+Shift+S", action(ActionId::ScrollCapture).label(en)),
+            Btn::Close => format!("{}  Esc", action(ActionId::Close).label(en)),
         }
     }
 }
@@ -1054,9 +1060,9 @@ fn opt_slots(tool: Tool) -> Option<Vec<(Btn, f32)>> {
 
 fn opt_label(tool: Tool, width_px: i32) -> String {
     match tool {
-        Tool::Text | Tool::Number => format!("字号 {}", width_px + 12),
-        Tool::Mosaic => format!("强度 {}", width_px),
-        Tool::Spotlight => format!("压暗 {}", width_px),
+        Tool::Text | Tool::Number => format!("{} {}", tr("字号", "Size"), width_px + 12),
+        Tool::Mosaic => format!("{} {}", tr("强度", "Str"), width_px),
+        Tool::Spotlight => format!("{} {}", tr("压暗", "Dim"), width_px),
         _ => format!("{} px", width_px),
     }
 }
@@ -1304,7 +1310,7 @@ pub fn build(app: &App) -> Option<Draw> {
             );
             d.texts.push(Text {
                 rect: (prect.0 + p + m.px(22.0), prect.1 + m.px(6.0), prect.2 - m.px(36.0), prect.1 + m.px(28.0)),
-                body: "选择颜色".to_owned(),
+                body: tr("选择颜色", "Pick Color").to_owned(),
                 size: m.px(13.0),
                 rgb: FG,
                 left_align: true,
@@ -1378,7 +1384,7 @@ pub fn build(app: &App) -> Option<Draw> {
                         d.tint(*r, m.px(6.0), fill, 255);
                         d.texts.push(Text {
                             rect: *r,
-                            body: "确认".to_owned(),
+                            body: tr("确认", "OK").to_owned(),
                             size: m.px(12.5),
                             rgb: [255, 255, 255],
                             left_align: false,
@@ -1397,7 +1403,7 @@ pub fn build(app: &App) -> Option<Draw> {
                             d.tint(shrink(*r, 1), m.px(5.0), if hovered { SELECTED_FILL } else { CARD }, 255);
                             d.texts.push(Text {
                                 rect: *r,
-                                body: "取消".to_owned(),
+                                body: tr("取消", "Cancel").to_owned(),
                                 size: m.px(12.5),
                                 rgb: if hovered { ACCENT } else { FG },
                                 left_align: false,
@@ -1531,7 +1537,12 @@ pub fn build(app: &App) -> Option<Draw> {
                         d.tint(*r, m.px(6.0), if on { SELECTED_FILL } else if hovered { [0, 0, 0] } else { [0xF1, 0xF5, 0xF9] }, if !on && hovered { 18 } else { 255 });
                         d.texts.push(Text {
                             rect: *r,
-                            body: if on { "✓ 已启用文字描边（点击关闭）" } else { "启用文字描边（点击开启）" }.to_owned(),
+                            body: if on {
+                                tr("✓ 已启用文字描边（点击关闭）", "✓ Text Outline On (Click to disable)")
+                            } else {
+                                tr("启用文字描边（点击开启）", "Enable Text Outline")
+                            }
+                            .to_owned(),
                             size: m.px(12.0),
                             rgb: if on { ACCENT } else { FG },
                             left_align: false,
@@ -1540,7 +1551,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     Btn::TextOutlineSlider => {
                         d.texts.push(Text {
                             rect: (prect.0 + p, r.1, r.0 - m.px(4.0), r.3),
-                            body: "描边大小".to_owned(),
+                            body: tr("描边大小", "Width").to_owned(),
                             size: m.px(12.0),
                             rgb: FG_DIM,
                             left_align: true,
@@ -1585,7 +1596,12 @@ pub fn build(app: &App) -> Option<Draw> {
                         d.tint(*r, m.px(6.0), if on { SELECTED_FILL } else if hovered { [0, 0, 0] } else { [0xF1, 0xF5, 0xF9] }, if !on && hovered { 18 } else { 255 });
                         d.texts.push(Text {
                             rect: *r,
-                            body: if on { "✓ 已启用文本框（点击关闭）" } else { "启用文本框（点击开启）" }.to_owned(),
+                            body: if on {
+                                tr("✓ 已启用文本框（点击关闭）", "✓ Text Box On (Click to disable)")
+                            } else {
+                                tr("启用文本框（点击开启）", "Enable Text Box")
+                            }
+                            .to_owned(),
                             size: m.px(12.0),
                             rgb: if on { ACCENT } else { FG },
                             left_align: false,
@@ -1594,7 +1610,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     Btn::TextBoxOpacitySlider => {
                         d.texts.push(Text {
                             rect: (prect.0 + p, r.1, r.0 - m.px(4.0), r.3),
-                            body: "不透明度".to_owned(),
+                            body: tr("不透明度", "Opacity").to_owned(),
                             size: m.px(12.0),
                             rgb: FG_DIM,
                             left_align: true,
@@ -1611,7 +1627,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     Btn::TextBoxRadiusSlider => {
                         d.texts.push(Text {
                             rect: (prect.0 + p, r.1, r.0 - m.px(4.0), r.3),
-                            body: "圆角".to_owned(),
+                            body: tr("圆角", "Radius").to_owned(),
                             size: m.px(12.0),
                             rgb: FG_DIM,
                             left_align: true,
@@ -1628,7 +1644,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     Btn::TextBoxPadSlider => {
                         d.texts.push(Text {
                             rect: (prect.0 + p, r.1, r.0 - m.px(4.0), r.3),
-                            body: "内边距".to_owned(),
+                            body: tr("内边距", "Padding").to_owned(),
                             size: m.px(12.0),
                             rgb: FG_DIM,
                             left_align: true,
@@ -1685,20 +1701,24 @@ pub fn build(app: &App) -> Option<Draw> {
                             }
                             Btn::Opt(Opt::MosaicPixel) => (
                                 ico::GRID_3X3,
-                                "像素马赛克",
+                                tr("像素马赛克", "Pixel Mosaic"),
                                 app.tool == Tool::Mosaic && !app.mosaic_blur,
                             ),
                             Btn::Opt(Opt::MosaicBlur) => (
                                 ico::BLUR,
-                                "平滑模糊",
+                                tr("平滑模糊", "Smooth Blur"),
                                 app.tool == Tool::Mosaic && app.mosaic_blur,
                             ),
-                            Btn::CollectEmoji => {
-                                (action(ActionId::Collect).icon.code(), "收藏到表情包", false)
-                            }
-                            Btn::CollectFolder => {
-                                (action(ActionId::QuickSave).icon.code(), "存到收藏夹", false)
-                            }
+                            Btn::CollectEmoji => (
+                                action(ActionId::Collect).icon.code(),
+                                tr("收藏到表情包", "Save to Emoji"),
+                                false,
+                            ),
+                            Btn::CollectFolder => (
+                                action(ActionId::QuickSave).icon.code(),
+                                tr("存到收藏夹", "Save to Favorites"),
+                                false,
+                            ),
                             _ => (ico::THREE_DOTS, "", false),
                         };
                         if active {
@@ -1992,7 +2012,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     }
                     d.texts.push(Text {
                         rect: pill,
-                        body: "描边".to_owned(),
+                        body: tr("描边", "Stroke").to_owned(),
                         size: m.px(11.5),
                         rgb: if active || hovered { ACCENT } else { FG },
                         left_align: false,
@@ -2008,7 +2028,7 @@ pub fn build(app: &App) -> Option<Draw> {
                     }
                     d.texts.push(Text {
                         rect: pill,
-                        body: "框".to_owned(),
+                        body: tr("框", "Box").to_owned(),
                         size: m.px(11.5),
                         rgb: if active || hovered { ACCENT } else { FG },
                         left_align: false,
@@ -2136,10 +2156,10 @@ pub fn build(app: &App) -> Option<Draw> {
                     let (active, text): (bool, &str) = match mode {
                         Opt::TextBold => (app.text_bold, "B"),
                         Opt::TextItalic => (app.text_italic, "I"),
-                        Opt::MosaicPixel => (!app.mosaic_blur, "马赛克"),
-                        Opt::MosaicBlur => (app.mosaic_blur, "模糊"),
-                        Opt::SpotRect => (!app.spotlight_round, "矩形"),
-                        Opt::SpotEllipse => (app.spotlight_round, "椭圆"),
+                        Opt::MosaicPixel => (!app.mosaic_blur, tr("马赛克", "Mosaic")),
+                        Opt::MosaicBlur => (app.mosaic_blur, tr("模糊", "Blur")),
+                        Opt::SpotRect => (!app.spotlight_round, tr("矩形", "Rect")),
+                        Opt::SpotEllipse => (app.spotlight_round, tr("椭圆", "Oval")),
                         _ => (false, ""),
                     };
                     let pill = (r.0 + m.px(2.0), r.1 + m.px(5.0), r.2 - m.px(2.0), r.3 - m.px(5.0));
@@ -2398,12 +2418,12 @@ fn tip_for(app: &App, btn: Btn) -> String {
         Btn::Undo => format!(
             "{}  {}",
             profile.hint(ShotAction::Undo),
-            action(ActionId::Undo).tip
+            action(ActionId::Undo).tooltip(is_en())
         ),
         Btn::Redo => format!(
             "{}  {}",
             profile.hint(ShotAction::Redo),
-            action(ActionId::Redo).tip
+            action(ActionId::Redo).tooltip(is_en())
         ),
         Btn::Close => profile.hint(ShotAction::Close),
         other => other.tip(),

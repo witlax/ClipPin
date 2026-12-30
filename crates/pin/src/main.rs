@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use anyhow::{Context, Result};
 use clippin_capture::dib::{premultiply, Dib};
 use clippin_capture::screen::{load_png, save_image, Frame};
+use clippin_core::i18n::{self, is_en, tr};
 use clippin_core::{clipboard, ipc, paths};
 
 use windows_sys::Win32::Foundation::{
@@ -961,8 +962,15 @@ fn copy(hwnd: HWND) {
         clipboard::write_image_file(&path)
     };
     match res {
-        Ok(()) => toast(hwnd, "已复制贴图到剪贴板"),
-        Err(err) => toast(hwnd, &format!("复制失败: {err}")),
+        Ok(()) => toast(hwnd, tr("已复制贴图到剪贴板", "Pinned image copied")),
+        Err(err) => toast(
+            hwnd,
+            &if is_en() {
+                format!("Copy failed: {err}")
+            } else {
+                format!("复制失败: {err}")
+            },
+        ),
     }
 }
 
@@ -1055,8 +1063,22 @@ fn save_as(hwnd: HWND) {
         save_image(&current_frame, &target, &format, 92)
     };
     match result {
-        Ok(()) => toast(hwnd, &format!("已保存到 {target}")),
-        Err(err) => toast(hwnd, &format!("保存失败: {err}")),
+        Ok(()) => toast(
+            hwnd,
+            &if is_en() {
+                format!("Saved to {target}")
+            } else {
+                format!("已保存到 {target}")
+            },
+        ),
+        Err(err) => toast(
+            hwnd,
+            &if is_en() {
+                format!("Save failed: {err}")
+            } else {
+                format!("保存失败: {err}")
+            },
+        ),
     }
 }
 
@@ -1085,7 +1107,7 @@ fn open_external(hwnd: HWND) {
 /// 优先走 daemon 非阻塞托盘提示，daemon 不在时退回弹窗。
 fn toast(hwnd: HWND, text: &str) {
     let sent = ipc::call(&ipc::Request::Notify {
-        title: "ClipPin 贴图".to_owned(),
+        title: tr("ClipPin 贴图", "ClipPin Pin").to_owned(),
         text: text.to_owned(),
         open_path: None,
     });
@@ -1117,52 +1139,66 @@ unsafe fn show_menu(hwnd: HWND) {
         })
         .unwrap_or((false, true, false, 1.0));
 
+    i18n::set_lang_str(&clippin_core::config::Config::load().language);
     let add = |text: &str, id: usize, flags: u32| {
         let w = wide(text);
         AppendMenuW(menu, flags | MF_STRING, id, w.as_ptr());
     };
     let check = |on: bool| if on { MF_CHECKED } else { 0 };
 
-    add("复制图像\tCtrl+C", MENU_COPY, 0);
-    add("识别文字（OCR）\tO", MENU_OCR, 0);
-    add("保存图像...\tCtrl+S", MENU_SAVE, 0);
-    add("编辑（用默认图片程序打开）", MENU_EDIT, 0);
-    add("复制文件路径", MENU_COPY_PATH, 0);
-    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-
-    add("原始大小\t0", MENU_ORIGINAL, 0);
-    add("顺时针旋转 90°\t1", MENU_ROTATE_CW, 0);
-    add("逆时针旋转 90°\t2", MENU_ROTATE_CCW, 0);
-    add("水平翻转\t3", MENU_FLIP_H, 0);
-    add("垂直翻转\t4", MENU_FLIP_V, 0);
-    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-
+    add(tr("复制图像\tCtrl+C", "Copy Image\tCtrl+C"), MENU_COPY, 0);
+    add(tr("识别文字（OCR）\tO", "Recognize Text (OCR)\tO"), MENU_OCR, 0);
+    add(tr("保存图像...\tCtrl+S", "Save Image...\tCtrl+S"), MENU_SAVE, 0);
     add(
-        &format!("不透明度 100%（当前 {:.0}%）", opacity * 100.0),
-        MENU_OPAQUE_100,
-        check(opacity > 0.9),
+        tr("编辑（用默认图片程序打开）", "Open in Default Viewer"),
+        MENU_EDIT,
+        0,
     );
+    add(tr("复制文件路径", "Copy File Path"), MENU_COPY_PATH, 0);
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+
+    add(tr("原始大小\t0", "Original Size\t0"), MENU_ORIGINAL, 0);
+    add(tr("顺时针旋转 90°\t1", "Rotate 90° CW\t1"), MENU_ROTATE_CW, 0);
+    add(tr("逆时针旋转 90°\t2", "Rotate 90° CCW\t2"), MENU_ROTATE_CCW, 0);
+    add(tr("水平翻转\t3", "Flip Horizontal\t3"), MENU_FLIP_H, 0);
+    add(tr("垂直翻转\t4", "Flip Vertical\t4"), MENU_FLIP_V, 0);
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+
+    let op100 = if is_en() {
+        format!("Opacity 100% (Current {:.0}%)", opacity * 100.0)
+    } else {
+        format!("不透明度 100%（当前 {:.0}%）", opacity * 100.0)
+    };
+    add(&op100, MENU_OPAQUE_100, check(opacity > 0.9));
     add(
-        "不透明度 80%",
+        tr("不透明度 80%", "Opacity 80%"),
         MENU_OPAQUE_80,
         check((opacity - 0.8).abs() < 0.05),
     );
     add(
-        "不透明度 60%",
+        tr("不透明度 60%", "Opacity 60%"),
         MENU_OPAQUE_60,
         check((opacity - 0.6).abs() < 0.05),
     );
     add(
-        "不透明度 40%",
+        tr("不透明度 40%", "Opacity 40%"),
         MENU_OPAQUE_40,
         check((opacity - 0.4).abs() < 0.05),
     );
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-    add("锁定位置与缩放\tL", MENU_LOCK, check(locked));
-    add("鼠标穿透", MENU_PASS, check(pass));
-    add("窗口置顶", MENU_TOPMOST, check(top));
+    add(
+        tr("锁定位置与缩放\tL", "Lock Position & Zoom\tL"),
+        MENU_LOCK,
+        check(locked),
+    );
+    add(tr("鼠标穿透", "Click-Through"), MENU_PASS, check(pass));
+    add(tr("窗口置顶", "Always on Top"), MENU_TOPMOST, check(top));
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-    add("关闭贴图\tEsc / 双击", MENU_CLOSE, 0);
+    add(
+        tr("关闭贴图\tEsc / 双击", "Close Pin\tEsc / Double-Click"),
+        MENU_CLOSE,
+        0,
+    );
 
     let mut pt: POINT = zero();
     GetCursorPos(&mut pt);
@@ -1200,8 +1236,15 @@ unsafe fn show_menu(hwnd: HWND) {
                 .and_then(|m| m.lock().ok().map(|p| p.path.to_string_lossy().into_owned()));
             if let Some(path) = path {
                 match clippin_core::clipboard::write_text(&path) {
-                    Ok(()) => toast(hwnd, "已复制文件路径"),
-                    Err(err) => toast(hwnd, &format!("复制失败: {err}")),
+                    Ok(()) => toast(hwnd, tr("已复制文件路径", "File path copied")),
+                    Err(err) => toast(
+                        hwnd,
+                        &if is_en() {
+                            format!("Copy failed: {err}")
+                        } else {
+                            format!("复制失败: {err}")
+                        },
+                    ),
                 }
             }
         }

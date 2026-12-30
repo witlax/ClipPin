@@ -57,20 +57,21 @@ impl Tool {
     ];
 
     pub fn label(self) -> &'static str {
+        use clippin_core::i18n::tr;
         match self {
-            Tool::Move => "移动选区",
-            Tool::Rect => "矩形",
-            Tool::Ellipse => "椭圆",
-            Tool::Arrow => "箭头",
-            Tool::Pen => "画笔",
-            Tool::Highlight => "高亮",
-            Tool::Mosaic => "马赛克 / 模糊",
-            Tool::Text => "文字",
-            Tool::Number => "序号",
-            Tool::Picker => "取色",
-            Tool::Sticker => "表情贴纸",
-            Tool::Spotlight => "聚光灯",
-            Tool::Eraser => "橡皮擦",
+            Tool::Move => tr("移动选区", "Move"),
+            Tool::Rect => tr("矩形", "Rectangle"),
+            Tool::Ellipse => tr("椭圆", "Ellipse"),
+            Tool::Arrow => tr("箭头", "Arrow"),
+            Tool::Pen => tr("画笔", "Pen"),
+            Tool::Highlight => tr("高亮", "Highlighter"),
+            Tool::Mosaic => tr("马赛克 / 模糊", "Mosaic / Blur"),
+            Tool::Text => tr("文字", "Text"),
+            Tool::Number => tr("序号", "Number"),
+            Tool::Picker => tr("取色", "Color Picker"),
+            Tool::Sticker => tr("表情贴纸", "Sticker"),
+            Tool::Spotlight => tr("聚光灯", "Spotlight"),
+            Tool::Eraser => tr("橡皮擦", "Eraser"),
         }
     }
 }

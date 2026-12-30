@@ -129,8 +129,10 @@ pub struct Config {
     pub panel_opacity: u8,
     /// 剪贴板自定义图片背景路径（PNG/JPG/WebP；空 = 不使用背景图）。
     pub panel_bg_image: String,
-    /// 自定义背景图显现度（5..=85%，默认 28%，自动叠加磨砂遮罩保障文字可读对比度）。
+    /// 自定义图片背景显现度（5..=85%，默认 28%，自动叠加保护遮罩确保文字高对比度）。
     pub panel_bg_image_opacity: u8,
+    /// 界面语言：`zh`（简体中文）/ `en`（English）。
+    pub language: String,
 }
 
 /// 截图工具栏可用的按钮 key（稳定标识，设置页与覆盖层共用）。
@@ -163,33 +165,34 @@ pub const TOOLBAR_ITEM_KEYS: [&str; 23] = [
 /// 默认按钮顺序：全部显示（对齐 PixPin 布局顺序）。
 pub const TOOLBAR_ITEM_DEFAULT: &str = "move,rect,ellipse,spotlight,pen,highlight,arrow,text,number,mosaic,eraser,picker,sticker,undo,redo,scroll,ocr,pin,save,close,copy,collect_emoji,collect_folder";
 
-/// 工具栏按钮的中文名（设置页用；core 不依赖任何 UI crate）。
+/// 工具栏按钮的名称（跟随当前界面语言；core 不依赖任何 UI crate）。
 pub fn toolbar_item_label(key: &str) -> &'static str {
+    use crate::i18n::tr;
     match key {
-        "move" => "移动选区",
-        "rect" => "矩形",
-        "ellipse" => "椭圆",
-        "spotlight" => "聚光灯",
-        "arrow" => "箭头",
-        "pen" => "画笔",
-        "highlight" => "高亮",
-        "mosaic" => "马赛克 / 模糊",
-        "eraser" => "橡皮擦",
-        "text" => "文字",
-        "number" => "序号",
-        "picker" => "取色",
-        "sticker" => "表情贴纸",
-        "undo" => "撤销",
-        "redo" => "重做",
-        "ocr" => "识别文字",
-        "scroll" => "长截图",
-        "pin" => "贴图",
-        "save" => "另存为",
-        "copy" => "复制",
-        "close" => "关闭",
-        "collect_emoji" => "收藏到表情包",
-        "collect_folder" => "存到收藏夹",
-        _ => "未知",
+        "move" => tr("移动选区", "Move Selection"),
+        "rect" => tr("矩形", "Rectangle"),
+        "ellipse" => tr("椭圆", "Ellipse"),
+        "spotlight" => tr("聚光灯", "Spotlight"),
+        "arrow" => tr("箭头", "Arrow / Line"),
+        "pen" => tr("画笔", "Pen"),
+        "highlight" => tr("高亮", "Highlighter"),
+        "mosaic" => tr("马赛克 / 模糊", "Mosaic / Blur"),
+        "eraser" => tr("橡皮擦", "Eraser"),
+        "text" => tr("文字", "Text"),
+        "number" => tr("序号", "Number"),
+        "picker" => tr("取色", "Color Picker"),
+        "sticker" => tr("表情贴纸", "Sticker"),
+        "undo" => tr("撤销", "Undo"),
+        "redo" => tr("重做", "Redo"),
+        "ocr" => tr("识别文字", "OCR Text"),
+        "scroll" => tr("长截图", "Scroll Capture"),
+        "pin" => tr("贴图", "Pin to Screen"),
+        "save" => tr("另存为", "Save As"),
+        "copy" => tr("复制", "Copy"),
+        "close" => tr("关闭", "Close"),
+        "collect_emoji" => tr("收藏到表情包", "Add to Emoji Library"),
+        "collect_folder" => tr("存到收藏夹", "Save to Favorites"),
+        _ => tr("未知", "Unknown"),
     }
 }
 
@@ -262,6 +265,7 @@ impl Default for Config {
             panel_opacity: 96,
             panel_bg_image: String::new(),
             panel_bg_image_opacity: 28,
+            language: "zh".to_string(),
         }
     }
 }
@@ -533,6 +537,9 @@ impl Config {
         }
         if self.image_info_fields.len() > 256 {
             bail!("image_info_fields 过长");
+        }
+        if !matches!(self.language.as_str(), "zh" | "en") {
+            bail!("language 只能是 zh 或 en");
         }
 
         // 三个全局热键：格式合法、至少一个修饰键、规范 (mods, vk) 两两不同。
