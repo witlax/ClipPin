@@ -204,6 +204,8 @@ struct App {
     draft: Option<Shape>,
     text_buf: String,
     text_at: Option<(i32, i32)>,
+    /// 文字编辑光标字符下标（0..=text_buf.chars().count()），支持方向键 / Home / End / 鼠标点击定位。
+    text_caret: usize,
     /// 正在改哪个已有文字标注（None = 新建）。
     text_edit: Option<usize>,
     /// 点选中的标注下标，Delete 删掉它。
@@ -464,6 +466,7 @@ fn apply_layer_to_app(app: &mut App, before: &UiSnapshot, step: LayerStep, hwnd:
         LayerStep::CancelText => {
             app.text_at = None;
             app.text_buf.clear();
+            app.text_caret = 0;
             app.text_edit = None;
             app.ime_clear();
             app.dragging = false;
@@ -504,6 +507,7 @@ fn apply_layer_to_app(app: &mut App, before: &UiSnapshot, step: LayerStep, hwnd:
             app.draft = None;
             app.text_at = None;
             app.text_buf.clear();
+            app.text_caret = 0;
             app.text_edit = None;
             app.dragging = false;
             app.popup = None;
@@ -771,6 +775,7 @@ fn main() -> Result<()> {
         draft: None,
         text_buf: String::new(),
         text_at: None,
+        text_caret: 0,
         text_edit: None,
         selected: None,
         custom: PALETTE[0],
@@ -1293,6 +1298,42 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                         selection::begin_move_drag(sel, pt, HANDLE_HIT_PX)
                                     }
                                 });
+                                if let Some(prev) = editing_text_preview_shape(&app) {
+                                    let (bx0, by0, bx1, by1) =
+                                        annotate::text_editing_box_rect(&prev, app.text_buf.is_empty());
+                                    if pt.0 >= bx0 - 4
+                                        && pt.0 <= bx1 + 4
+                                        && pt.1 >= by0 - 4
+                                        && pt.1 <= by1 + 4
+                                    {
+                                        // 点在正在编辑的输入框内部：精准把光标落到点击字符处，绝不提交或误拖拽！
+                                        let pad = if prev.text_box {
+                                            prev.text_box_pad.clamp(2, 24)
+                                        } else {
+                                            0
+                                        };
+                                        let out_pad = if prev.text_outline {
+                                            prev.text_outline_width.clamp(1, 6)
+                                        } else {
+                                            0
+                                        };
+                                        let rel_x = pt.0 - (bx0 + pad + out_pad + 2);
+                                        let rel_y = pt.1 - (by0 + pad + out_pad);
+                                        app.text_caret = annotate::hit_test_text_caret(
+                                            &app.text_buf,
+                                            rel_x,
+                                            rel_y,
+                                            prev.width + 12,
+                                            prev.bold,
+                                            prev.italic,
+                                            &prev.font_name,
+                                        );
+                                        app.caret_visible = true;
+                                        SetTimer(hwnd, TIMER_CARET, 530, None);
+                                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                                        return 0;
+                                    }
+                                }
                                 if let Some(drag) = on_edge {
                                     commit_text(&mut app);
                                     app.drag = Some(drag);
@@ -1372,12 +1413,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                                 app.selected = Some(index);
                                                 app.text_edit = Some(index);
                                                 app.text_at = Some(s.a);
+                                                let pad = if s.text_box {
+                                                    s.text_box_pad.clamp(2, 24)
+                                                } else {
+                                                    0
+                                                };
+                                                let out_pad = if s.text_outline {
+                                                    s.text_outline_width.clamp(1, 6)
+                                                } else {
+                                                    0
+                                                };
+                                                app.text_caret = annotate::hit_test_text_caret(
+                                                    &s.text,
+                                                    pt.0 - (s.a.0 + pad + out_pad + 2),
+                                                    pt.1 - (s.a.1 + pad + out_pad),
+                                                    s.width + 12,
+                                                    s.bold,
+                                                    s.italic,
+                                                    &s.font_name,
+                                                );
                                                 app.text_buf = s.text;
                                             } else {
                                                 app.selected = None;
                                                 app.text_edit = None;
                                                 app.text_at = Some(pt);
                                                 app.text_buf.clear();
+                                                app.text_caret = 0;
                                             }
                                             app.caret_visible = true;
                                             SetTimer(hwnd, TIMER_CARET, 530, None);
@@ -1785,32 +1846,82 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             pass_to_def = true;
                         }
                     } else if app.text_at.is_some() {
-                        // 文字编辑：Esc 取消、Shift+Enter 手动换行、Enter 提交；其余按键交给输入法与 WM_CHAR
-                        app.caret_visible = true;
-                        if key == KEY_ESCAPE {
-                            app.text_at = None;
-                            app.text_buf.clear();
-                            app.text_edit = None;
-                            KillTimer(hwnd, TIMER_CARET);
-                            app.hint = Some(tr("已取消文字输入", "Text input cancelled").to_owned());
-                        } else if key == KEY_RETURN && shift {
-                            if app.text_buf.chars().count() < 400 {
-                                app.text_buf.push('\n');
+                        // 文字编辑：方向键 / Home / End 移动光标，Delete 前删，Shift+Enter 换行，Enter 提交，Esc 取消；
+                        // 编辑态严格消费方向键，绝不穿透移动截图选区框！
+                        let a: &mut App = &mut app;
+                        a.caret_visible = true;
+                        SetTimer(hwnd, TIMER_CARET, 530, None);
+                        match key {
+                            KEY_ESCAPE => {
+                                a.text_at = None;
+                                a.text_buf.clear();
+                                a.text_caret = 0;
+                                a.text_edit = None;
+                                KillTimer(hwnd, TIMER_CARET);
+                                a.hint =
+                                    Some(tr("已取消文字输入", "Text input cancelled").to_owned());
                             }
-                        } else if key == KEY_RETURN {
-                            commit_text(&mut app);
-                            KillTimer(hwnd, TIMER_CARET);
-                        } else if ctrl && key == 0x56 {
-                            // Ctrl+V：把剪贴板文本贴进标注输入框（保留换行）
-                            if let Some(text) = clipboard::read_text() {
-                                for c in text.chars() {
-                                    if c != '\r' && app.text_buf.chars().count() < 400 {
-                                        app.text_buf.push(c);
-                                    }
+                            KEY_RETURN if shift => {
+                                annotate::caret_insert_char(
+                                    &mut a.text_buf,
+                                    &mut a.text_caret,
+                                    '\n',
+                                    400,
+                                );
+                            }
+                            KEY_RETURN => {
+                                commit_text(a);
+                                KillTimer(hwnd, TIMER_CARET);
+                            }
+                            0x25 => {
+                                // VK_LEFT
+                                annotate::caret_move_left(&mut a.text_caret);
+                            }
+                            0x27 => {
+                                // VK_RIGHT
+                                annotate::caret_move_right(&a.text_buf, &mut a.text_caret);
+                            }
+                            0x26 => {
+                                // VK_UP
+                                annotate::caret_move_vertical(
+                                    &a.text_buf,
+                                    &mut a.text_caret,
+                                    true,
+                                );
+                            }
+                            0x28 => {
+                                // VK_DOWN
+                                annotate::caret_move_vertical(
+                                    &a.text_buf,
+                                    &mut a.text_caret,
+                                    false,
+                                );
+                            }
+                            0x24 => {
+                                // VK_HOME
+                                annotate::caret_move_home(&a.text_buf, &mut a.text_caret, ctrl);
+                            }
+                            0x23 => {
+                                // VK_END
+                                annotate::caret_move_end(&a.text_buf, &mut a.text_caret, ctrl);
+                            }
+                            KEY_DELETE => {
+                                annotate::caret_delete(&mut a.text_buf, &mut a.text_caret);
+                            }
+                            0x56 if ctrl => {
+                                // Ctrl+V：在当前光标处粘贴剪贴板文本（保留换行）
+                                if let Some(text) = clipboard::read_text() {
+                                    annotate::caret_insert_str(
+                                        &mut a.text_buf,
+                                        &mut a.text_caret,
+                                        &text,
+                                        400,
+                                    );
                                 }
                             }
-                        } else {
-                            pass_to_def = true;
+                            _ => {
+                                pass_to_def = true;
+                            }
                         }
                     } else if let Some(spec) = key_spec(key, ctrl, shift, alt) {
                         let profile = BindingProfile::from_config(&cfg);
@@ -2067,10 +2178,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             let ch = iparam as u32;
             if let Some(app) = APP.get() {
                 if let Ok(mut app) = app.lock() {
-                    if app.text_at.is_some() {
+                    let a: &mut App = &mut app;
+                    if a.text_at.is_some() {
                         if let Some(c) = char::from_u32(ch) {
-                            if !c.is_control() && app.text_buf.chars().count() < 200 {
-                                app.text_buf.push(c);
+                            if !c.is_control()
+                                && annotate::caret_insert_char(
+                                    &mut a.text_buf,
+                                    &mut a.text_caret,
+                                    c,
+                                    400,
+                                )
+                            {
+                                a.caret_visible = true;
+                                SetTimer(hwnd, TIMER_CARET, 530, None);
                                 InvalidateRect(hwnd, std::ptr::null(), 0);
                             }
                         }
@@ -2140,30 +2260,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             _ => {}
                         }
                     } else if app.text_at.is_some() {
-                        app.caret_visible = true;
+                        let a: &mut App = &mut app;
+                        a.caret_visible = true;
+                        SetTimer(hwnd, TIMER_CARET, 530, None);
                         match ch {
                             8 => {
-                                app.text_buf.pop();
-                                dirty = true;
+                                dirty = annotate::caret_backspace(
+                                    &mut a.text_buf,
+                                    &mut a.text_caret,
+                                );
                             }
                             13 => {
-                                if shift_down() {
-                                    if app.text_buf.chars().count() < 400 {
-                                        app.text_buf.push('\n');
-                                        dirty = true;
-                                    }
-                                } else {
-                                    commit_text(&mut app);
-                                    KillTimer(hwnd, TIMER_CARET);
-                                    dirty = true;
-                                }
+                                // Enter / Shift+Enter 已在 WM_KEYDOWN 精准处理，此处不重复插入换行
                             }
                             32..=0xFFFF => {
                                 if let Some(c) = char::from_u32(ch) {
-                                    if c != '\r' && c != '\n' && app.text_buf.chars().count() < 400
-                                    {
-                                        app.text_buf.push(c);
-                                        dirty = true;
+                                    if c != '\r' && c != '\n' {
+                                        dirty = annotate::caret_insert_char(
+                                            &mut a.text_buf,
+                                            &mut a.text_caret,
+                                            c,
+                                            400,
+                                        );
                                     }
                                 }
                             }
@@ -2351,6 +2469,13 @@ unsafe fn cursor_for_app(app: &App, pt: (i32, i32)) -> HCURSOR {
     if app.phase == Phase::Annotating {
         if toolbar::layout(app).is_some_and(|bar| bar.contains(pt)) {
             return LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
+        }
+        if let Some(prev) = editing_text_preview_shape(app) {
+            let (bx0, by0, bx1, by1) =
+                annotate::text_editing_box_rect(&prev, app.text_buf.is_empty());
+            if pt.0 >= bx0 - 4 && pt.0 <= bx1 + 4 && pt.1 >= by0 - 4 && pt.1 <= by1 + 4 {
+                return LoadCursorW(std::ptr::null_mut(), IDC_IBEAM);
+            }
         }
         if let Some(sel) = app.sel {
             let handle = selection::hit_handle(sel, pt, HANDLE_HIT_PX);
@@ -2740,12 +2865,31 @@ fn commit_number_seq_edit(app: &mut App) {
     }
 }
 
+fn editing_text_preview_shape(app: &App) -> Option<Shape> {
+    let at = app.text_at?;
+    let mut prev = Shape::new(Tool::Text, at, app.color(), app.width_px);
+    prev.bold = app.text_bold;
+    prev.italic = app.text_italic;
+    prev.font_name = app.text_font_name();
+    prev.text_outline = app.text_outline;
+    prev.text_outline_width = app.text_outline_width;
+    prev.text_outline_color = app.text_outline_color;
+    prev.text_box = app.text_box;
+    prev.text_box_opacity = app.text_box_opacity;
+    prev.text_box_radius = app.text_box_radius;
+    prev.text_box_pad = app.text_box_pad;
+    prev.text_box_bg = app.text_box_bg;
+    prev.text = app.text_buf.clone();
+    Some(prev)
+}
+
 fn commit_text(app: &mut App) {
     let Some(at) = app.text_at.take() else {
         return;
     };
     let text = app.text_buf.trim_end_matches([' ', '\t', '\r']).to_owned();
     app.text_buf.clear();
+    app.text_caret = 0;
 
     // 正在改已有的文字：内容清空就等于删掉它，同时同步当前字体/粗细/斜体/描边/文本框/字号/颜色
     if let Some(index) = app.text_edit.take() {
@@ -4604,25 +4748,13 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                 if let Some(draft) = app.draft.as_ref() {
                     draft.draw(hdc, (0, 0), &sample);
                 }
-                if let Some(at) = app.text_at {
-                    let mut prev = Shape::new(Tool::Text, at, app.color(), app.width_px);
-                    prev.bold = app.text_bold;
-                    prev.italic = app.text_italic;
-                    prev.font_name = app.text_font_name();
-                    prev.text_outline = app.text_outline;
-                    prev.text_outline_width = app.text_outline_width;
-                    prev.text_outline_color = app.text_outline_color;
-                    prev.text_box = app.text_box;
-                    prev.text_box_opacity = app.text_box_opacity;
-                    prev.text_box_radius = app.text_box_radius;
-                    prev.text_box_pad = app.text_box_pad;
-                    prev.text_box_bg = app.text_box_bg;
-                    prev.text = app.text_buf.clone();
+                if let Some(prev) = editing_text_preview_shape(app) {
                     annotate::draw_text_editing_preview(
                         hdc,
                         &prev,
                         app.text_buf.is_empty(),
                         app.caret_visible,
+                        app.text_caret,
                     );
                 }
                 // 选中的标注画出可交互拖拽控制点（框 8 点 / 文字序号贴纸 4 角缩放 / 顶部旋转柄 / 箭头首尾 2 点）

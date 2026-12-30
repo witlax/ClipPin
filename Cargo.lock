@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "clippin-capture"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "image",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "clippin-core"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "image",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "clippin-daemon"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "clippin-core",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "clippin-ocr"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "clippin-core",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "clippin-overlay"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "clippin-capture",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "clippin-panel"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "clippin-core",
  "clippin-ui-kit",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "clippin-pin"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "clippin-capture",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "clippin-save"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "clippin-capture",
@@ -307,7 +307,7 @@ dependencies = [
 
 [[package]]
 name = "clippin-ui-kit"
-version = "0.6.1"
+version = "0.6.2"
 
 [[package]]
 name = "cobs"

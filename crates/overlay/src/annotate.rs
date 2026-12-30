@@ -1411,29 +1411,181 @@ pub fn measure_text_size(
     }
 }
 
-/// 测量正在输入的文字末行光标 `(x_offset, y_offset, line_height)`，确保 2px 闪烁光标精准贴合字尾。
-pub fn measure_caret_offset(
+/// 将字符下标（`0..=s.chars().count()`）安全转换为 UTF-8 字节下标。
+pub fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+/// 在光标位置插入单个字符并前移光标。
+pub fn caret_insert_char(buf: &mut String, caret: &mut usize, c: char, max_chars: usize) -> bool {
+    let total = buf.chars().count();
+    if total >= max_chars {
+        return false;
+    }
+    let idx = (*caret).min(total);
+    let byte = char_to_byte_idx(buf, idx);
+    buf.insert(byte, c);
+    *caret = idx + 1;
+    true
+}
+
+/// 在光标位置插入多字符文本（自动过滤 `\r`）并同步推进光标。
+pub fn caret_insert_str(buf: &mut String, caret: &mut usize, text: &str, max_chars: usize) -> bool {
+    let mut changed = false;
+    for c in text.chars() {
+        if c == '\r' {
+            continue;
+        }
+        if !caret_insert_char(buf, caret, c, max_chars) {
+            break;
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// Backspace：删除光标前一个字符。
+pub fn caret_backspace(buf: &mut String, caret: &mut usize) -> bool {
+    let total = buf.chars().count();
+    let idx = (*caret).min(total);
+    if idx == 0 {
+        *caret = 0;
+        return false;
+    }
+    let b0 = char_to_byte_idx(buf, idx - 1);
+    let b1 = char_to_byte_idx(buf, idx);
+    buf.drain(b0..b1);
+    *caret = idx - 1;
+    true
+}
+
+/// Delete：删除光标后一个字符。
+pub fn caret_delete(buf: &mut String, caret: &mut usize) -> bool {
+    let total = buf.chars().count();
+    let idx = (*caret).min(total);
+    if idx >= total {
+        *caret = total;
+        return false;
+    }
+    let b0 = char_to_byte_idx(buf, idx);
+    let b1 = char_to_byte_idx(buf, idx + 1);
+    buf.drain(b0..b1);
+    *caret = idx;
+    true
+}
+
+/// 光标左移 1 个字符。
+pub fn caret_move_left(caret: &mut usize) {
+    *caret = caret.saturating_sub(1);
+}
+
+/// 光标右移 1 个字符。
+pub fn caret_move_right(buf: &str, caret: &mut usize) {
+    let total = buf.chars().count();
+    *caret = (*caret + 1).min(total);
+}
+
+/// 光标移至当前行首（`all = true` 时移至全文开头）。
+pub fn caret_move_home(buf: &str, caret: &mut usize, all: bool) {
+    if all {
+        *caret = 0;
+        return;
+    }
+    let chars: Vec<char> = buf.chars().collect();
+    let mut idx = (*caret).min(chars.len());
+    while idx > 0 && chars[idx - 1] != '\n' {
+        idx -= 1;
+    }
+    *caret = idx;
+}
+
+/// 光标移至当前行尾（`all = true` 时移至全文末尾）。
+pub fn caret_move_end(buf: &str, caret: &mut usize, all: bool) {
+    let chars: Vec<char> = buf.chars().collect();
+    if all {
+        *caret = chars.len();
+        return;
+    }
+    let mut idx = (*caret).min(chars.len());
+    while idx < chars.len() && chars[idx] != '\n' {
+        idx += 1;
+    }
+    *caret = idx;
+}
+
+/// 光标按行上下移动（保持当前列号，超出行长时自动贴合目标行尾）。
+pub fn caret_move_vertical(buf: &str, caret: &mut usize, up: bool) {
+    let chars: Vec<char> = buf.chars().collect();
+    let idx = (*caret).min(chars.len());
+    // 按 '\n' 拆出每行起止字符区间 [start, end)（不含换行符）
+    let mut lines: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '\n' {
+            lines.push((start, i));
+            start = i + 1;
+        }
+    }
+    lines.push((start, chars.len()));
+
+    let mut cur_row = lines.len().saturating_sub(1);
+    let mut cur_col = 0usize;
+    for (row, &(s, e)) in lines.iter().enumerate() {
+        if idx >= s && idx <= e {
+            cur_row = row;
+            cur_col = idx - s;
+            break;
+        }
+    }
+    if up {
+        if cur_row == 0 {
+            *caret = 0;
+        } else {
+            let (ps, pe) = lines[cur_row - 1];
+            *caret = ps + cur_col.min(pe - ps);
+        }
+    } else if cur_row + 1 >= lines.len() {
+        *caret = chars.len();
+    } else {
+        let (ns, ne) = lines[cur_row + 1];
+        *caret = ns + cur_col.min(ne - ns);
+    }
+}
+
+/// 测量指定字符下标 `caret_char` 处的光标坐标 `(x_offset, y_offset, line_height)`。
+pub fn measure_caret_offset_at(
     text: &str,
+    caret_char: usize,
     size: i32,
     bold: bool,
     italic: bool,
     font_name: &str,
 ) -> (i32, i32, i32) {
     let line_h = (size as f32 * 1.25).round().max(16.0) as i32;
-    let lines: Vec<&str> = text.split('\n').collect();
-    let last_line = lines.last().copied().unwrap_or("");
+    let total = text.chars().count();
+    let clamped = caret_char.min(total);
+    let prefix = &text[..char_to_byte_idx(text, clamped)];
+    let lines: Vec<&str> = prefix.split('\n').collect();
+    let cur_line_prefix = lines.last().copied().unwrap_or("");
     let y_off = (lines.len().saturating_sub(1) as i32) * line_h;
-    if last_line.is_empty() {
+    if cur_line_prefix.is_empty() {
         return (0, y_off, line_h);
     }
     unsafe {
         let hdc = GetDC(std::ptr::null_mut());
         if hdc.is_null() {
-            return (last_line.chars().count() as i32 * size / 2, y_off, line_h);
+            return (
+                cur_line_prefix.chars().count() as i32 * size / 2,
+                y_off,
+                line_h,
+            );
         }
         let font = make_styled_font(size, bold, italic, font_name);
         let old = SelectObject(hdc, font);
-        let wide: Vec<u16> = last_line.encode_utf16().collect();
+        let wide: Vec<u16> = cur_line_prefix.encode_utf16().collect();
         let mut sz = SIZE { cx: 0, cy: 0 };
         GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
         SelectObject(hdc, old);
@@ -1441,6 +1593,110 @@ pub fn measure_caret_offset(
         ReleaseDC(std::ptr::null_mut(), hdc);
         (sz.cx + if italic { 2 } else { 0 }, y_off, sz.cy.max(line_h))
     }
+}
+
+/// 测量正在输入的文字末行光标 `(x_offset, y_offset, line_height)`，确保 2px 闪烁光标精准贴合字尾。
+#[allow(dead_code)]
+pub fn measure_caret_offset(
+    text: &str,
+    size: i32,
+    bold: bool,
+    italic: bool,
+    font_name: &str,
+) -> (i32, i32, i32) {
+    measure_caret_offset_at(text, text.chars().count(), size, bold, italic, font_name)
+}
+
+/// 根据相对文字内容原点的点击坐标 `(rel_x, rel_y)` 反推最接近的字符光标下标（支持鼠标点击精准定位光标）。
+pub fn hit_test_text_caret(
+    text: &str,
+    rel_x: i32,
+    rel_y: i32,
+    size: i32,
+    bold: bool,
+    italic: bool,
+    font_name: &str,
+) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let line_h = (size as f32 * 1.25).round().max(16.0) as i32;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let target_row = if rel_y <= 0 {
+        0
+    } else {
+        ((rel_y / line_h) as usize).min(lines.len().saturating_sub(1))
+    };
+    let mut base_char = 0usize;
+    for l in lines.iter().take(target_row) {
+        base_char += l.chars().count() + 1; // +1 for '\n'
+    }
+    let line = lines[target_row];
+    if line.is_empty() || rel_x <= 0 {
+        return base_char;
+    }
+    let chars: Vec<char> = line.chars().collect();
+    unsafe {
+        let hdc = GetDC(std::ptr::null_mut());
+        if hdc.is_null() {
+            let approx = ((rel_x as f32 / (size.max(8) as f32 * 0.5)).round() as usize)
+                .min(chars.len());
+            return base_char + approx;
+        }
+        let font = make_styled_font(size, bold, italic, font_name);
+        let old = SelectObject(hdc, font);
+        let mut best_col = chars.len();
+        let mut prev_w = 0i32;
+        let mut prefix = String::with_capacity(line.len());
+        for (i, &c) in chars.iter().enumerate() {
+            prefix.push(c);
+            let wide: Vec<u16> = prefix.encode_utf16().collect();
+            let mut sz = SIZE { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
+            let mid = (prev_w + sz.cx) / 2;
+            if rel_x <= mid {
+                best_col = i;
+                break;
+            }
+            prev_w = sz.cx;
+        }
+        SelectObject(hdc, old);
+        DeleteObject(font);
+        ReleaseDC(std::ptr::null_mut(), hdc);
+        base_char + best_col
+    }
+}
+
+/// 计算正在编辑的文字输入框的外围屏幕矩形 `(x0, y0, x1, y1)`（绘制与点击定位共用）。
+pub fn text_editing_box_rect(preview_shape: &Shape, is_empty: bool) -> (i32, i32, i32, i32) {
+    let pad = if preview_shape.text_box {
+        preview_shape.text_box_pad.clamp(2, 24)
+    } else {
+        0
+    };
+    let out_pad = if preview_shape.text_outline {
+        preview_shape.text_outline_width.clamp(1, 6)
+    } else {
+        0
+    };
+    let size = preview_shape.width + 12;
+    let display_text = if is_empty {
+        clippin_core::i18n::tr("输入文字", "Type text")
+    } else {
+        preview_shape.text.as_str()
+    };
+    let (tw, th) = measure_text_size(
+        display_text,
+        size,
+        preview_shape.bold,
+        preview_shape.italic,
+        &preview_shape.font_name,
+    );
+    let bx0 = preview_shape.a.0;
+    let by0 = preview_shape.a.1;
+    let bw = (tw + (pad + out_pad) * 2 + 12).max(48);
+    let bh = (th + (pad + out_pad) * 2 + 4).max(size + 10);
+    (bx0, by0, bx0 + bw, by0 + bh)
 }
 
 /// 带不透明度、圆角与精致细边的文本框背景（对齐 PixPin 文本框效果）。
@@ -1657,6 +1913,7 @@ pub unsafe fn draw_text_editing_preview(
     preview_shape: &Shape,
     is_empty: bool,
     caret_visible: bool,
+    caret_char: usize,
 ) {
     let pad = if preview_shape.text_box {
         preview_shape.text_box_pad.clamp(2, 24)
@@ -1670,21 +1927,13 @@ pub unsafe fn draw_text_editing_preview(
     };
     let size = preview_shape.width + 12;
     let display_text = if is_empty {
-        "输入文字"
+        clippin_core::i18n::tr("输入文字", "Type text")
     } else {
         preview_shape.text.as_str()
     };
-    let (tw, th) = measure_text_size(
-        display_text,
-        size,
-        preview_shape.bold,
-        preview_shape.italic,
-        &preview_shape.font_name,
-    );
-    let bx0 = preview_shape.a.0;
-    let by0 = preview_shape.a.1;
-    let bw = (tw + (pad + out_pad) * 2 + 12).max(48);
-    let bh = (th + (pad + out_pad) * 2 + 4).max(size + 10);
+    let (bx0, by0, bx1, by1) = text_editing_box_rect(preview_shape, is_empty);
+    let bw = bx1 - bx0;
+    let bh = by1 - by0;
 
     if is_empty {
         if preview_shape.text_box {
@@ -1739,8 +1988,9 @@ pub unsafe fn draw_text_editing_preview(
         let (cx_off, cy_off, lh) = if is_empty {
             (0, 0, (size as f32 * 1.2).round() as i32)
         } else {
-            measure_caret_offset(
+            measure_caret_offset_at(
                 &preview_shape.text,
+                caret_char,
                 size,
                 preview_shape.bold,
                 preview_shape.italic,
@@ -2151,5 +2401,41 @@ mod tests {
         assert!(h2 >= h1 * 2 - 4, "两行高度应约为单行两倍: {h2} vs {h1}");
         let (cx, cy, lh) = measure_caret_offset("第一行\n是的啊", 24, true, false, "Microsoft YaHei UI");
         assert!(cx >= 40 && cy > 0 && lh >= 20, "光标位置异常: ({cx},{cy},{lh})");
+    }
+
+    #[test]
+    fn text_caret_navigation_and_middle_editing_work() {
+        let mut buf = "你好世界\nabc".to_owned();
+        let mut caret = buf.chars().count(); // 8 (行2末尾)
+        caret_move_left(&mut caret);
+        assert_eq!(caret, 7); // ab|c
+        caret_insert_char(&mut buf, &mut caret, 'X', 400);
+        assert_eq!(buf, "你好世界\nabXc");
+        assert_eq!(caret, 8); // abX|c
+        caret_backspace(&mut buf, &mut caret);
+        assert_eq!(buf, "你好世界\nabc");
+        assert_eq!(caret, 7); // ab|c
+        caret_delete(&mut buf, &mut caret);
+        assert_eq!(buf, "你好世界\nab");
+        assert_eq!(caret, 7);
+
+        // 上下方向键跨行移动并保留列号
+        caret_move_vertical(&buf, &mut caret, true);
+        assert_eq!(caret, 2); // 你好|世界
+        caret_insert_str(&mut buf, &mut caret, "中", 400);
+        assert_eq!(buf, "你好中世界\nab");
+        assert_eq!(caret, 3);
+
+        caret_move_home(&buf, &mut caret, false);
+        assert_eq!(caret, 0);
+        caret_move_end(&buf, &mut caret, false);
+        assert_eq!(caret, 5); // 你好中世界|
+        caret_move_vertical(&buf, &mut caret, false);
+        assert_eq!(caret, 8); // 下一行只有 2 个字符，自动贴合行尾
+
+        // 中间光标像素偏移应小于行尾偏移
+        let (x_mid, y_mid, _) = measure_caret_offset_at(&buf, 2, 24, true, false, "Microsoft YaHei UI");
+        let (x_end, y_end, _) = measure_caret_offset_at(&buf, 5, 24, true, false, "Microsoft YaHei UI");
+        assert!(x_mid > 0 && x_mid < x_end && y_mid == 0 && y_end == 0);
     }
 }
