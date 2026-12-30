@@ -39,21 +39,37 @@ struct OcrColors {
 }
 
 impl OcrColors {
-    fn from_theme(theme: Theme) -> Self {
+    fn from_theme(theme: Theme, custom_accent: Option<[u8; 3]>) -> Self {
         let c = |r: Role| {
             let [r, g, b] = r.rgb(theme);
             egui::Color32::from_rgb(r, g, b)
         };
+        let dark = theme == Theme::Dark;
+        let accent = custom_accent
+            .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
+            .unwrap_or_else(|| c(Role::Accent));
+        let card = c(Role::Surface);
+        let sel = if custom_accent.is_some() {
+            let t = if dark { 0.24 } else { 0.12 };
+            let ch = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+            egui::Color32::from_rgb(
+                ch(card.r(), accent.r()),
+                ch(card.g(), accent.g()),
+                ch(card.b(), accent.b()),
+            )
+        } else {
+            c(Role::SelectedFill)
+        };
         Self {
             bg: c(Role::Base),
-            card: c(Role::Surface),
+            card,
             line: c(Role::Border),
             text: c(Role::TextPrimary),
             dim: c(Role::TextSecondary),
-            accent: c(Role::Accent),
-            sel: c(Role::SelectedFill),
+            accent,
+            sel,
             danger: c(Role::Danger),
-            dark: theme == Theme::Dark,
+            dark,
         }
     }
 }
@@ -181,7 +197,10 @@ fn main() -> Result<()> {
     } else {
         Theme::Light
     };
-    let colors = OcrColors::from_theme(ui_theme);
+    let colors = OcrColors::from_theme(
+        ui_theme,
+        clippin_core::config::parse_hex_rgb(&cfg.theme_accent),
+    );
 
     let temp_dir = clippin_core::temp_image::ocr_temp_dir();
     let _ = clippin_core::temp_image::cleanup_idle(

@@ -138,6 +138,8 @@ pub struct SettingsState {
     system_fonts: Option<Vec<String>>,
     /// 本地字体搜索过滤关键词。
     font_filter: String,
+    /// 设置页实时剪贴板背景预览图缓存：(路径, 纹理)。
+    bg_preview_tex: Option<(String, Option<egui::TextureHandle>)>,
 }
 
 impl SettingsState {
@@ -167,6 +169,7 @@ impl SettingsState {
             drag_toolbar: None,
             system_fonts: None,
             font_filter: String::new(),
+            bg_preview_tex: None,
         }
     }
 }
@@ -195,11 +198,34 @@ pub fn show(ui: &mut egui::Ui, state: &mut SettingsState) {
                             ui.set_width(w);
                             ui.set_height((height - 24.0).max(200.0));
                             ui.spacing_mut().item_spacing.y = 4.0;
+                            let mut active_nav_rect: Option<egui::Rect> = None;
                             for tab in Tab::ALL {
-                                if nav_item(ui, &p, tab, state.tab == tab) {
+                                let (clicked, rect) = nav_item(ui, &p, tab, state.tab == tab);
+                                if state.tab == tab {
+                                    active_nav_rect = Some(rect);
+                                }
+                                if clicked {
                                     state.tab = tab;
                                     state.recording = None;
                                 }
+                            }
+                            // Win11 Fluent 侧栏滑动强调竖条（150ms 平滑过渡，静止零开销）
+                            if let Some(target) = active_nav_rect {
+                                let dur = if state.draft.panel_animations {
+                                    0.15
+                                } else {
+                                    0.0
+                                };
+                                let cy = ui.ctx().animate_value_with_time(
+                                    egui::Id::NULL.with("clippin_settings_nav_cy"),
+                                    target.center().y,
+                                    dur,
+                                );
+                                let pill = egui::Rect::from_center_size(
+                                    egui::pos2(target.left() + 4.0, cy),
+                                    egui::vec2(3.0, 18.0),
+                                );
+                                ui.painter().rect_filled(pill, 1.5, p.accent);
                             }
                             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                                 let mode = if clippin_core::paths::is_portable() {
@@ -606,18 +632,13 @@ fn reset_tab(state: &mut SettingsState, tab: Tab) {
 
 // ---------------------------------------------------------------- Fluent UI 原语
 
-/// 左侧导航胶囊项：选中时左侧显示 Win11 风格 3px 圆角强调条。
-fn nav_item(ui: &mut egui::Ui, p: &theme::Palette, tab: Tab, picked: bool) -> bool {
+/// 左侧导航胶囊项（激活竖条由外层平滑滑动动画绘制，返回 `(是否点击, 按钮矩形)`）。
+fn nav_item(ui: &mut egui::Ui, p: &theme::Palette, tab: Tab, picked: bool) -> (bool, egui::Rect) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 36.0), egui::Sense::click());
     let hot = resp.hovered();
     if picked {
         ui.painter().rect_filled(rect, 8.0, p.sel);
-        let pill = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 4.0, rect.center().y),
-            egui::vec2(3.0, 18.0),
-        );
-        ui.painter().rect_filled(pill, 1.5, p.accent);
     } else if hot {
         ui.painter().rect_filled(rect, 8.0, p.hover);
     }
@@ -642,7 +663,7 @@ fn nav_item(ui: &mut egui::Ui, p: &theme::Palette, tab: Tab, picked: bool) -> bo
         },
         text_color,
     );
-    resp.clicked()
+    (resp.clicked(), rect)
 }
 
 /// 轻描边圆角按钮（用于标题栏「恢复本页默认」等辅助操作）。
@@ -662,7 +683,7 @@ fn subtle_pill_button(
     ui.add(btn).on_hover_text(tip)
 }
 
-/// Windows 11 Fluent 开关胶囊（38×20 DIP）。
+/// Windows 11 Fluent 开关胶囊（38×20 DIP，带 130ms 平滑滑块过渡动效）。
 fn fluent_toggle(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
     let p = theme::current(ui);
     let desired = egui::vec2(38.0, 20.0);
@@ -672,31 +693,36 @@ fn fluent_toggle(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
         resp.mark_changed();
     }
     let hot = resp.hovered();
+    let t = ui.ctx().animate_bool_with_time(resp.id, *value, 0.13);
     let radius = rect.height() * 0.5;
     let painter = ui.painter();
-    if *value {
-        let fill = if hot {
-            p.accent.gamma_multiply(0.90)
-        } else {
-            p.accent
-        };
-        painter.rect_filled(rect, radius, fill);
-        let knob = egui::pos2(rect.right() - radius, rect.center().y);
-        let knob_r = if hot { 6.6 } else { 6.0 };
-        painter.circle_filled(knob, knob_r, egui::Color32::WHITE);
+
+    let off_fill = if hot { p.hover } else { p.bg };
+    let on_fill = if hot {
+        p.accent.gamma_multiply(0.92)
     } else {
-        let fill = if hot { p.hover } else { p.bg };
-        painter.rect_filled(rect, radius, fill);
+        p.accent
+    };
+    let lerp_c = |a: egui::Color32, b: egui::Color32, k: f32| {
+        let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
+        egui::Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
+    };
+    painter.rect_filled(rect, radius, lerp_c(off_fill, on_fill, t));
+    if t < 0.98 {
+        let border = if hot { p.text } else { p.weak }.gamma_multiply(1.0 - t);
         painter.rect_stroke(
             rect,
             radius,
-            egui::Stroke::new(1.2, if hot { p.text } else { p.weak }),
+            egui::Stroke::new(1.2, border),
             egui::StrokeKind::Inside,
         );
-        let knob = egui::pos2(rect.left() + radius, rect.center().y);
-        let knob_r = if hot { 6.2 } else { 5.5 };
-        painter.circle_filled(knob, knob_r, if hot { p.text } else { p.weak });
     }
+    let x_off = rect.left() + radius;
+    let x_on = rect.right() - radius;
+    let knob = egui::pos2(x_off + (x_on - x_off) * t, rect.center().y);
+    let knob_r = if hot { 6.5 } else { 5.8 };
+    let knob_col = lerp_c(if hot { p.text } else { p.weak }, egui::Color32::WHITE, t);
+    painter.circle_filled(knob, knob_r, knob_col);
     resp
 }
 
@@ -818,8 +844,33 @@ fn segmented_pills(
         });
 }
 
-/// 滑块 + 可直接键盘输入的数值框（单击数值即可手输，支持微调步进）。
-fn slider_with_input_f32(
+/// Fluent NumberBox 统一数值修改框（`−` `[ 可直接输入 ]` `+`，无拖动条，视觉整齐利落）。
+fn stepper_frame(ui: &mut egui::Ui, p: &theme::Palette, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(p.bg)
+        .stroke(egui::Stroke::new(1.0, p.line))
+        .corner_radius(7)
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                add(ui);
+            });
+        });
+}
+
+fn stepper_btn(ui: &mut egui::Ui, p: &theme::Palette, symbol: &str) -> bool {
+    ui.add(
+        egui::Button::new(egui::RichText::new(symbol).size(13.0).color(p.text))
+            .fill(p.card)
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(5.0)
+            .min_size(egui::vec2(24.0, 24.0)),
+    )
+    .clicked()
+}
+
+fn number_box_f32(
     ui: &mut egui::Ui,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
@@ -828,23 +879,12 @@ fn slider_with_input_f32(
     suffix: &str,
 ) {
     let p = theme::current(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let step_btn = |ui: &mut egui::Ui, text: &str| {
-            ui.add(
-                egui::Button::new(egui::RichText::new(text).color(p.text))
-                    .fill(p.bg)
-                    .stroke(egui::Stroke::new(1.0, p.line))
-                    .corner_radius(6.0)
-                    .min_size(egui::vec2(24.0, 24.0)),
-            )
-            .clicked()
-        };
-        if step_btn(ui, "+") {
-            *value = (*value + step).clamp(*range.start(), *range.end());
+    stepper_frame(ui, &p, |ui| {
+        if stepper_btn(ui, &p, "−") {
+            *value = (*value - step).clamp(*range.start(), *range.end());
         }
         ui.add_sized(
-            [72.0, 26.0],
+            [74.0, 24.0],
             egui::DragValue::new(value)
                 .range(range.clone())
                 .speed(step * 0.5)
@@ -852,16 +892,14 @@ fn slider_with_input_f32(
                 .update_while_editing(false)
                 .suffix(suffix),
         )
-        .on_hover_text("单击可直接输入具体数值，回车确认");
-        if step_btn(ui, "−") {
-            *value = (*value - step).clamp(*range.start(), *range.end());
+        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        if stepper_btn(ui, &p, "+") {
+            *value = (*value + step).clamp(*range.start(), *range.end());
         }
-        ui.spacing_mut().slider_width = 136.0;
-        ui.add(egui::Slider::new(value, range).show_value(false));
     });
 }
 
-fn slider_with_input_u32(
+fn number_box_u32(
     ui: &mut egui::Ui,
     value: &mut u32,
     range: std::ops::RangeInclusive<u32>,
@@ -869,39 +907,26 @@ fn slider_with_input_u32(
     suffix: &str,
 ) {
     let p = theme::current(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let step_btn = |ui: &mut egui::Ui, text: &str| {
-            ui.add(
-                egui::Button::new(egui::RichText::new(text).color(p.text))
-                    .fill(p.bg)
-                    .stroke(egui::Stroke::new(1.0, p.line))
-                    .corner_radius(6.0)
-                    .min_size(egui::vec2(24.0, 24.0)),
-            )
-            .clicked()
-        };
-        if step_btn(ui, "+") {
-            *value = value.saturating_add(step).clamp(*range.start(), *range.end());
+    stepper_frame(ui, &p, |ui| {
+        if stepper_btn(ui, &p, "−") {
+            *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
         }
         ui.add_sized(
-            [76.0, 26.0],
+            [82.0, 24.0],
             egui::DragValue::new(value)
                 .range(range.clone())
                 .speed(step.max(1) as f64 * 0.25)
                 .update_while_editing(false)
                 .suffix(suffix),
         )
-        .on_hover_text("单击可直接输入具体数值，回车确认");
-        if step_btn(ui, "−") {
-            *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
+        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        if stepper_btn(ui, &p, "+") {
+            *value = value.saturating_add(step).clamp(*range.start(), *range.end());
         }
-        ui.spacing_mut().slider_width = 136.0;
-        ui.add(egui::Slider::new(value, range).show_value(false));
     });
 }
 
-fn slider_with_input_u8(
+fn number_box_u8(
     ui: &mut egui::Ui,
     value: &mut u8,
     range: std::ops::RangeInclusive<u8>,
@@ -909,35 +934,76 @@ fn slider_with_input_u8(
     suffix: &str,
 ) {
     let p = theme::current(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let step_btn = |ui: &mut egui::Ui, text: &str| {
-            ui.add(
-                egui::Button::new(egui::RichText::new(text).color(p.text))
-                    .fill(p.bg)
-                    .stroke(egui::Stroke::new(1.0, p.line))
-                    .corner_radius(6.0)
-                    .min_size(egui::vec2(24.0, 24.0)),
-            )
-            .clicked()
-        };
-        if step_btn(ui, "+") {
-            *value = value.saturating_add(step).clamp(*range.start(), *range.end());
+    stepper_frame(ui, &p, |ui| {
+        if stepper_btn(ui, &p, "−") {
+            *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
         }
         ui.add_sized(
-            [72.0, 26.0],
+            [74.0, 24.0],
             egui::DragValue::new(value)
                 .range(range.clone())
                 .speed(1.0)
                 .update_while_editing(false)
                 .suffix(suffix),
         )
-        .on_hover_text("单击可直接输入具体数值，回车确认");
-        if step_btn(ui, "−") {
+        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        if stepper_btn(ui, &p, "+") {
+            *value = value.saturating_add(step).clamp(*range.start(), *range.end());
+        }
+    });
+}
+
+fn number_box_usize(
+    ui: &mut egui::Ui,
+    value: &mut usize,
+    range: std::ops::RangeInclusive<usize>,
+    step: usize,
+    suffix: &str,
+) {
+    let p = theme::current(ui);
+    stepper_frame(ui, &p, |ui| {
+        if stepper_btn(ui, &p, "−") {
             *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
         }
-        ui.spacing_mut().slider_width = 136.0;
-        ui.add(egui::Slider::new(value, range).show_value(false));
+        ui.add_sized(
+            [86.0, 24.0],
+            egui::DragValue::new(value)
+                .range(range.clone())
+                .speed(step.max(1) as f64 * 0.25)
+                .update_while_editing(false)
+                .suffix(suffix),
+        )
+        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        if stepper_btn(ui, &p, "+") {
+            *value = value.saturating_add(step).clamp(*range.start(), *range.end());
+        }
+    });
+}
+
+fn number_box_i64(
+    ui: &mut egui::Ui,
+    value: &mut i64,
+    range: std::ops::RangeInclusive<i64>,
+    step: i64,
+    suffix: &str,
+) {
+    let p = theme::current(ui);
+    stepper_frame(ui, &p, |ui| {
+        if stepper_btn(ui, &p, "−") {
+            *value = value.saturating_sub(step).clamp(*range.start(), *range.end());
+        }
+        ui.add_sized(
+            [82.0, 24.0],
+            egui::DragValue::new(value)
+                .range(range.clone())
+                .speed(1.0)
+                .update_while_editing(false)
+                .suffix(suffix),
+        )
+        .on_hover_text("单击直接输入数值，回车确认；或点两侧 − / + 步进");
+        if stepper_btn(ui, &p, "+") {
+            *value = value.saturating_add(step).clamp(*range.start(), *range.end());
+        }
     });
 }
 
@@ -972,16 +1038,16 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
         control_row(
             ui,
             "面板字号",
-            "可拖动滑块，或单击数值框直接输入字号（11~20 px）",
+            "单击数值框直接输入，或点 − / + 调整（11~20 px）",
             |ui| {
-                slider_with_input_f32(ui, &mut state.draft.panel_font_size, 11.0..=20.0, 0, 1.0, " px");
+                number_box_f32(ui, &mut state.draft.panel_font_size, 11.0..=20.0, 0, 1.0, " px");
             },
         );
         row_divider(ui);
         toggle_row(
             ui,
-            "启用剪贴板切换与过渡动画",
-            "分类滑块、行选中高亮与搜索框展开带 150ms 平滑过渡；仅在切换瞬间重绘，静止零 CPU 占用",
+            "启用剪贴板弹出与切换动画",
+            "弹出渐入上浮、分类滑块、行选中高亮与搜索框展开带 150ms 平滑过渡；静止零 CPU 占用",
             &mut state.draft.panel_animations,
         );
     });
@@ -1040,13 +1106,13 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
 
         row_divider(ui);
 
-        // 2. 剪贴板窗口整体不透明度
+        // 2. 剪贴板窗口整体不透明度（只作用于剪贴板面板，并在下方实时预览）
         control_row(
             ui,
             "剪贴板背景不透明度",
-            "调节窗口透底程度（55%~100%，实时生效；建议 85%~96% 兼顾通透与可读）",
+            "仅作用于剪贴板弹出窗口（55%~100%，设置页保持清晰不透明）",
             |ui| {
-                slider_with_input_u8(ui, &mut state.draft.panel_opacity, 55..=100, 2, " %");
+                number_box_u8(ui, &mut state.draft.panel_opacity, 55..=100, 5, " %");
             },
         );
 
@@ -1135,18 +1201,22 @@ fn general(ui: &mut egui::Ui, state: &mut SettingsState) {
             control_row(
                 ui,
                 "背景图显现度",
-                "自动叠加半透明磨砂遮罩保护文字清晰度（推荐 20%~40%）",
+                "自动叠加半透明磨砂遮罩保护文字清晰度（5%~85%，推荐 25%~40%）",
                 |ui| {
-                    slider_with_input_u8(
+                    number_box_u8(
                         ui,
                         &mut state.draft.panel_bg_image_opacity,
                         5..=85,
-                        3,
+                        5,
                         " %",
                     );
                 },
             );
         }
+
+        row_divider(ui);
+        // 5. 剪贴板实时外观预览（实时呈现主题色、背景色、背景图显现度与窗口不透明度）
+        render_clipboard_preview(ui, state);
     });
 
     card_group(ui, icons::POWER, "系统启动", |ui| {
@@ -1409,9 +1479,9 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
         control_row(
             ui,
             "选区外遮罩浓度",
-            "0 = 不压暗，0.85 = 强烈聚焦（支持直接输入小数）",
+            "0 = 不压暗，0.85 = 强烈聚焦（单击输入或点 − / + 调整）",
             |ui| {
-                slider_with_input_f32(ui, &mut state.draft.overlay_dim, 0.0..=0.85, 2, 0.05, "");
+                number_box_f32(ui, &mut state.draft.overlay_dim, 0.0..=0.85, 2, 0.05, "");
             },
         );
         row_divider(ui);
@@ -1420,10 +1490,7 @@ fn capture(ui: &mut egui::Ui, state: &mut SettingsState) {
             "历史图片最长边上限",
             "超出会降采样入库以节省内存；设为 0 表示保留原图分辨率",
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("px");
-                    ui.add(egui::DragValue::new(&mut state.draft.image_max_px).range(0..=8192));
-                });
+                number_box_u32(ui, &mut state.draft.image_max_px, 0..=8192, 256, " px");
             },
         );
     });
@@ -1732,8 +1799,8 @@ fn save_page(ui: &mut egui::Ui, state: &mut SettingsState) {
 
         if state.draft.image_format.eq_ignore_ascii_case("jpg") {
             row_divider(ui);
-            control_row(ui, "JPG 压缩质量", "建议 88~92（支持滑块或直接输入）", |ui| {
-                slider_with_input_u8(ui, &mut state.draft.jpg_quality, 10..=100, 2, " %");
+            control_row(ui, "JPG 压缩质量", "建议 88~92（单击输入或点 − / + 调整）", |ui| {
+                number_box_u8(ui, &mut state.draft.jpg_quality, 10..=100, 2, " %");
             });
         }
     });
@@ -1838,24 +1905,15 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
 
     card_group(ui, icons::DATABASE, "历史容量", |ui| {
         control_row(ui, "最多保留条数", "超出自动清理最早未置顶记录（置顶不受限制）", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("条");
-                ui.add(egui::DragValue::new(&mut state.draft.max_items).range(100..=20_000));
-            });
+            number_box_usize(ui, &mut state.draft.max_items, 100..=20_000, 100, " 条");
         });
         row_divider(ui);
         control_row(ui, "历史保留天数", "超过该天数的未置顶记录自动清理", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("天");
-                ui.add(egui::DragValue::new(&mut state.draft.max_days).range(1..=3650));
-            });
+            number_box_i64(ui, &mut state.draft.max_days, 1..=3650, 5, " 天");
         });
         row_divider(ui);
         control_row(ui, "单条文本上限", "防止巨型文本撑大数据库，超出截断保存", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("KB");
-                ui.add(egui::DragValue::new(&mut state.draft.max_text_kb).range(1..=10_240));
-            });
+            number_box_usize(ui, &mut state.draft.max_text_kb, 1..=4096, 32, " KB");
         });
     });
 
@@ -1874,8 +1932,8 @@ fn clipboard_page(ui: &mut egui::Ui, state: &mut SettingsState) {
             &mut state.draft.emoji_auto_compress,
         );
         if state.draft.emoji_auto_compress {
-            control_row(ui, "表情包最长边", "超过该像素自动等比缩放（支持直接输入）", |ui| {
-                slider_with_input_u32(ui, &mut state.draft.emoji_max_px, 64..=1024, 32, " px");
+            control_row(ui, "表情包最长边", "超过该像素自动等比缩放（单击输入或微调）", |ui| {
+                number_box_u32(ui, &mut state.draft.emoji_max_px, 64..=1024, 32, " px");
             });
         }
         row_divider(ui);
@@ -2631,6 +2689,294 @@ fn pick_bg_image_file() -> Option<std::path::PathBuf> {
     let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
     let path = String::from_utf16_lossy(&buf[..end]);
     (!path.is_empty()).then(|| std::path::PathBuf::from(path))
+}
+
+/// 剪贴板外观实时微缩预览：实时展示主题强调色、纯色/图片背景、磨砂保护层与窗口不透明度效果。
+fn render_clipboard_preview(ui: &mut egui::Ui, state: &mut SettingsState) {
+    let p_ui = theme::current(ui);
+    let preview_p = theme::palette_for(&state.draft);
+
+    // 懒加载背景图片预览纹理
+    let img_path = state.draft.panel_bg_image.trim().to_owned();
+    if img_path.is_empty() {
+        state.bg_preview_tex = None;
+    } else {
+        let need_load = match &state.bg_preview_tex {
+            Some((cached, _)) => cached != &img_path,
+            None => true,
+        };
+        if need_load {
+            let loaded = std::fs::read(&img_path)
+                .ok()
+                .and_then(|bytes| image::load_from_memory(&bytes).ok())
+                .map(|img| {
+                    let scaled = if img.width() > 640 || img.height() > 640 {
+                        img.thumbnail(640, 640)
+                    } else {
+                        img
+                    };
+                    let rgba = scaled.to_rgba8();
+                    let ci = egui::ColorImage::from_rgba_unmultiplied(
+                        [rgba.width() as usize, rgba.height() as usize],
+                        rgba.as_raw(),
+                    );
+                    ui.ctx().load_texture(
+                        format!("settings-bg-preview:{img_path}"),
+                        ci,
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+            state.bg_preview_tex = Some((img_path.clone(), loaded));
+        }
+    }
+
+    ui.horizontal(|ui| {
+        ui.label(icons::bold_text("剪贴板实时预览", 13.0, p_ui.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let tag = if img_path.is_empty() {
+                format!("窗口不透明度 {}%", state.draft.panel_opacity)
+            } else {
+                format!(
+                    "窗口不透明度 {}% · 壁纸显现度 {}%",
+                    state.draft.panel_opacity, state.draft.panel_bg_image_opacity
+                )
+            };
+            ui.label(egui::RichText::new(tag).small().color(p_ui.weak));
+        });
+    });
+
+    let stage_w = ui.available_width().clamp(260.0, 560.0);
+    let stage_h = 196.0;
+    let (stage, _) = ui.allocate_exact_size(egui::vec2(stage_w, stage_h), egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(stage);
+
+    // 模拟桌面底纹（柔和棋盘格 + 装饰色块，直观反馈剪贴板窗口不透明度透底效果）
+    let cell = 14.0;
+    let (c_a, c_b) = if p_ui.dark {
+        (
+            egui::Color32::from_rgb(36, 44, 58),
+            egui::Color32::from_rgb(28, 35, 48),
+        )
+    } else {
+        (
+            egui::Color32::from_rgb(228, 234, 243),
+            egui::Color32::from_rgb(214, 223, 236),
+        )
+    };
+    painter.rect_filled(stage, 10.0, c_a);
+    let cols = (stage.width() / cell).ceil() as i32;
+    let rows = (stage.height() / cell).ceil() as i32;
+    for r in 0..rows {
+        for c in 0..cols {
+            if (r + c) % 2 == 1 {
+                let cr = egui::Rect::from_min_size(
+                    egui::pos2(stage.left() + c as f32 * cell, stage.top() + r as f32 * cell),
+                    egui::vec2(cell, cell),
+                );
+                painter.rect_filled(cr, 0.0, c_b);
+            }
+        }
+    }
+    // 桌面抽象装饰圆，让半透明效果一目了然
+    painter.circle_filled(
+        egui::pos2(stage.left() + 56.0, stage.top() + 44.0),
+        46.0,
+        preview_p.accent.gamma_multiply(0.32),
+    );
+    painter.circle_filled(
+        egui::pos2(stage.right() - 52.0, stage.bottom() - 36.0),
+        52.0,
+        egui::Color32::from_rgba_unmultiplied(16, 185, 129, 75),
+    );
+    painter.rect_stroke(
+        stage,
+        10.0,
+        egui::Stroke::new(1.0, p_ui.line),
+        egui::StrokeKind::Inside,
+    );
+
+    // 居中微缩剪贴板窗口
+    let win_w = (stage_w - 48.0).min(316.0);
+    let win_h = 166.0;
+    let win = egui::Rect::from_center_size(stage.center(), egui::vec2(win_w, win_h));
+    let win_alpha = (state.draft.panel_opacity.clamp(55, 100) as f32 / 100.0).clamp(0.55, 1.0);
+    let with_a = |c: egui::Color32, mul: f32| {
+        let a = ((c.a() as f32) * mul).round().clamp(0.0, 255.0) as u8;
+        egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+    };
+
+    // 柔和阴影
+    painter.rect_filled(
+        win.translate(egui::vec2(0.0, 4.0)),
+        11.0,
+        egui::Color32::from_black_alpha(38),
+    );
+    // 面板底色（带真实窗口不透明度）
+    painter.rect_filled(win, 10.0, with_a(preview_p.card, win_alpha));
+
+    // 若设置了自定义图片背景，按等比 cover 裁切绘制 + 磨砂文字保护层
+    if let Some((_, Some(tex))) = &state.bg_preview_tex {
+        let nat = tex.resolution_vec2();
+        let scale = (win.width() / nat.x.max(1.0)).max(win.height() / nat.y.max(1.0));
+        let vis_w = win.width() / (nat.x.max(1.0) * scale);
+        let vis_h = win.height() / (nat.y.max(1.0) * scale);
+        let u0 = (1.0 - vis_w) * 0.5;
+        let v0 = (1.0 - vis_h) * 0.5;
+        let uv = egui::Rect::from_min_max(
+            egui::pos2(u0.clamp(0.0, 1.0), v0.clamp(0.0, 1.0)),
+            egui::pos2((u0 + vis_w).clamp(0.0, 1.0), (v0 + vis_h).clamp(0.0, 1.0)),
+        );
+        let tint = egui::Color32::from_rgba_unmultiplied(
+            255,
+            255,
+            255,
+            (win_alpha * 255.0).round() as u8,
+        );
+        painter.with_clip_rect(win).image(tex.id(), win, uv, tint);
+        let vis_pct = state.draft.panel_bg_image_opacity.clamp(5, 85) as f32 / 100.0;
+        let scrim_a = ((1.0 - vis_pct) * win_alpha * 255.0).round().clamp(30.0, 245.0) as u8;
+        painter.rect_filled(
+            win,
+            10.0,
+            egui::Color32::from_rgba_unmultiplied(
+                preview_p.card.r(),
+                preview_p.card.g(),
+                preview_p.card.b(),
+                scrim_a,
+            ),
+        );
+    }
+
+    painter.rect_stroke(
+        win,
+        10.0,
+        egui::Stroke::new(1.0, with_a(preview_p.line, win_alpha)),
+        egui::StrokeKind::Inside,
+    );
+
+    // 迷你顶栏
+    let brand = egui::Rect::from_min_size(
+        egui::pos2(win.left() + 10.0, win.top() + 9.0),
+        egui::vec2(18.0, 18.0),
+    );
+    painter.rect_filled(brand, 5.0, with_a(preview_p.accent, win_alpha));
+    painter.text(
+        brand.center(),
+        egui::Align2::CENTER_CENTER,
+        "C",
+        icons::bold_font(11.0),
+        with_a(egui::Color32::WHITE, win_alpha),
+    );
+    painter.text(
+        egui::pos2(brand.right() + 6.0, brand.center().y),
+        egui::Align2::LEFT_CENTER,
+        "ClipPin",
+        icons::bold_font(12.0),
+        with_a(preview_p.text, win_alpha),
+    );
+
+    // 迷你分类栏
+    let tabs_r = egui::Rect::from_min_size(
+        egui::pos2(win.left() + 10.0, win.top() + 34.0),
+        egui::vec2(174.0, 22.0),
+    );
+    painter.rect_filled(tabs_r, 6.0, with_a(preview_p.bg, 0.85 * win_alpha));
+    let active_pill = egui::Rect::from_min_size(
+        egui::pos2(tabs_r.left() + 2.0, tabs_r.top() + 2.0),
+        egui::vec2(40.0, 18.0),
+    );
+    painter.rect_filled(active_pill, 4.5, with_a(preview_p.card, win_alpha));
+    for (i, name) in ["全部", "文本", "图片", "文件"].iter().enumerate() {
+        let tx = tabs_r.left() + 22.0 + i as f32 * 42.0;
+        painter.text(
+            egui::pos2(tx, tabs_r.center().y),
+            egui::Align2::CENTER_CENTER,
+            *name,
+            egui::FontId::proportional(10.5),
+            with_a(if i == 0 { preview_p.accent } else { preview_p.weak }, win_alpha),
+        );
+    }
+
+    // 迷你列表项 1（选中态）
+    let row1 = egui::Rect::from_min_size(
+        egui::pos2(win.left() + 10.0, win.top() + 64.0),
+        egui::vec2(win.width() - 20.0, 42.0),
+    );
+    painter.rect_filled(row1, 7.0, with_a(preview_p.sel, win_alpha));
+    painter.rect_filled(
+        egui::Rect::from_center_size(
+            egui::pos2(row1.left() + 3.0, row1.center().y),
+            egui::vec2(2.5, 18.0),
+        ),
+        1.2,
+        with_a(preview_p.accent, win_alpha),
+    );
+    let ico1 = egui::Rect::from_min_size(
+        egui::pos2(row1.left() + 10.0, row1.center().y - 12.0),
+        egui::vec2(24.0, 24.0),
+    );
+    painter.rect_filled(ico1, 5.0, with_a(preview_p.accent, 0.18 * win_alpha));
+    painter.text(
+        ico1.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::IMAGE.to_string(),
+        icons::font(13.0),
+        with_a(preview_p.accent, win_alpha),
+    );
+    painter.text(
+        egui::pos2(ico1.right() + 8.0, row1.center().y - 6.0),
+        egui::Align2::LEFT_CENTER,
+        "截图1 · 15:18:02",
+        icons::bold_font(11.5),
+        with_a(preview_p.text, win_alpha),
+    );
+    painter.text(
+        egui::pos2(ico1.right() + 8.0, row1.center().y + 8.0),
+        egui::Align2::LEFT_CENTER,
+        "1,920×1,080 · PNG · 刚刚",
+        egui::FontId::proportional(9.5),
+        with_a(preview_p.weak, win_alpha),
+    );
+
+    // 迷你列表项 2（普通态）
+    let row2 = egui::Rect::from_min_size(
+        egui::pos2(win.left() + 10.0, row1.bottom() + 6.0),
+        egui::vec2(win.width() - 20.0, 42.0),
+    );
+    let ico2 = egui::Rect::from_min_size(
+        egui::pos2(row2.left() + 10.0, row2.center().y - 12.0),
+        egui::vec2(24.0, 24.0),
+    );
+    painter.rect_filled(ico2, 5.0, with_a(preview_p.bg, 0.9 * win_alpha));
+    painter.text(
+        ico2.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::FILE_TEXT.to_string(),
+        icons::font(13.0),
+        with_a(preview_p.weak, win_alpha),
+    );
+    painter.text(
+        egui::pos2(ico2.right() + 8.0, row2.center().y - 6.0),
+        egui::Align2::LEFT_CENTER,
+        "项目设计规范与发布清单",
+        egui::FontId::proportional(11.5),
+        with_a(preview_p.text, win_alpha),
+    );
+    painter.text(
+        egui::pos2(ico2.right() + 8.0, row2.center().y + 8.0),
+        egui::Align2::LEFT_CENTER,
+        "文本 · 2 分钟前",
+        egui::FontId::proportional(9.5),
+        with_a(preview_p.weak, win_alpha),
+    );
+
+    if !img_path.is_empty() && state.bg_preview_tex.as_ref().is_some_and(|(_, t)| t.is_none()) {
+        ui.label(
+            egui::RichText::new("⚠ 无法读取该背景图片，请确认文件存在且为 PNG / JPG / BMP 格式")
+                .small()
+                .color(p_ui.danger),
+        );
+    }
 }
 
 fn about(ui: &mut egui::Ui) {

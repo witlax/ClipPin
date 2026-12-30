@@ -45,26 +45,30 @@ struct SaveColors {
 }
 
 impl SaveColors {
-    fn from_theme(theme: Theme) -> Self {
+    fn from_theme(theme: Theme, custom_accent: Option<[u8; 3]>) -> Self {
         let c = |r: Role| {
             let [r, g, b] = r.rgb(theme);
             egui::Color32::from_rgb(r, g, b)
         };
         let dark = theme == Theme::Dark;
+        let accent = custom_accent
+            .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b))
+            .unwrap_or_else(|| c(Role::Accent));
+        let accent_luma = (0.299 * accent.r() as f32 + 0.587 * accent.g() as f32 + 0.114 * accent.b() as f32) / 255.0;
         Self {
             bg: c(Role::Base),
             card: c(Role::Surface),
             line: c(Role::Border),
             text: c(Role::TextPrimary),
             dim: c(Role::TextSecondary),
-            accent: c(Role::Accent),
+            accent,
             danger: c(Role::Danger),
             cancel_bg: if dark {
                 egui::Color32::from_rgb(44, 52, 66)
             } else {
                 egui::Color32::from_rgb(241, 245, 249)
             },
-            on_accent: if dark {
+            on_accent: if accent_luma > 0.62 {
                 egui::Color32::from_rgb(16, 24, 36)
             } else {
                 egui::Color32::WHITE
@@ -715,38 +719,70 @@ impl SaveApp {
                         }
                     }
                 } else {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.percent, 10.0..=200.0)
-                                .show_value(false),
-                        );
-                        ui.add_sized(
-                            [sc(64.0), sc(26.0)],
-                            egui::DragValue::new(&mut self.percent)
-                                .range(10.0..=200.0)
-                                .speed(1.0)
-                                .fixed_decimals(0)
-                                .suffix(" %"),
-                        );
-                    });
+                    egui::Frame::new()
+                        .fill(c.bg)
+                        .stroke(egui::Stroke::new(1.0, c.line))
+                        .corner_radius(egui::CornerRadius::same(sc(7.0) as u8))
+                        .inner_margin(egui::Margin::same(2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                if ui
+                                    .add_sized([sc(26.0), sc(24.0)], egui::Button::new("−"))
+                                    .clicked()
+                                {
+                                    self.percent = (self.percent - 5.0).clamp(10.0, 200.0);
+                                }
+                                ui.add_sized(
+                                    [sc(74.0), sc(24.0)],
+                                    egui::DragValue::new(&mut self.percent)
+                                        .range(10.0..=200.0)
+                                        .speed(1.0)
+                                        .fixed_decimals(0)
+                                        .suffix(" %"),
+                                );
+                                if ui
+                                    .add_sized([sc(26.0), sc(24.0)], egui::Button::new("+"))
+                                    .clicked()
+                                {
+                                    self.percent = (self.percent + 5.0).clamp(10.0, 200.0);
+                                }
+                            });
+                        });
                 }
 
                 if self.fmt == Fmt::Jpg {
                     ui.add_space(6.0);
                     label(ui, "图像质量", c.dim);
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.quality, 30..=100)
-                                .show_value(false),
-                        );
-                        ui.add_sized(
-                            [sc(64.0), sc(26.0)],
-                            egui::DragValue::new(&mut self.quality)
-                                .range(30..=100)
-                                .speed(1.0)
-                                .suffix(" %"),
-                        );
-                    });
+                    egui::Frame::new()
+                        .fill(c.bg)
+                        .stroke(egui::Stroke::new(1.0, c.line))
+                        .corner_radius(egui::CornerRadius::same(sc(7.0) as u8))
+                        .inner_margin(egui::Margin::same(2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                if ui
+                                    .add_sized([sc(26.0), sc(24.0)], egui::Button::new("−"))
+                                    .clicked()
+                                {
+                                    self.quality = (self.quality - 2).clamp(30, 100);
+                                }
+                                ui.add_sized(
+                                    [sc(74.0), sc(24.0)],
+                                    egui::DragValue::new(&mut self.quality)
+                                        .range(30..=100)
+                                        .speed(1.0)
+                                        .suffix(" %"),
+                                );
+                                if ui
+                                    .add_sized([sc(26.0), sc(24.0)], egui::Button::new("+"))
+                                    .clicked()
+                                {
+                                    self.quality = (self.quality + 2).clamp(30, 100);
+                                }
+                            });
+                        });
                 }
 
                 ui.add_space(12.0);
@@ -1016,7 +1052,10 @@ fn main() -> Result<()> {
     } else {
         Theme::Light
     };
-    let colors = SaveColors::from_theme(ui_theme);
+    let colors = SaveColors::from_theme(
+        ui_theme,
+        clippin_core::config::parse_hex_rgb(&config.theme_accent),
+    );
 
     // 不声明 DPI 感知的话，125% 缩放下窗口会被系统虚拟化，
     // egui 按逻辑像素排出来的内容就会超出真实窗口。

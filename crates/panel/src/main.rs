@@ -681,8 +681,12 @@ struct PanelApp {
     textures: HashMap<i64, Option<egui::TextureHandle>>,
     /// 当前已应用的主题/外观签名，用来判断设置页是否需要即时预览。
     look: String,
-    /// 当前已应用到 Win32 窗口的透明度百分比，变化时实时更新分层窗口。
-    applied_opacity: u8,
+    /// 当前窗口是否已完成 Win32 圆角/分层属性初始化（首帧窗口未显现时下一帧自动补设）。
+    window_dressed: bool,
+    /// 剪贴板弹出动画基准物理位置 `(x, y)`，用于 170ms 上浮渐入动效。
+    pop_in_anchor: Option<(i32, i32)>,
+    /// 剪贴板弹出动画是否已收尾归位（收尾后 0 CPU 空闲）。
+    pop_in_done: bool,
     /// 剪贴板自定义背景图缓存：(路径, 纹理)。
     bg_tex: Option<(String, Option<egui::TextureHandle>)>,
     /// 按本地自然日统计的每日截图顺序编号（item.id → 当日第 N 张，供「截图1、截图2…」显示）。
@@ -763,7 +767,9 @@ impl PanelApp {
             toast: None,
             textures: HashMap::new(),
             look: String::new(),
-            applied_opacity: 0,
+            window_dressed: false,
+            pop_in_anchor: None,
+            pop_in_done: false,
             bg_tex: None,
             daily_shot_numbers: HashMap::new(),
             menu_at: None,
@@ -1120,14 +1126,16 @@ impl PanelApp {
                 }
                 // 让主题/字号重新按落盘的配置应用一次
                 self.look.clear();
-                self.applied_opacity = 0;
+                self.window_dressed = false;
+                self.pop_in_anchor = None;
+                self.pop_in_done = false;
                 self.refresh();
                 self.focus_search = false;
             }
         }
     }
 
-    /// 设置页：普通窗口行为（不贴光标、不自动隐藏）。
+    /// 设置页：普通窗口行为（不贴光标、不自动隐藏，保持 100% 清晰不透明，不受剪贴板透明度影响）。
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if self.first_frame {
@@ -1140,28 +1148,22 @@ impl PanelApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        // 主题/强调色/背景色/字号/透明度即时预览：草稿一变就重设，不写文件。
+        // 设置页只同步主题模式、强调色与字号；剪贴板纯色背景与不透明度仅作用于剪贴板及设置内实时预览卡片。
         if let Some(state) = self.settings.as_ref() {
-            let sig = look_signature(&state.draft);
+            let mut settings_cfg = state.draft.clone();
+            settings_cfg.panel_bg_color.clear();
+            let sig = look_signature(&settings_cfg);
             if sig != self.look {
-                theme::apply_look(&ctx, &state.draft);
+                theme::apply_look(&ctx, &settings_cfg);
                 self.look = sig;
-            }
-            if !self.first_frame && self.applied_opacity != state.draft.panel_opacity {
-                theme::dress_window_with_opacity(state.draft.panel_opacity);
-                self.applied_opacity = state.draft.panel_opacity;
             }
         }
 
-        // 设置页也是无边框窗口，首帧补上圆角 + 不透明度 + 安全夹进工作区。
-        if self.first_frame {
-            let op = self
-                .settings
-                .as_ref()
-                .map(|s| s.draft.panel_opacity)
-                .unwrap_or(self.config.panel_opacity);
-            theme::dress_window_with_opacity(op);
-            self.applied_opacity = op;
+        // 设置页首帧补上圆角与工作区居中夹取，并始终保持 100% 清晰不透明
+        if !self.window_dressed {
+            if theme::set_window_alpha_byte(255) {
+                self.window_dressed = true;
+            }
             theme::clamp_window_to_cursor_work_area(false);
         }
 
@@ -1686,10 +1688,49 @@ impl eframe::App for PanelApp {
         if self.first_frame {
             // 热键拉起的进程默认拿不到前台焦点，主动要一次。
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            // 圆角 + 自定义窗口不透明度 + 物理像素工作区安全夹取：绝不出现边缘半遮挡
-            theme::dress_window_with_opacity(self.config.panel_opacity);
-            self.applied_opacity = self.config.panel_opacity;
             theme::clamp_window_to_cursor_work_area(true);
+            self.pop_in_anchor = theme::current_window_pos();
+        }
+
+        // 剪贴板弹出动画 + 窗口不透明度（仅作用于剪贴板面板；自动重试确保命中可见主窗口）
+        let target_alpha = theme::opacity_pct_to_alpha(self.config.panel_opacity);
+        if !self.pop_in_done {
+            if !self.config.panel_animations {
+                if theme::set_window_alpha_byte(target_alpha) {
+                    self.window_dressed = true;
+                    self.pop_in_done = true;
+                } else {
+                    ctx.request_repaint();
+                }
+            } else {
+                if self.pop_in_anchor.is_none() {
+                    theme::clamp_window_to_cursor_work_area(true);
+                    self.pop_in_anchor = theme::current_window_pos();
+                }
+                let elapsed = self.opened.elapsed().as_secs_f32();
+                let t = (elapsed / 0.17).clamp(0.0, 1.0);
+                let eased = ease_out_cubic(t);
+                let alpha = (28.0 + (target_alpha as f32 - 28.0) * eased)
+                    .round()
+                    .clamp(0.0, target_alpha as f32) as u8;
+                let ok = theme::set_window_alpha_byte(alpha);
+                if let Some((ax, ay)) = self.pop_in_anchor {
+                    let dy = ((1.0 - eased) * 10.0).round() as i32;
+                    theme::set_window_top_pos(ax, ay + dy);
+                }
+                if ok && t >= 1.0 {
+                    let _ = theme::set_window_alpha_byte(target_alpha);
+                    if let Some((ax, ay)) = self.pop_in_anchor {
+                        theme::set_window_top_pos(ax, ay);
+                    }
+                    self.window_dressed = true;
+                    self.pop_in_done = true;
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+        } else if !self.window_dressed && theme::set_window_alpha_byte(target_alpha) {
+            self.window_dressed = true;
         }
 
         // 失焦即隐藏：必须「先拿到过焦点」且已过 300ms，否则刚弹出就被自己关掉。
@@ -1894,10 +1935,23 @@ impl eframe::App for PanelApp {
         }
 
         let p = theme::current(ui);
-        // 历史面板主体：底色 + 可选自定义图片背景（叠加自动可读性磨砂层）+ 1px 精致外框
+        // 历史面板主体：底色 + 可选自定义图片背景（叠加自动可读性磨砂层）+ Fluent 双层高光细框
         let root = ui.max_rect();
         ui.painter().rect_filled(root, 0.0, p.card);
         let has_bg_img = self.paint_panel_wallpaper(ui, root, &p);
+        ui.painter().rect_stroke(
+            root.shrink(1.0),
+            egui::CornerRadius::same(11),
+            egui::Stroke::new(
+                1.0,
+                if p.dark {
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 120)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
         ui.painter().rect_stroke(
             root,
             egui::CornerRadius::same(12),
@@ -2283,17 +2337,34 @@ impl eframe::App for PanelApp {
                         hint_font,
                         p.danger,
                     );
-                } else if let Some((text, _)) = &self.toast {
+                } else if let Some((text, until)) = &self.toast {
                     if toast_active {
+                        let remain = until.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
+                        let alpha = if self.config.panel_animations {
+                            (remain / 0.25).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let label = format!("✓ {text}");
+                        let galley = painter.layout_no_wrap(
+                            label.clone(),
+                            hint_font.clone(),
+                            p.accent.gamma_multiply(alpha),
+                        );
+                        let pill = egui::Rect::from_min_size(
+                            egui::pos2(rect.left(), cy - 10.0),
+                            egui::vec2(galley.size().x + 14.0, 20.0),
+                        );
+                        painter.rect_filled(pill, 6.0, p.sel.gamma_multiply(alpha));
                         painter.text(
-                            egui::pos2(rect.left(), cy),
-                            egui::Align2::LEFT_CENTER,
-                            format!("✓ {text}"),
+                            pill.center(),
+                            egui::Align2::CENTER_CENTER,
+                            label,
                             hint_font,
-                            p.accent,
+                            p.accent.gamma_multiply(alpha),
                         );
                         ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(300));
+                            .request_repaint_after(std::time::Duration::from_millis(60));
                     }
                 } else {
                     let left_txt = if self.filter == Filter::Emoji {
@@ -2952,12 +3023,18 @@ impl PanelApp {
         let painter = ui.painter().clone();
         let actions = row_action_rects(rect, actions_for.len());
 
-        // 底色：选中/多选浅蓝 + 细强调描边 + 左侧精致圆角竖条（带可开关的平滑淡入微动效）；悬停淡灰
+        // 底色：选中/多选浅蓝 + 细强调描边 + 左侧精致圆角竖条（带可开关的平滑微动效）；悬停平滑淡入
         let sel_dur = if self.config.panel_animations { 0.13 } else { 0.0 };
+        let hov_dur = if self.config.panel_animations { 0.10 } else { 0.0 };
         let sel_t = ui.ctx().animate_bool_with_time(
             egui::Id::NULL.with(("clippin_row_sel", id)),
             picked || selected,
             sel_dur,
+        );
+        let hov_t = ui.ctx().animate_bool_with_time(
+            egui::Id::NULL.with(("clippin_row_hov", id)),
+            response.hovered() && !(picked || selected),
+            hov_dur,
         );
         if sel_t > 0.02 {
             let fill = egui::Color32::from_rgba_unmultiplied(
@@ -2978,8 +3055,14 @@ impl PanelApp {
                 egui::vec2(3.0, 22.0 * sel_t),
             );
             painter.rect_filled(bar, 1.5, p.accent.gamma_multiply(sel_t));
-        } else if response.hovered() {
-            painter.rect_filled(r, 9.0, p.hover);
+        } else if hov_t > 0.02 {
+            let hfill = egui::Color32::from_rgba_unmultiplied(
+                p.hover.r(),
+                p.hover.g(),
+                p.hover.b(),
+                (p.hover.a() as f32 * hov_t).round() as u8,
+            );
+            painter.rect_filled(r, 9.0, hfill);
         }
 
         // 左侧 40 DIP 统一质感缩略图 / 柔色分类徽章
@@ -4071,6 +4154,12 @@ impl PanelApp {
         ui.painter().rect_filled(root, 0.0, scrim);
         true
     }
+}
+
+/// 三次缓出曲线（Win11 Fluent Flyout 弹出节奏：快起轻落）。
+pub(crate) fn ease_out_cubic(t: f32) -> f32 {
+    let x = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - x * x * x
 }
 
 /// 生成外观签名：主题、字号、强调色、背景色任一变化即刷新 egui 视觉样式。
@@ -5239,5 +5328,15 @@ mod view_tests {
         let (title, meta) = row_texts_with_fields(&s2, &fields, map.get(&11).copied());
         assert!(title.starts_with("截图2 · "), "title={title}");
         assert!(meta.contains("1,920×1,080"), "meta={meta}");
+    }
+
+    #[test]
+    fn pop_in_easing_and_opacity_mapping_are_monotonic() {
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert!(ease_out_cubic(0.5) > 0.8, "三次缓出应快速起势、轻柔落稳");
+        assert_eq!(theme::opacity_pct_to_alpha(100), 255);
+        assert!(theme::opacity_pct_to_alpha(55) >= 140);
+        assert!(theme::opacity_pct_to_alpha(75) < theme::opacity_pct_to_alpha(96));
     }
 }

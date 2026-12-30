@@ -8,12 +8,12 @@ use eframe::egui;
 use clippin_core::config::Config;
 use clippin_ui_kit::{Metrics, Role, Theme};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowLongPtrW, GetWindowThreadProcessId, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
+    EnumWindows, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
 };
 
 /// 整窗不透明度默认 96%（约 245），用户可在设置中调节 55%~100%。
@@ -242,7 +242,15 @@ pub fn apply_look(ctx: &egui::Context, config: &Config) {
         style.spacing.icon_spacing = m.px_f32(Metrics::SPACE_2);
         style.spacing.button_padding = egui::vec2(m.px_f32(Metrics::SPACE_2), m.px_f32(4.0));
         style.spacing.menu_margin = egui::Margin::same(Metrics::SPACE_2 as i8);
+        // Win11 Fluent 悬浮细滚动条
+        style.spacing.scroll = egui::style::ScrollStyle::floating();
+        style.spacing.scroll.bar_width = 5.0;
+        style.spacing.scroll.floating_width = 3.0;
+        style.spacing.scroll.bar_inner_margin = 3.0;
         style.visuals.menu_corner_radius = (Metrics::RADIUS_SURFACE as u8).into();
+        style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.line);
+        style.visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.0, p.accent.gamma_multiply(0.55));
     });
 }
 
@@ -255,14 +263,13 @@ pub fn card(p: &Palette, radius: u8) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(12, 10))
 }
 
-/// 给当前窗口挂上圆角 + 指定不透明度（55..=100%）。支持运行时实时调整。
-pub fn dress_window_with_opacity(opacity_pct: u8) {
-    let pct = opacity_pct.clamp(55, 100);
-    let alpha = ((pct as f32 / 100.0) * 255.0).round().clamp(140.0, 255.0) as u8;
+/// 直接按 0..=255 字节不透明度刷新当前可见主窗口（用于弹出渐入动画与剪贴板背景不透明度）。
+/// 返回是否成功命中并设置主窗口句柄（首帧窗口未可见时返回 false 便于下一帧补设）。
+pub fn set_window_alpha_byte(alpha: u8) -> bool {
     unsafe {
         let hwnd = find_own_window();
         if hwnd.is_null() {
-            return;
+            return false;
         }
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
@@ -272,15 +279,66 @@ pub fn dress_window_with_opacity(opacity_pct: u8) {
             std::mem::size_of::<u32>() as u32,
         );
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
-        let _ = SetLayeredWindowAttributes(hwnd, 0, alpha, 0x0000_0002);
+        if (style & WS_EX_LAYERED as isize) == 0 {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+        }
+        SetLayeredWindowAttributes(hwnd, 0, alpha, 0x0000_0002) != 0
     }
 }
 
-/// 给当前窗口挂上圆角 + 默认 96% 不透明。首帧调一次即可。
+/// 把百分比不透明度（55..=100）换算成 Win32 分层窗口 alpha 字节（140..=255）。
+pub fn opacity_pct_to_alpha(opacity_pct: u8) -> u8 {
+    let pct = opacity_pct.clamp(55, 100);
+    ((pct as f32 / 100.0) * 255.0).round().clamp(140.0, 255.0) as u8
+}
+
+/// 给当前可见主窗口挂上圆角 + 指定不透明度（55..=100%）。支持运行时实时调整。
+#[allow(dead_code)]
+pub fn dress_window_with_opacity(opacity_pct: u8) -> bool {
+    set_window_alpha_byte(opacity_pct_to_alpha(opacity_pct))
+}
+
+/// 给当前窗口挂上圆角 + 100% 不透明（用于设置页、图片预览等主窗口，不受剪贴板透明度影响）。
 pub fn dress_window() {
     let _ = WINDOW_ALPHA_DEFAULT;
-    dress_window_with_opacity(96);
+    let _ = set_window_alpha_byte(255);
+}
+
+/// 把当前可见主窗口相对锚点纵坐标平滑偏移 `dy_px` 物理像素（用于剪贴板弹出上浮动画）。
+pub fn set_window_top_pos(base_x: i32, y: i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    unsafe {
+        let hwnd = find_own_window();
+        if hwnd.is_null() {
+            return;
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            base_x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// 读取当前可见主窗口左上角物理坐标 `(x, y)`。
+pub fn current_window_pos() -> Option<(i32, i32)> {
+    unsafe {
+        let hwnd = find_own_window();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+        Some((rect.left, rect.top))
+    }
 }
 
 /// 在首帧真实 Win32 物理坐标系下二次校准窗口位置：
@@ -356,6 +414,14 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, &mut pid);
     if pid != me {
+        return 1;
+    }
+    // 跳过 winit/IME/OpenGL 隐藏辅助窗口，精确命中真正可见的 ClipPin 主窗口
+    if IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+    let mut r: RECT = std::mem::zeroed();
+    if GetWindowRect(hwnd, &mut r) == 0 || (r.right - r.left) < 60 || (r.bottom - r.top) < 60 {
         return 1;
     }
     let out = lparam as *mut HWND;
