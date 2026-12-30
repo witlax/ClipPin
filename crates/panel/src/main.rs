@@ -4,6 +4,7 @@
 
 mod icons;
 mod keys;
+mod noactivate;
 mod paste;
 mod settings;
 mod theme;
@@ -60,7 +61,10 @@ fn main() -> eframe::Result {
     }
     let focus = parse_focus();
     let settings_mode = std::env::args().any(|a| a == "--settings");
+    let search_mode = std::env::args().any(|a| a == "--search");
     let view_image_path = parse_arg_value("--view");
+    // 常规剪贴板呼出走「不抢焦点」模式：原应用的输入框与光标绝不失焦、不消失。
+    let non_activating = !settings_mode && view_image_path.is_none() && !search_mode;
     // 配置以 daemon 生效值为准（附带修订号）；daemon 不在时退回本地文件。
     let (config, config_rev) = fetch_config_snapshot().unwrap_or_else(|| (Config::load(), 0));
     i18n::set_lang_str(&config.language);
@@ -69,7 +73,7 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_min_inner_size([PANEL_MIN_W, PANEL_MIN_H])
         .with_decorations(false)
-        .with_active(true);
+        .with_active(!non_activating);
 
     // 任务栏/Alt+Tab 的窗口图标：不设就会显示 eframe 自带的默认图标（那个四点的黑方块）。
     if let Some(img) = load_app_icon(64) {
@@ -102,6 +106,7 @@ fn main() -> eframe::Result {
             .with_inner_size([w, h])
             .with_resizable(true)
             .with_always_on_top()
+            .with_taskbar(false)
             .with_position(near_cursor(w, h));
     }
 
@@ -121,6 +126,9 @@ fn main() -> eframe::Result {
                 app.open_settings();
             } else if let Some(path) = view_image_path {
                 app.open_image_viewer(path);
+            } else {
+                app.no_activate_mode = non_activating;
+                app.start_hooks(&cc.egui_ctx);
             }
             Ok(Box::new(app))
         }),
@@ -731,6 +739,14 @@ struct PanelApp {
     preview_tex: Option<(i64, egui::TextureHandle)>,
     /// 独立图片预览窗口状态（仅 `--view <path>` 模式使用）。
     viewer: Option<ImageViewerState>,
+    /// 非激活态全局键鼠钩子（保留原输入框焦点的同时完整支持键盘操控与点外部收起）。
+    hooks: Option<noactivate::PanelHooks>,
+    /// 当前是否处于「不抢焦点（WS_EX_NOACTIVATE）」模式（展开搜索框时临时激活以支持输入法）。
+    no_activate_mode: bool,
+    /// `WS_EX_NOACTIVATE` 样式是否已落到可见主窗口上。
+    no_activate_applied: bool,
+    /// 表情页网格列数（用于非激活态键盘上下方向键逐行移动）。
+    emoji_grid_cols: usize,
 }
 
 impl PanelApp {
@@ -796,6 +812,10 @@ impl PanelApp {
             quicklook_pinned: false,
             preview_tex: None,
             viewer: None,
+            hooks: None,
+            no_activate_mode: !search_mode,
+            no_activate_applied: false,
+            emoji_grid_cols: 6,
         };
         if emoji_mode {
             app.filter = Filter::Emoji;
@@ -803,6 +823,263 @@ impl PanelApp {
         }
         app.refresh();
         app
+    }
+
+    fn start_hooks(&mut self, ctx: &egui::Context) {
+        let autohide = std::env::var_os("CLIPPIN_NO_AUTOHIDE").is_none();
+        let custom = [
+            self.config.key_paste.as_str(),
+            self.config.key_copy.as_str(),
+            self.config.key_pin.as_str(),
+            self.config.key_delete.as_str(),
+            self.config.key_close.as_str(),
+        ];
+        self.hooks = Some(noactivate::PanelHooks::start(
+            ctx.clone(),
+            self.no_activate_mode,
+            autohide,
+            &custom,
+        ));
+    }
+
+    fn stop_hooks(&mut self) {
+        if let Some(mut h) = self.hooks.take() {
+            h.stop();
+        }
+    }
+
+    fn enter_search_mode(&mut self, ctx: &egui::Context) {
+        if self.filter == Filter::Emoji {
+            self.filter = Filter::All;
+            self.refresh();
+        }
+        self.search_open = true;
+        self.focus_search = true;
+        if self.no_activate_mode {
+            self.no_activate_mode = false;
+            self.no_activate_applied = false;
+            if let Some(h) = &self.hooks {
+                h.set_intercept_keys(false);
+            }
+            theme::activate_own_window();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    fn leave_search_mode(&mut self) {
+        self.search_open = false;
+        self.search_focused = false;
+        self.query.clear();
+        self.selected = 0;
+        self.refresh();
+        self.no_activate_mode = true;
+        self.no_activate_applied = theme::set_no_activate(true);
+        if let Some(target) = self.focus {
+            theme::restore_foreground_window(target);
+        }
+        if let Some(h) = &self.hooks {
+            h.set_intercept_keys(true);
+        }
+    }
+
+    /// 把低层键盘钩子收到的按键映射到剪贴板操作（在 WS_EX_NOACTIVATE 下不抢焦点也能全键盘操作）。
+    #[allow(clippy::too_many_arguments)]
+    fn handle_hooked_key(
+        &mut self,
+        ctx: &egui::Context,
+        vk: u32,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        action: &mut Option<Action>,
+        open_settings: &mut bool,
+    ) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            VK_DELETE, VK_DOWN, VK_END, VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_OEM_2,
+            VK_OEM_COMMA, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+        };
+        let matches_spec = |spec: &str, fallback: &str| -> bool {
+            let ck = noactivate::parse_custom_key(spec)
+                .or_else(|| noactivate::parse_custom_key(fallback));
+            ck.is_some_and(|c| c.vk == vk && c.ctrl == ctrl && c.shift == shift && c.alt == alt)
+        };
+
+        // Tab / Shift+Tab 切换全部分类页签
+        if vk == VK_TAB as u32 && !ctrl && !alt {
+            self.cycle_filter(!shift);
+            return;
+        }
+        // Ctrl+F / '/' 展开搜索框并激活输入
+        if (ctrl && !shift && !alt && vk == 0x46) || (!ctrl && !shift && !alt && vk == VK_OEM_2 as u32)
+        {
+            self.enter_search_mode(ctx);
+            return;
+        }
+        // Ctrl+, 打开设置
+        if ctrl && !shift && !alt && vk == VK_OEM_COMMA as u32 {
+            *open_settings = true;
+            return;
+        }
+        // F2 直接启动区域截图
+        if !ctrl && !shift && !alt && vk == VK_F2 as u32 {
+            self.stop_hooks();
+            let _ = clippin_core::ipc::call(&clippin_core::ipc::Request::StartCapture);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        // 关闭键（默认 Esc）
+        if matches_spec(&self.config.key_close, "Esc") {
+            if self.quicklook_pinned {
+                self.quicklook_pinned = false;
+            } else if self.menu_at.is_some() || self.row_menu.is_some() {
+                self.menu_at = None;
+                self.row_menu = None;
+            } else if self.clear_open {
+                self.clear_open = false;
+                self.clear_armed = None;
+            } else {
+                self.stop_hooks();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+
+        // 表情页网格导航与回车粘贴
+        if self.filter == Filter::Emoji {
+            if !ctrl && !shift && !alt && vk == VK_SPACE as u32 {
+                self.emoji_tab = if self.emoji_tab == 0 { 1 } else { 0 };
+                self.emoji_cursor = 0;
+                self.sync_emoji_pick();
+                return;
+            }
+            let total = if self.emoji_tab == 0 {
+                BUILTIN_EMOJI.len()
+            } else {
+                self.emoji_items.len()
+            };
+            let cols = self.emoji_grid_cols.max(2);
+            if total > 0 && !ctrl && !shift && !alt {
+                let mut moved = false;
+                if vk == VK_RIGHT as u32 {
+                    self.emoji_cursor = (self.emoji_cursor + 1).min(total - 1);
+                    moved = true;
+                } else if vk == VK_LEFT as u32 {
+                    self.emoji_cursor = self.emoji_cursor.saturating_sub(1);
+                    moved = true;
+                } else if vk == VK_DOWN as u32 {
+                    self.emoji_cursor = (self.emoji_cursor + cols).min(total - 1);
+                    moved = true;
+                } else if vk == VK_UP as u32 {
+                    self.emoji_cursor = self.emoji_cursor.saturating_sub(cols);
+                    moved = true;
+                }
+                if moved {
+                    self.sync_emoji_pick();
+                    return;
+                }
+            }
+            if matches_spec(&self.config.key_paste, "Enter") {
+                match self.emoji_pick.clone() {
+                    Some(EmojiPick::Text(t)) => *action = Some(Action::PasteEmojiText(t)),
+                    Some(EmojiPick::Image(p)) => {
+                        *action = Some(Action::PasteEmojiImage(p.to_string_lossy().into_owned()));
+                    }
+                    None => {}
+                }
+            }
+            return;
+        }
+
+        // Space 开关悬浮放大预览
+        if !ctrl
+            && !shift
+            && !alt
+            && vk == VK_SPACE as u32
+            && !self.config.preview_trigger.eq_ignore_ascii_case("off")
+        {
+            self.quicklook_pinned = !self.quicklook_pinned;
+            return;
+        }
+        // 列表上下 / 翻页 / 左右切分类
+        if !ctrl && !shift && !alt {
+            if vk == VK_DOWN as u32 {
+                self.move_selection(1);
+                return;
+            }
+            if vk == VK_UP as u32 {
+                self.move_selection(-1);
+                return;
+            }
+            if vk == VK_NEXT as u32 {
+                self.move_selection(6);
+                return;
+            }
+            if vk == VK_PRIOR as u32 {
+                self.move_selection(-6);
+                return;
+            }
+            if vk == VK_HOME as u32 {
+                self.selected = 0;
+                self.scroll_to_selected = true;
+                return;
+            }
+            if vk == VK_END as u32 {
+                self.selected = self.visible.len().saturating_sub(1);
+                self.scroll_to_selected = true;
+                return;
+            }
+            if vk == VK_RIGHT as u32 {
+                self.cycle_filter(true);
+                return;
+            }
+            if vk == VK_LEFT as u32 {
+                self.cycle_filter(false);
+                return;
+            }
+        }
+        // 数字键 1..9 或 Ctrl+1..9 快贴
+        if !shift && !alt && (0x31..=0x39).contains(&vk) {
+            *action = Some(Action::Paste((vk - 0x31) as usize));
+            return;
+        }
+        // Ctrl+T 贴图 / Ctrl+O OCR
+        if ctrl && !shift && !alt && vk == 0x54 {
+            if let Some(item) = self.current().cloned() {
+                if let Some(path) = item.blob_path.filter(|p| !p.is_empty()) {
+                    *action = Some(Action::PinWindow(path));
+                } else {
+                    self.stop_hooks();
+                    let _ = clippin_core::ipc::call(&clippin_core::ipc::Request::PinClipboard);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            return;
+        }
+        if ctrl && !shift && !alt && vk == 0x4F {
+            if let Some(path) = self
+                .current()
+                .and_then(|it| it.blob_path.clone())
+                .filter(|p| !p.is_empty())
+            {
+                *action = Some(Action::Ocr(path));
+            }
+            return;
+        }
+        if matches_spec(&self.config.key_paste, "Enter") || (!ctrl && !shift && !alt && vk == VK_RETURN as u32) {
+            *action = Some(Action::Paste(self.selected));
+        } else if matches_spec(&self.config.key_copy, "Ctrl+C") {
+            *action = Some(Action::Copy(self.selected));
+        } else if matches_spec(&self.config.key_delete, "Delete") || (!ctrl && !shift && !alt && vk == VK_DELETE as u32) {
+            if !self.picked.is_empty() {
+                *action = Some(Action::DeleteMany(self.picked.iter().copied().collect()));
+            } else if let Some(item) = self.current() {
+                *action = Some(Action::Delete(item.id));
+            }
+        } else if matches_spec(&self.config.key_pin, "Ctrl+P") {
+            if let Some(item) = self.current() {
+                *action = Some(Action::Pin(item.id));
+            }
+        }
     }
 
     fn open_settings(&mut self) {
@@ -1506,6 +1783,8 @@ impl PanelApp {
         };
         let item = self.items[item_index].clone();
         let target = self.focus.unwrap_or(0);
+        // 粘贴前先卸掉低层钩子，避免干扰系统按键发送
+        self.stop_hooks();
         let mut writer = paste::SystemClipboard;
         let mut echo = paste::SystemEcho;
         let mut focus = paste::SystemFocus;
@@ -1514,9 +1793,11 @@ impl PanelApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             paste::PasteOutcome::CopiedOnly => {
+                self.start_hooks(ctx);
                 self.set_toast(tr("已复制，请手动粘贴", "Copied; paste manually"));
             }
             paste::PasteOutcome::Failed(err) => {
+                self.start_hooks(ctx);
                 self.error = Some(format!("{}: {err}", tr("写入剪贴板失败", "Clipboard write failed")));
             }
         }
@@ -1737,10 +2018,17 @@ impl eframe::App for PanelApp {
         }
 
         if self.first_frame {
-            // 热键拉起的进程默认拿不到前台焦点，主动要一次。
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if self.no_activate_mode {
+                // 不抢焦点模式：绝不主动 Focus，并立刻锁定 WS_EX_NOACTIVATE，保持原输入框光标不消失
+                self.no_activate_applied = theme::set_no_activate(true);
+            } else {
+                // --search 等显式输入模式才主动要焦点
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             theme::clamp_window_to_cursor_work_area(true);
             self.pop_in_anchor = theme::current_window_pos();
+        } else if self.no_activate_mode && !self.no_activate_applied {
+            self.no_activate_applied = theme::set_no_activate(true);
         }
 
         // 剪贴板弹出动画 + 窗口不透明度（仅作用于剪贴板面板；自动重试确保命中可见主窗口）
@@ -1784,21 +2072,75 @@ impl eframe::App for PanelApp {
             self.window_dressed = true;
         }
 
-        // 失焦即隐藏：必须「先拿到过焦点」且已过 300ms，否则刚弹出就被自己关掉。
+        let mut action: Option<Action> = None;
+        let mut open_settings = false;
+
+        // 失焦/点外部即隐藏：
+        // - 非激活态（默认）：点击面板外部立即收起，或用户 Alt+Tab 切走前台应用时自动收起；
+        // - 激活态（搜索框展开）：保留原有的失焦收起逻辑。
         // 调试/截图时可设 CLIPPIN_NO_AUTOHIDE=1 关掉这个行为。
         let autohide = std::env::var_os("CLIPPIN_NO_AUTOHIDE").is_none();
-        if autohide {
-            if let Some(focused) = ctx.input(|i| i.viewport().focused) {
-                if focused {
-                    self.got_focus = true;
-                } else if self.got_focus && self.opened.elapsed().as_millis() > 300 {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        let hooked_events = self
+            .hooks
+            .as_ref()
+            .map(|h| h.drain())
+            .unwrap_or_default();
+        for ev in hooked_events {
+            match ev {
+                noactivate::HookEvent::OutsideClick => {
+                    if autohide && !self.clear_open {
+                        self.stop_hooks();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
+                    }
+                }
+                noactivate::HookEvent::Key {
+                    vk,
+                    ctrl,
+                    shift,
+                    alt,
+                } => {
+                    if self.no_activate_mode {
+                        self.handle_hooked_key(
+                            &ctx,
+                            vk,
+                            ctrl,
+                            shift,
+                            alt,
+                            &mut action,
+                            &mut open_settings,
+                        );
+                    }
                 }
             }
         }
 
-        let mut action: Option<Action> = None;
-        let mut open_settings = false;
+        if autohide {
+            if self.no_activate_mode {
+                if let Some(orig) = self.focus.filter(|&h| h != 0) {
+                    if self.opened.elapsed().as_millis() > 400 {
+                        let fg = unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+                                as isize
+                        };
+                        let own = theme::own_window_hwnd();
+                        if fg != 0 && fg != orig && fg != own {
+                            self.stop_hooks();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            return;
+                        }
+                    }
+                }
+            } else if let Some(focused) = ctx.input(|i| i.viewport().focused) {
+                if focused {
+                    self.got_focus = true;
+                } else if self.got_focus && self.opened.elapsed().as_millis() > 300 {
+                    self.stop_hooks();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+            }
+        }
 
         // 尺寸记忆：拖完窗口停手半秒才写盘，拖的过程中不反复落配置。
         self.track_size(&ctx);
@@ -1832,12 +2174,7 @@ impl eframe::App for PanelApp {
                 || (!self.search_focused && i.consume_key(egui::Modifiers::NONE, egui::Key::Slash))
         });
         if open_search_key {
-            if self.filter == Filter::Emoji {
-                self.filter = Filter::All;
-                self.refresh();
-            }
-            self.search_open = true;
-            self.focus_search = true;
+            self.enter_search_mode(&ctx);
         }
 
         // Ctrl+, 打开设置；F2 直接开始区域截图
@@ -1861,11 +2198,7 @@ impl eframe::App for PanelApp {
                 action = Some(Action::Paste(self.selected));
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                self.query.clear();
-                self.search_open = false;
-                self.search_focused = false;
-                self.selected = 0;
-                self.refresh();
+                self.leave_search_mode();
             }
         }
 
@@ -1879,11 +2212,9 @@ impl eframe::App for PanelApp {
                     self.menu_at = None;
                     self.row_menu = None;
                 } else if self.search_open {
-                    self.search_open = false;
-                    self.query.clear();
-                    self.selected = 0;
-                    self.refresh();
+                    self.leave_search_mode();
                 } else {
+                    self.stop_hooks();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             } else if self.filter != Filter::Emoji {
@@ -2107,18 +2438,10 @@ impl eframe::App for PanelApp {
                             tr("搜索历史（/ 或 Ctrl+F）", "Search History (/ or Ctrl+F)")
                         };
                         if icons::icon_button(ui, search_icon, search_tip).clicked() {
-                            self.search_open = !self.search_open;
-                            if self.search_open {
-                                if self.filter == Filter::Emoji {
-                                    self.filter = Filter::All;
-                                    self.refresh();
-                                }
-                                self.focus_search = true;
+                            if !self.search_open {
+                                self.enter_search_mode(&ctx);
                             } else {
-                                self.query.clear();
-                                self.search_focused = false;
-                                self.selected = 0;
-                                self.refresh();
+                                self.leave_search_mode();
                             }
                         }
                     });
@@ -4754,6 +5077,7 @@ impl PanelApp {
         let dim = p.weak;
         let avail = ui.available_width();
         let cols = ((avail + 6.0) / 46.0).floor().max(6.0) as usize;
+        self.emoji_grid_cols = cols;
         let gap = 6.0;
         let cell = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(34.0);
 
@@ -5003,6 +5327,7 @@ impl PanelApp {
         // ---- 网格（支持方向键纯键盘游走 + 回车粘贴）
         let avail = ui.available_width();
         let cols = ((avail + 8.0) / 96.0).floor().max(2.0) as usize;
+        self.emoji_grid_cols = cols;
         let gap = 8.0;
         let cell = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(56.0);
         let total = self.emoji_items.len();

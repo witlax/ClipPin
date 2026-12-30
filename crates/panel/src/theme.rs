@@ -12,8 +12,10 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
+    EnumWindows, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsWindowVisible, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 /// 整窗不透明度默认 96%（约 245），用户可在设置中调节 55%~100%。
@@ -302,6 +304,113 @@ pub fn dress_window_with_opacity(opacity_pct: u8) -> bool {
 pub fn dress_window() {
     let _ = WINDOW_ALPHA_DEFAULT;
     let _ = set_window_alpha_byte(255);
+}
+
+/// 切换剪贴板主窗口的「不抢焦点（WS_EX_NOACTIVATE）」属性：
+/// - `enable = true`：点击、滚轮、切分类、粘贴都不会夺走目标应用的焦点，原输入框与光标保持不动；
+/// - `enable = false`：展开搜索框需要键盘输入文字时临时恢复可激活，支持正常中英文输入法。
+pub fn set_no_activate(enable: bool) -> bool {
+    unsafe {
+        let hwnd = find_own_window();
+        if hwnd.is_null() {
+            return false;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let flags = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
+        let next = if enable {
+            style | flags
+        } else {
+            style & !(WS_EX_NOACTIVATE as isize)
+        };
+        if next != style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        true
+    }
+}
+
+/// 搜索框展开时主动激活面板窗口，确保中文输入法与光标正确落入搜索输入框。
+pub fn activate_own_window() {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    unsafe {
+        let hwnd = find_own_window();
+        if hwnd.is_null() {
+            return;
+        }
+        let _ = set_no_activate(false);
+        if SetForegroundWindow(hwnd) != 0 {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+        let me_tid = GetCurrentThreadId();
+        if fg_tid != 0 && fg_tid != me_tid {
+            AttachThreadInput(me_tid, fg_tid, 1);
+            let _ = SetForegroundWindow(hwnd);
+            AttachThreadInput(me_tid, fg_tid, 0);
+        }
+    }
+}
+
+/// 关闭搜索框后把前台焦点礼貌还给呼出前的原窗口。
+pub fn restore_foreground_window(target: isize) {
+    if target == 0 {
+        return;
+    }
+    unsafe {
+        let _ = SetForegroundWindow(target as HWND);
+    }
+}
+
+/// 返回当前可见主窗口句柄（用于判断前台窗口是否仍是自身）。
+pub fn own_window_hwnd() -> isize {
+    find_own_window() as isize
+}
+
+/// 判断屏幕物理坐标 `(x, y)` 是否落在本进程任一可见窗口内（含剪贴板主窗与悬浮预览窗）。
+pub fn point_in_own_visible_windows(x: i32, y: i32) -> bool {
+    struct HitCtx {
+        pid: u32,
+        x: i32,
+        y: i32,
+        hit: bool,
+    }
+    unsafe extern "system" fn hit_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut HitCtx);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != ctx.pid || IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut r) == 0 || (r.right - r.left) < 40 || (r.bottom - r.top) < 40 {
+            return 1;
+        }
+        if ctx.x >= r.left && ctx.x <= r.right && ctx.y >= r.top && ctx.y <= r.bottom {
+            ctx.hit = true;
+            return 0;
+        }
+        1
+    }
+    let mut ctx = HitCtx {
+        pid: unsafe { GetCurrentProcessId() },
+        x,
+        y,
+        hit: false,
+    };
+    unsafe {
+        EnumWindows(Some(hit_proc), &mut ctx as *mut HitCtx as LPARAM);
+    }
+    ctx.hit
 }
 
 /// 把当前可见主窗口相对锚点纵坐标平滑偏移 `dy_px` 物理像素（用于剪贴板弹出上浮动画）。
