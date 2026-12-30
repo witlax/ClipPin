@@ -30,8 +30,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-AppMutex=Global\clippin-daemon-single-instance
-CloseApplications=yes
+CloseApplications=force
+CloseApplicationsFilter=*.exe
 RestartApplications=no
 MinVersion=10.0.17763
 
@@ -67,4 +67,27 @@ Filename: "{app}\{#AppExeName}"; Description: "立即启动 {#AppName}"; Flags: 
 
 [UninstallRun]
 ; 卸载前优雅退出后台常驻进程（用户数据 %APPDATA%\ClipPin 默认保留，不会误删历史）
-Filename: "{cmd}"; Parameters: "/C taskkill /IM ClipPin.exe /F >NUL 2>&1 & taskkill /IM clippin-daemon.exe /F >NUL 2>&1"; Flags: runhidden; RunOnceId: "StopClipPinDaemon"
+Filename: "{cmd}"; Parameters: "/C taskkill /IM ClipPin.exe /F >NUL 2>&1 & taskkill /IM clippin-daemon.exe /F >NUL 2>&1 & taskkill /IM clippin-panel.exe /F >NUL 2>&1 & taskkill /IM clippin-overlay.exe /F >NUL 2>&1 & taskkill /IM clippin-pin.exe /F >NUL 2>&1 & taskkill /IM clippin-ocr.exe /F >NUL 2>&1 & taskkill /IM clippin-save.exe /F >NUL 2>&1"; Flags: runhidden; RunOnceId: "StopClipPinDaemon"
+
+[Code]
+procedure StopRunningClipPin();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{cmd}'),
+    '/C taskkill /F /IM ClipPin.exe /IM clippin-daemon.exe /IM clippin-panel.exe /IM clippin-overlay.exe /IM clippin-pin.exe /IM clippin-ocr.exe /IM clippin-save.exe /IM RapidOCR-json.exe >NUL 2>&1',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(350);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningClipPin();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  StopRunningClipPin();
+  Result := True;
+end;

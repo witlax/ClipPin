@@ -9,6 +9,7 @@
 
 mod annotate;
 mod color_picker;
+mod gdiplus;
 mod glass;
 mod handoff;
 mod interaction;
@@ -1018,6 +1019,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
         }
         WM_IME_STARTCOMPOSITION => {
             IME_COMPOSING.store(true, Ordering::Relaxed);
+            if let Some(app) = APP.get() {
+                if let Ok(app) = app.lock() {
+                    sync_ime_position(hwnd, &app);
+                }
+            }
+            DefWindowProcW(hwnd, msg, iparam, lparam)
+        }
+        WM_IME_COMPOSITION => {
+            if let Some(app) = APP.get() {
+                if let Ok(app) = app.lock() {
+                    sync_ime_position(hwnd, &app);
+                }
+            }
             DefWindowProcW(hwnd, msg, iparam, lparam)
         }
         WM_IME_ENDCOMPOSITION => {
@@ -1330,6 +1344,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                         );
                                         app.caret_visible = true;
                                         SetTimer(hwnd, TIMER_CARET, 530, None);
+                                        sync_ime_position(hwnd, &app);
                                         InvalidateRect(hwnd, std::ptr::null(), 0);
                                         return 0;
                                     }
@@ -1341,9 +1356,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                     SetCapture(hwnd);
                                     SetCursor(cursor_for_app(&app, pt));
                                 } else if let Some((idx, handle)) = app.selected.and_then(|idx| {
-                                    let h = app.shapes.get(idx)?.hit_handle(pt, 9);
-                                    (h != ShapeHandle::None && app.tool != Tool::Eraser)
-                                        .then_some((idx, h))
+                                    let shape = app.shapes.get(idx)?;
+                                    let h = shape.hit_handle(pt, 9);
+                                    if h == ShapeHandle::None || app.tool == Tool::Eraser {
+                                        return None;
+                                    }
+                                    // 切换到其他绘制工具（如从矩形切画笔）后，点图形本体不再劫持为拖动；
+                                    // 只有「移动工具」、同一工具的边框/本体、或明确拖拽控制点时才调整选中图形。
+                                    if h == ShapeHandle::Body
+                                        && app.tool != Tool::Move
+                                        && shape.tool != app.tool
+                                    {
+                                        return None;
+                                    }
+                                    Some((idx, h))
                                 }) {
                                     // 任何工具下点中当前选中标注的控制点/本体均可直接拖拽移动/缩放/改箭头方向
                                     commit_text(&mut app);
@@ -1442,6 +1468,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                             }
                                             app.caret_visible = true;
                                             SetTimer(hwnd, TIMER_CARET, 530, None);
+                                            sync_ime_position(hwnd, &app);
                                         }
                                         Tool::Number => {
                                             // 序号是「点一下放一个」，不需要拖
@@ -1923,6 +1950,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 pass_to_def = true;
                             }
                         }
+                        if a.text_at.is_some() {
+                            sync_ime_position(hwnd, a);
+                        }
                     } else if let Some(spec) = key_spec(key, ctrl, shift, alt) {
                         let profile = BindingProfile::from_config(&cfg);
                         let before = snapshot_of(&app);
@@ -2191,6 +2221,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             {
                                 a.caret_visible = true;
                                 SetTimer(hwnd, TIMER_CARET, 530, None);
+                                sync_ime_position(hwnd, a);
                                 InvalidateRect(hwnd, std::ptr::null(), 0);
                             }
                         }
@@ -2286,6 +2317,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 }
                             }
                             _ => {}
+                        }
+                        if dirty {
+                            sync_ime_position(hwnd, a);
                         }
                     }
                 }
@@ -2883,6 +2917,138 @@ fn editing_text_preview_shape(app: &App) -> Option<Shape> {
     Some(prev)
 }
 
+/// 将 Windows 输入法（微软拼音 / 搜狗 / 微信输入法等）的组字框与候选窗精准定位到当前文字光标正下方，
+/// 彻底解决候选框跑去屏幕左上角的问题。
+unsafe fn sync_ime_position(hwnd: HWND, app: &App) {
+    #[repr(C)]
+    struct CompositionForm {
+        dw_style: u32,
+        pt_current_pos: POINT,
+        rc_area: RECT,
+    }
+    #[repr(C)]
+    struct CandidateForm {
+        dw_index: u32,
+        dw_style: u32,
+        pt_current_pos: POINT,
+        rc_area: RECT,
+    }
+    #[repr(C)]
+    struct LogFontW {
+        lf_height: i32,
+        lf_width: i32,
+        lf_escapement: i32,
+        lf_orientation: i32,
+        lf_weight: i32,
+        lf_italic: u8,
+        lf_underline: u8,
+        lf_strike_out: u8,
+        lf_char_set: u8,
+        lf_out_precision: u8,
+        lf_clip_precision: u8,
+        lf_quality: u8,
+        lf_pitch_and_family: u8,
+        lf_face_name: [u16; 32],
+    }
+    #[link(name = "imm32")]
+    extern "system" {
+        fn ImmGetContext(hwnd: HWND) -> isize;
+        fn ImmSetCompositionWindow(himc: isize, lp_comp_form: *const CompositionForm) -> i32;
+        fn ImmSetCandidateWindow(himc: isize, lp_candidate: *const CandidateForm) -> i32;
+        fn ImmSetCompositionFontW(himc: isize, lplf: *const LogFontW) -> i32;
+        fn ImmReleaseContext(hwnd: HWND, himc: isize) -> i32;
+    }
+    const CFS_POINT: u32 = 0x0002;
+    const CFS_CANDIDATEPOS: u32 = 0x0040;
+    const CFS_EXCLUDE: u32 = 0x0080;
+
+    let Some(prev) = editing_text_preview_shape(app) else {
+        return;
+    };
+    let himc = ImmGetContext(hwnd);
+    if himc == 0 {
+        return;
+    }
+    let pad = if prev.text_box {
+        prev.text_box_pad.clamp(2, 24)
+    } else {
+        0
+    };
+    let out_pad = if prev.text_outline {
+        prev.text_outline_width.clamp(1, 6)
+    } else {
+        0
+    };
+    let size = prev.width + 12;
+    let (cx_off, cy_off, lh) = if app.text_buf.is_empty() {
+        (0, 0, (size as f32 * 1.25).round() as i32)
+    } else {
+        annotate::measure_caret_offset_at(
+            &prev.text,
+            app.text_caret,
+            size,
+            prev.bold,
+            prev.italic,
+            &prev.font_name,
+        )
+    };
+    let cx = (prev.a.0 + pad + out_pad + cx_off + 2).clamp(4, (app.width - 8).max(4));
+    let cy = (prev.a.1 + pad + out_pad + cy_off).clamp(4, (app.height - 8).max(4));
+
+    let comp = CompositionForm {
+        dw_style: CFS_POINT,
+        pt_current_pos: POINT { x: cx, y: cy },
+        rc_area: RECT {
+            left: cx,
+            top: cy,
+            right: cx + 2,
+            bottom: cy + lh,
+        },
+    };
+    ImmSetCompositionWindow(himc, &comp);
+
+    let cand_pos = CandidateForm {
+        dw_index: 0,
+        dw_style: CFS_CANDIDATEPOS,
+        pt_current_pos: POINT {
+            x: cx,
+            y: (cy + lh + 4).min(app.height - 4),
+        },
+        rc_area: RECT {
+            left: cx,
+            top: cy,
+            right: cx + 4,
+            bottom: cy + lh + 4,
+        },
+    };
+    ImmSetCandidateWindow(himc, &cand_pos);
+
+    let cand_excl = CandidateForm {
+        dw_index: 0,
+        dw_style: CFS_EXCLUDE,
+        pt_current_pos: POINT { x: cx, y: cy },
+        rc_area: RECT {
+            left: cx,
+            top: cy,
+            right: cx + 4,
+            bottom: cy + lh + 4,
+        },
+    };
+    ImmSetCandidateWindow(himc, &cand_excl);
+
+    let mut lf: LogFontW = zero();
+    lf.lf_height = -size;
+    lf.lf_weight = if prev.bold { 700 } else { 400 };
+    lf.lf_italic = u8::from(prev.italic);
+    lf.lf_char_set = 1; // DEFAULT_CHARSET
+    for (i, u) in prev.font_name.encode_utf16().take(31).enumerate() {
+        lf.lf_face_name[i] = u;
+    }
+    ImmSetCompositionFontW(himc, &lf);
+
+    ImmReleaseContext(hwnd, himc);
+}
+
 fn commit_text(app: &mut App) {
     let Some(at) = app.text_at.take() else {
         return;
@@ -2967,8 +3133,9 @@ fn apply_btn(app: &mut App, btn: Btn) {
         Btn::Tool(i) | Btn::PopTool(i) => {
             commit_text(app);
             let picked = Tool::ALL[i.min(Tool::ALL.len() - 1)];
-            // 任何工具切换先清掉旧弹层，彻底杜绝上一个功能的二级栏/菜单残留
+            // 任何工具切换先清掉旧弹层与旧选中框，彻底杜绝上一个图形/二级栏干扰新绘制
             app.popup = None;
+            app.selected = None;
             if matches!(btn, Btn::Tool(_)) && picked == app.tool && picked != Tool::Move {
                 // 主栏同一功能图标再点一次 = 取消该工具，退回「移动截图框」
                 app.tool = Tool::Move;
@@ -2986,6 +3153,7 @@ fn apply_btn(app: &mut App, btn: Btn) {
             if let Some(s) = app.sticker_src.get(start + slot).cloned() {
                 app.pending_sticker = Some(s);
                 app.tool = Tool::Sticker;
+                app.selected = None;
                 app.popup = None;
                 app.hint = Some(
                 tr("在选区里点一下放下表情贴纸", "Click inside the selection to place sticker")
@@ -3008,31 +3176,37 @@ fn apply_btn(app: &mut App, btn: Btn) {
                 app.popup = None;
                 if matches!(group, Group::Shapes | Group::Brushes | Group::Mosaic) {
                     app.tool = Tool::Move;
+                    app.selected = None;
                 }
             } else {
                 // 切换到新的分组菜单：旧弹层自动被替换，且参数行在弹层展开时隐藏
                 app.popup = Some(group);
                 match group {
                     Group::Shapes => {
+                        app.selected = None;
                         if !matches!(app.tool, Tool::Rect | Tool::Ellipse | Tool::Spotlight) {
                             app.tool = Tool::Rect;
                         }
                     }
                     Group::Brushes => {
+                        app.selected = None;
                         if !matches!(app.tool, Tool::Pen | Tool::Highlight) {
                             app.tool = Tool::Pen;
                         }
                     }
                     Group::Mosaic => {
+                        app.selected = None;
                         app.tool = Tool::Mosaic;
                     }
                     Group::More | Group::Collect => {
                         // 点开「更多」菜单时切回移动态，关闭后不会意外残留上一个绘制工具的次级栏
                         app.tool = Tool::Move;
+                        app.selected = None;
                     }
                     Group::Sticker => {
                         app.ensure_stickers();
                         app.tool = Tool::Sticker;
+                        app.selected = None;
                         app.pending_sticker = None;
                     }
                     Group::ColorPalette

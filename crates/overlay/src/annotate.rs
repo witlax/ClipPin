@@ -395,9 +395,46 @@ impl Shape {
                 if near(lpt, (x1, my), tol) {
                     return ShapeHandle::Right;
                 }
-                if lpt.0 >= x0 - tol && lpt.0 <= x1 + tol && lpt.1 >= y0 - tol && lpt.1 <= y1 + tol
-                {
-                    return ShapeHandle::Body;
+                // 实心图形与马赛克命中整个填充区域；空心矩形/椭圆/聚光灯只命中边框，内部留空可继续绘制！
+                let solid_interior =
+                    self.tool == Tool::Mosaic || (self.filled && matches!(self.tool, Tool::Rect | Tool::Ellipse));
+                if solid_interior {
+                    if lpt.0 >= x0 - tol
+                        && lpt.0 <= x1 + tol
+                        && lpt.1 >= y0 - tol
+                        && lpt.1 <= y1 + tol
+                    {
+                        return ShapeHandle::Body;
+                    }
+                } else {
+                    let band = (tol + self.width / 2).max(7);
+                    let is_ellipse = self.tool == Tool::Ellipse
+                        || (self.tool == Tool::Spotlight && self.round_spotlight);
+                    if is_ellipse {
+                        let rx = ((x1 - x0) as f32 * 0.5).max(1.0);
+                        let ry = ((y1 - y0) as f32 * 0.5).max(1.0);
+                        let cx = (x0 + x1) as f32 * 0.5;
+                        let cy = (y0 + y1) as f32 * 0.5;
+                        let nx = (lpt.0 as f32 - cx) / rx;
+                        let ny = (lpt.1 as f32 - cy) / ry;
+                        let d_norm = (nx * nx + ny * ny).sqrt();
+                        let approx_dist = (d_norm - 1.0).abs() * rx.min(ry);
+                        if approx_dist <= band as f32 {
+                            return ShapeHandle::Body;
+                        }
+                    } else {
+                        let in_outer = lpt.0 >= x0 - band
+                            && lpt.0 <= x1 + band
+                            && lpt.1 >= y0 - band
+                            && lpt.1 <= y1 + band;
+                        let on_edge = (lpt.0 - x0).abs() <= band
+                            || (lpt.0 - x1).abs() <= band
+                            || (lpt.1 - y0).abs() <= band
+                            || (lpt.1 - y1).abs() <= band;
+                        if in_outer && on_edge {
+                            return ShapeHandle::Body;
+                        }
+                    }
                 }
                 ShapeHandle::None
             }
@@ -421,14 +458,28 @@ impl Shape {
                 }
                 ShapeHandle::None
             }
-            _ => {
-                let (x0, y0, x1, y1) = self.bounds();
-                if pt.0 >= x0 - tol && pt.0 <= x1 + tol && pt.1 >= y0 - tol && pt.1 <= y1 + tol {
-                    ShapeHandle::Body
+            Tool::Pen | Tool::Highlight => {
+                // 画笔 / 荧光高亮只命中真实笔画路径附近，不命中空的外接矩形角落
+                let hit_r = if self.tool == Tool::Highlight {
+                    (tol + (self.width * 2).clamp(4, 18)) as f32
                 } else {
-                    ShapeHandle::None
+                    (tol + self.width / 2).max(7) as f32
+                };
+                if self.points.len() == 1 {
+                    let p0 = self.points[0];
+                    if ((pt.0 - p0.0) as f32).hypot((pt.1 - p0.1) as f32) <= hit_r {
+                        return ShapeHandle::Body;
+                    }
+                } else {
+                    for seg in self.points.windows(2) {
+                        if dist_to_segment(pt, seg[0], seg[1]) <= hit_r {
+                            return ShapeHandle::Body;
+                        }
+                    }
                 }
+                ShapeHandle::None
             }
+            _ => ShapeHandle::None,
         }
     }
 
@@ -692,6 +743,28 @@ impl Shape {
     /// `offset` 是「屏幕坐标 → 目标 DC 坐标」要减掉的原点。
     /// `sample` 按屏幕坐标取 BGR，马赛克用。
     pub unsafe fn draw(&self, hdc: HDC, offset: (i32, i32), sample: &dyn Fn(i32, i32) -> [u8; 3]) {
+        // 矢量图形（矩形/椭圆/箭头/画笔/高亮/序号）走 GDI+ 亚像素抗锯齿管线（旋转也在 GDI+ 内平滑变换）
+        if matches!(
+            self.tool,
+            Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Pen | Tool::Highlight | Tool::Number
+        ) {
+            let rot = if self.angle.abs() > 0.001 && self.supports_rotate() {
+                let (cx, cy) = self.center();
+                Some((cx - offset.0 as f32, cy - offset.1 as f32, self.angle))
+            } else {
+                None
+            };
+            match self.tool {
+                Tool::Rect | Tool::Ellipse => self.draw_box_aa(hdc, offset, rot),
+                Tool::Arrow => self.draw_arrow_aa(hdc, offset),
+                Tool::Pen => self.draw_pen_aa(hdc, offset),
+                Tool::Highlight => self.draw_highlight_aa(hdc, offset),
+                Tool::Number => self.draw_number_aa(hdc, offset),
+                _ => {}
+            }
+            return;
+        }
+
         let rotated = self.angle.abs() > 0.001 && self.supports_rotate();
         let prev_mode = if rotated {
             let mode = SetGraphicsMode(hdc, GM_ADVANCED);
@@ -715,21 +788,306 @@ impl Shape {
         };
 
         match self.tool {
-            Tool::Rect | Tool::Ellipse => self.draw_box(hdc, offset),
-            Tool::Arrow => self.draw_arrow(hdc, offset),
-            Tool::Pen => self.draw_pen(hdc, offset),
-            Tool::Highlight => self.draw_highlight(hdc, offset),
             Tool::Mosaic => self.draw_mosaic(hdc, offset, sample),
             Tool::Text => self.draw_text(hdc, offset),
-            Tool::Number => self.draw_number(hdc, offset),
             Tool::Sticker => self.draw_sticker(hdc, offset),
             // 聚光灯统一在 draw_spotlights 层渲染；取色器/移动/橡皮擦不直接落图形
-            Tool::Picker | Tool::Move | Tool::Spotlight | Tool::Eraser => {}
+            _ => {}
         }
 
         if let Some(mode) = prev_mode {
             ModifyWorldTransform(hdc, std::ptr::null(), MWT_IDENTITY);
             SetGraphicsMode(hdc, if mode == 0 { GM_COMPATIBLE } else { mode });
+        }
+    }
+
+    fn gdip_dash_style(&self) -> i32 {
+        match self.line_style {
+            LineStyle::Solid => crate::gdiplus::DASH_SOLID,
+            LineStyle::Dashed => crate::gdiplus::DASH_DASH,
+            LineStyle::Dotted => crate::gdiplus::DASH_DOT,
+        }
+    }
+
+    unsafe fn draw_box_aa(
+        &self,
+        hdc: HDC,
+        offset: (i32, i32),
+        rot: Option<(f32, f32, f32)>,
+    ) {
+        let Some(g) = crate::gdiplus::Graphics::from_hdc(hdc, rot) else {
+            self.draw_box(hdc, offset);
+            return;
+        };
+        let (x0, y0, x1, y1) = (
+            self.a.0.min(self.b.0) - offset.0,
+            self.a.1.min(self.b.1) - offset.1,
+            self.a.0.max(self.b.0) - offset.0,
+            self.a.1.max(self.b.1) - offset.1,
+        );
+        let (x, y, w, h) = (x0 as f32, y0 as f32, (x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
+        let col = crate::gdiplus::argb(255, self.color);
+        let pen_w = self.width.max(1) as f32;
+        let dash = self.gdip_dash_style();
+        if self.tool == Tool::Rect {
+            if self.rounded {
+                let rad = (w.min(h) * 0.14).clamp(4.0, 20.0);
+                if self.filled {
+                    g.fill_round_rect(x, y, w, h, rad, col);
+                } else {
+                    g.draw_round_rect(x, y, w, h, rad, col, pen_w, dash);
+                }
+            } else if self.filled {
+                g.fill_rect(x, y, w, h, col);
+            } else {
+                g.draw_rect(x, y, w, h, col, pen_w, dash);
+            }
+        } else if self.filled {
+            g.fill_ellipse(x, y, w, h, col);
+        } else {
+            g.draw_ellipse(x, y, w, h, col, pen_w, dash);
+        }
+    }
+
+    unsafe fn draw_pen_aa(&self, hdc: HDC, offset: (i32, i32)) {
+        if self.points.is_empty() {
+            return;
+        }
+        let Some(g) = crate::gdiplus::Graphics::from_hdc(hdc, None) else {
+            self.draw_pen(hdc, offset);
+            return;
+        };
+        let col = crate::gdiplus::argb(255, self.color);
+        let pen_w = self.width.max(1) as f32;
+        if self.points.len() == 1 {
+            let (px, py) = (
+                (self.points[0].0 - offset.0) as f32,
+                (self.points[0].1 - offset.1) as f32,
+            );
+            let r = pen_w * 0.5;
+            g.fill_ellipse(px - r, py - r, pen_w, pen_w, col);
+            return;
+        }
+        let pts: Vec<crate::gdiplus::PointF> = self
+            .points
+            .iter()
+            .map(|&(x, y)| crate::gdiplus::PointF {
+                x: (x - offset.0) as f32,
+                y: (y - offset.1) as f32,
+            })
+            .collect();
+        g.draw_polyline(&pts, col, pen_w, self.gdip_dash_style());
+    }
+
+    /// 抗锯齿连续半透明荧光高亮：单条 GDI+ 半透明路径一次绘出，彻底消除叠加色块与锯齿。
+    unsafe fn draw_highlight_aa(&self, hdc: HDC, offset: (i32, i32)) {
+        if self.points.is_empty() {
+            return;
+        }
+        let Some(g) = crate::gdiplus::Graphics::from_hdc(hdc, None) else {
+            self.draw_highlight(hdc, offset);
+            return;
+        };
+        let band = (self.width * 4).clamp(8, 36) as f32;
+        let col = crate::gdiplus::argb(110, self.color);
+        if self.points.len() == 1 {
+            let (px, py) = (
+                (self.points[0].0 - offset.0) as f32,
+                (self.points[0].1 - offset.1) as f32,
+            );
+            let r = band * 0.5;
+            g.fill_ellipse(px - r, py - r, band, band, col);
+            return;
+        }
+        let pts: Vec<crate::gdiplus::PointF> = self
+            .points
+            .iter()
+            .map(|&(x, y)| crate::gdiplus::PointF {
+                x: (x - offset.0) as f32,
+                y: (y - offset.1) as f32,
+            })
+            .collect();
+        g.draw_polyline(&pts, col, band, crate::gdiplus::DASH_SOLID);
+    }
+
+    /// 抗锯齿序号徽章：丝滑圆形外轮廓（实心白边 / 透明空心彩环）+ 居中数字。
+    unsafe fn draw_number_aa(&self, hdc: HDC, offset: (i32, i32)) {
+        let r = (self.width + 10).clamp(12, 46);
+        let (cx, cy) = (self.a.0 - offset.0, self.a.1 - offset.1);
+        let text_col = if self.hollow_number {
+            colorref(self.color)
+        } else {
+            0x00FF_FFFF
+        };
+        if let Some(g) = crate::gdiplus::Graphics::from_hdc(hdc, None) {
+            let rf = r as f32;
+            let (x, y, d) = (cx as f32 - rf, cy as f32 - rf, rf * 2.0);
+            if self.hollow_number {
+                let bw = (rf / 6.5).clamp(2.2, 4.2);
+                g.draw_ellipse(
+                    x,
+                    y,
+                    d,
+                    d,
+                    crate::gdiplus::argb(255, self.color),
+                    bw,
+                    crate::gdiplus::DASH_SOLID,
+                );
+            } else {
+                g.fill_ellipse(x, y, d, d, crate::gdiplus::argb(255, self.color));
+                g.draw_ellipse(
+                    x + 0.5,
+                    y + 0.5,
+                    d - 1.0,
+                    d - 1.0,
+                    crate::gdiplus::argb(220, [255, 255, 255]),
+                    1.2,
+                    crate::gdiplus::DASH_SOLID,
+                );
+            }
+        } else {
+            self.draw_number(hdc, offset);
+            return;
+        }
+
+        let font = make_font((r as f32 * 1.15) as i32);
+        let old_font = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT as i32);
+        SetTextColor(hdc, text_col);
+        let mut rect = RECT {
+            left: cx - r,
+            top: cy - r,
+            right: cx + r,
+            bottom: cy + r,
+        };
+        let wide: Vec<u16> = self.text.encode_utf16().collect();
+        DrawTextW(
+            hdc,
+            wide.as_ptr(),
+            wide.len() as i32,
+            &mut rect,
+            DT_CENTER | dt_vcenter_single(),
+        );
+        SelectObject(hdc, old_font);
+        DeleteObject(font);
+    }
+
+    /// 9 种对齐 PixPin 的抗锯齿箭头 / 纯直线 / 标尺渲染（全 GDI+ 亚像素平滑轮廓）。
+    unsafe fn draw_arrow_aa(&self, hdc: HDC, offset: (i32, i32)) {
+        let Some(g) = crate::gdiplus::Graphics::from_hdc(hdc, None) else {
+            self.draw_arrow(hdc, offset);
+            return;
+        };
+        let (ax, ay) = ((self.a.0 - offset.0) as f32, (self.a.1 - offset.1) as f32);
+        let (bx, by) = ((self.b.0 - offset.0) as f32, (self.b.1 - offset.1) as f32);
+        let dx = bx - ax;
+        let dy = by - ay;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1.0 {
+            return;
+        }
+        let (ux, uy) = (dx / len, dy / len);
+        let (px, py) = (-uy, ux);
+        let w = self.width.max(1) as f32;
+        let head = (w * 4.2 + 6.0).clamp(12.0, 34.0).min(len * 0.65);
+        let wing = head * 0.44;
+        let col = crate::gdiplus::argb(255, self.color);
+
+        if matches!(self.arrow_style, ArrowStyle::HollowTaper | ArrowStyle::SolidTaper) {
+            let neck_len = head * 0.85;
+            let neck_w = (w * 0.9 + 2.5).clamp(2.5, 11.0);
+            let tail_w = if self.arrow_style == ArrowStyle::HollowTaper {
+                (w * 0.25).clamp(1.0, 3.0)
+            } else {
+                0.6
+            };
+            let neck = (bx - ux * neck_len, by - uy * neck_len);
+            let pts = [
+                crate::gdiplus::PointF { x: ax + px * tail_w, y: ay + py * tail_w },
+                crate::gdiplus::PointF { x: neck.0 + px * neck_w, y: neck.1 + py * neck_w },
+                crate::gdiplus::PointF { x: neck.0 + px * wing * 1.15, y: neck.1 + py * wing * 1.15 },
+                crate::gdiplus::PointF { x: bx, y: by },
+                crate::gdiplus::PointF { x: neck.0 - px * wing * 1.15, y: neck.1 - py * wing * 1.15 },
+                crate::gdiplus::PointF { x: neck.0 - px * neck_w, y: neck.1 - py * neck_w },
+                crate::gdiplus::PointF { x: ax - px * tail_w, y: ay - py * tail_w },
+            ];
+            if self.arrow_style == ArrowStyle::SolidTaper {
+                g.fill_polygon(&pts, col);
+            } else {
+                let sw = (w * 0.5 + 1.0).clamp(2.0, 5.0);
+                g.draw_polygon(&pts, col, sw, false);
+            }
+            return;
+        }
+
+        let retract_b = match self.arrow_style {
+            ArrowStyle::Solid | ArrowStyle::DoubleSolid | ArrowStyle::DoubleDimension => head * 0.72,
+            ArrowStyle::Open | ArrowStyle::DoubleOpen => (w * 0.4).min(head * 0.2),
+            _ => 0.0,
+        };
+        let retract_a = match self.arrow_style {
+            ArrowStyle::DoubleSolid | ArrowStyle::DoubleDimension => head * 0.72,
+            ArrowStyle::DoubleOpen => (w * 0.4).min(head * 0.2),
+            _ => 0.0,
+        };
+        let sa = (ax + ux * retract_a, ay + uy * retract_a);
+        let sb = (bx - ux * retract_b, by - uy * retract_b);
+        g.draw_line(sa, sb, col, w, self.gdip_dash_style());
+
+        let draw_solid_tip = |tip: (f32, f32), dir: (f32, f32)| {
+            let base = (tip.0 - dir.0 * head, tip.1 - dir.1 * head);
+            let left = (base.0 - dir.1 * wing, base.1 + dir.0 * wing);
+            let right = (base.0 + dir.1 * wing, base.1 - dir.0 * wing);
+            let pts = [
+                crate::gdiplus::PointF { x: tip.0, y: tip.1 },
+                crate::gdiplus::PointF { x: left.0, y: left.1 },
+                crate::gdiplus::PointF { x: right.0, y: right.1 },
+            ];
+            g.fill_polygon(&pts, col);
+        };
+
+        let draw_open_tip = |tip: (f32, f32), dir: (f32, f32)| {
+            let base = (tip.0 - dir.0 * head * 0.88, tip.1 - dir.1 * head * 0.88);
+            let left = (base.0 - dir.1 * wing, base.1 + dir.0 * wing);
+            let right = (base.0 + dir.1 * wing, base.1 - dir.0 * wing);
+            let pts = [
+                crate::gdiplus::PointF { x: left.0, y: left.1 },
+                crate::gdiplus::PointF { x: tip.0, y: tip.1 },
+                crate::gdiplus::PointF { x: right.0, y: right.1 },
+            ];
+            g.draw_polyline(&pts, col, w.max(2.0), crate::gdiplus::DASH_SOLID);
+        };
+
+        let draw_cap_bar = |end_pt: (f32, f32)| {
+            let bar_half = (head * 0.52).max(w * 2.0 + 4.0);
+            let p0 = (end_pt.0 + px * bar_half, end_pt.1 + py * bar_half);
+            let p1 = (end_pt.0 - px * bar_half, end_pt.1 - py * bar_half);
+            g.draw_line(p0, p1, col, w.max(2.0), crate::gdiplus::DASH_SOLID);
+        };
+
+        match self.arrow_style {
+            ArrowStyle::PlainLine => {}
+            ArrowStyle::Solid => draw_solid_tip((bx, by), (ux, uy)),
+            ArrowStyle::DoubleSolid => {
+                draw_solid_tip((bx, by), (ux, uy));
+                draw_solid_tip((ax, ay), (-ux, -uy));
+            }
+            ArrowStyle::Open => draw_open_tip((bx, by), (ux, uy)),
+            ArrowStyle::DoubleOpen => {
+                draw_open_tip((bx, by), (ux, uy));
+                draw_open_tip((ax, ay), (-ux, -uy));
+            }
+            ArrowStyle::Dimension => {
+                draw_cap_bar((ax, ay));
+                draw_cap_bar((bx, by));
+            }
+            ArrowStyle::DoubleDimension => {
+                draw_cap_bar((ax, ay));
+                draw_cap_bar((bx, by));
+                draw_solid_tip((bx, by), (ux, uy));
+                draw_solid_tip((ax, ay), (-ux, -uy));
+            }
+            ArrowStyle::HollowTaper | ArrowStyle::SolidTaper => {}
         }
     }
 
@@ -2334,7 +2692,8 @@ mod tests {
         rect.b = (200, 180);
         assert_eq!(rect.hit_handle((100, 100), 8), ShapeHandle::TopLeft);
         assert_eq!(rect.hit_handle((200, 180), 8), ShapeHandle::BottomRight);
-        assert_eq!(rect.hit_handle((150, 140), 8), ShapeHandle::Body);
+        assert_eq!(rect.hit_handle((150, 140), 8), ShapeHandle::None);
+        assert_eq!(rect.hit_handle((125, 100), 8), ShapeHandle::Body);
 
         rect.apply_drag(ShapeHandle::BottomRight, 20, 30, (220, 210));
         assert_eq!(rect.b, (220, 210));
@@ -2437,5 +2796,29 @@ mod tests {
         let (x_mid, y_mid, _) = measure_caret_offset_at(&buf, 2, 24, true, false, "Microsoft YaHei UI");
         let (x_end, y_end, _) = measure_caret_offset_at(&buf, 5, 24, true, false, "Microsoft YaHei UI");
         assert!(x_mid > 0 && x_mid < x_end && y_mid == 0 && y_end == 0);
+    }
+
+    #[test]
+    fn hollow_shapes_hit_only_border_and_not_empty_interior() {
+        let mut r = Shape::new(Tool::Rect, (100, 100), PALETTE[0], 3);
+        r.b = (300, 260);
+        r.filled = false;
+        assert_eq!(r.hit_handle((200, 180), 8), ShapeHandle::None, "空心矩形内部不应触发拖动");
+        assert_eq!(r.hit_handle((100, 180), 8), ShapeHandle::Left, "左中控制点应命中");
+        assert_eq!(r.hit_handle((150, 100), 8), ShapeHandle::Body, "空心矩形边框应可拖动");
+
+        r.filled = true;
+        assert_eq!(r.hit_handle((200, 180), 8), ShapeHandle::Body, "实心矩形内部可拖动");
+
+        let mut e = Shape::new(Tool::Ellipse, (100, 100), PALETTE[0], 3);
+        e.b = (300, 260);
+        e.filled = false;
+        assert_eq!(e.hit_handle((200, 180), 8), ShapeHandle::None, "空心椭圆内部不应触发拖动");
+        assert_eq!(e.hit_handle((200, 100), 8), ShapeHandle::Top, "椭圆上控制点应命中");
+
+        let mut p = Shape::new(Tool::Pen, (100, 100), PALETTE[0], 3);
+        p.points = vec![(100, 100), (300, 300)];
+        assert_eq!(p.hit_handle((100, 300), 8), ShapeHandle::None, "画笔空角落不应触发拖动");
+        assert_eq!(p.hit_handle((200, 200), 8), ShapeHandle::Body, "画笔路径本身应可拖动");
     }
 }

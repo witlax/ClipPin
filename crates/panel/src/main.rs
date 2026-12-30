@@ -729,6 +729,8 @@ struct PanelApp {
     /// 右下角拖拽改尺寸：按下时的尺寸 + 指针位置。
     grip_from: Option<(f32, f32)>,
     grip_press: Option<egui::Pos2>,
+    /// 非激活态顶栏拖拽窗口位置：`((窗口起点x, y), (光标物理起点x, y))`。
+    titlebar_drag: Option<((i32, i32), (i32, i32))>,
     /// 软件图标（从 exe 资源里取 ID 1 的那张），顶栏和设置页都用它，不再用图标字体凑。
     app_icon: Option<egui::TextureHandle>,
     /// 当前鼠标悬停的可见行下标（用于悬浮放大预览）。
@@ -807,6 +809,7 @@ impl PanelApp {
             row_menu: None,
             grip_from: None,
             grip_press: None,
+            titlebar_drag: None,
             app_icon: None,
             hovered_pos: None,
             quicklook_pinned: false,
@@ -2072,6 +2075,19 @@ impl eframe::App for PanelApp {
             self.window_dressed = true;
         }
 
+        // 非激活态顶栏平滑拖动：直接按 Win32 物理坐标同步 SetWindowPos（不激活窗口、不丢原输入框焦点）
+        if let Some(((wx0, wy0), (cx0, cy0))) = self.titlebar_drag {
+            if theme::left_mouse_down() {
+                if let Some((cx, cy)) = theme::cursor_screen_pos() {
+                    theme::set_window_top_pos(wx0 + (cx - cx0), wy0 + (cy - cy0));
+                }
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                ctx.request_repaint();
+            } else {
+                self.titlebar_drag = None;
+            }
+        }
+
         let mut action: Option<Action> = None;
         let mut open_settings = false;
 
@@ -2088,7 +2104,7 @@ impl eframe::App for PanelApp {
         for ev in hooked_events {
             match ev {
                 noactivate::HookEvent::OutsideClick => {
-                    if autohide && !self.clear_open {
+                    if autohide && !self.clear_open && self.titlebar_drag.is_none() {
                         self.stop_hooks();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         return;
@@ -2361,7 +2377,18 @@ impl eframe::App for PanelApp {
                     egui::Sense::click_and_drag(),
                 );
                 if bar.drag_started() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    if self.no_activate_mode {
+                        if let (Some(win_pos), Some(cur_pos)) =
+                            (theme::current_window_pos(), theme::cursor_screen_pos())
+                        {
+                            self.pop_in_done = true;
+                            self.titlebar_drag = Some((win_pos, cur_pos));
+                        }
+                    } else {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                } else if bar.hovered() && self.titlebar_drag.is_none() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                 }
                 if bar.secondary_clicked() {
                     if let Some(pos) = ui.ctx().input(|i| i.pointer.latest_pos()) {

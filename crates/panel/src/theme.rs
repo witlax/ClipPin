@@ -450,6 +450,26 @@ pub fn current_window_pos() -> Option<(i32, i32)> {
     }
 }
 
+/// 读取当前鼠标指针的物理屏幕坐标 `(x, y)`（用于非激活态无闪烁拖动剪贴板窗口）。
+pub fn cursor_screen_pos() -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) != 0 {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+}
+
+/// 检查鼠标左键当前是否处于物理按下状态。
+pub fn left_mouse_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
+}
+
 /// 在首帧真实 Win32 物理坐标系下二次校准窗口位置：
 /// 彻底消除高 DPI / 混合多屏 / 任务栏位置变化导致的屏幕边缘半遮挡或越界问题。
 pub fn clamp_window_to_cursor_work_area(anchor_cursor: bool) {
