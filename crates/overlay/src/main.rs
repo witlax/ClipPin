@@ -18,7 +18,7 @@ mod selection;
 mod toolbar;
 mod uia;
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use annotate::{ArrowStyle, LineStyle, Shape, ShapeHandle, Tool, EXTENDED_PALETTE, PALETTE};
@@ -58,8 +58,10 @@ const CLASS_NAME: &str = "ClipPinOverlayWindow";
 
 /// 工具栏收尾用：回投给自己，避免在按钮点击里直接销毁窗口。
 const WM_FINISH: u32 = WM_APP + 1;
-/// 滚动长截图：钩子旁听到滚轮，回投这个消息通知主线程刷新。
-const WM_SCROLL_TICK: u32 = WM_APP + 2;
+/// 滚动长截图：异步切入滚动穿透态（必须在释放 APP 锁后执行，避免 ShowWindow/UpdateWindow 同步触发 WM_PAINT 自锁死锁）。
+const WM_START_SCROLL: u32 = WM_APP + 2;
+/// 滚动长截图：异步退出滚动穿透态并收口拼接结果（同上，严禁持锁调用 ShowWindow/UpdateWindow）。
+const WM_FINISH_SCROLL: u32 = WM_APP + 3;
 /// 悬停气泡的定时器 id（鼠标停住时用它补一次重绘）
 const TIMER_HOVER: usize = 1;
 /// 滚动长截图轮询定时器：统一检测滚动稳定帧（兼容滚轮/触控板/PageDown/拖滚动条）与 Enter/Esc 结束。
@@ -84,50 +86,10 @@ const WDA_EXCLUDE: u32 = 0x11;
 /// DWMWA_EXTENDED_FRAME_BOUNDS：贴着视觉边界的窗口矩形，比 GetWindowRect 准。
 const DWMWA_FRAME_BOUNDS: u32 = 9;
 
-/// 滚动长截图的输入通路。
-///
-/// 覆盖层是全屏 topmost，用户的滚轮一定是先到我们这里（不会自己落到下面的窗口），
-/// 所以：低层鼠标钩子只「数一下并记住方向」，真正的滚动由我们注入给光标下的那个窗口 ——
-/// 注入前必须先把前台焦点交给它，否则真实滚轮会被系统发给前台窗口（也就是我们自己）。
+/// 滚动长截图穿透状态标志：供 WM_NCHITTEST 无锁判断是否返回 HTTRANSPARENT，
+/// 让所有鼠标滚轮、触控板与滚动条拖动直接原生落到下方目标窗口，无需任何全局低层钩子。
 static SCROLL_ON: AtomicBool = AtomicBool::new(false);
-static TICKS: AtomicU32 = AtomicU32::new(0);
-static DELTA: AtomicI32 = AtomicI32::new(0);
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
-static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
-
-unsafe extern "system" fn ll_mouse(ncode: i32, iparam: usize, lparam: isize) -> isize {
-    if ncode >= 0 && SCROLL_ON.load(Ordering::Relaxed) && iparam as u32 == WM_MOUSEWHEEL {
-        let hwnd = OVERLAY_HWND.load(Ordering::Relaxed);
-        if hwnd != 0 {
-            // MSLLHOOKSTRUCT.mouseData 的高位字就是滚轮的 ±120
-            let info = &*(lparam as *const MSLLHOOKSTRUCT);
-            let delta = ((info.mouseData >> 16) as i16) as i32;
-            DELTA.store(if delta == 0 { -120 } else { delta }, Ordering::Relaxed);
-            TICKS.fetch_add(1, Ordering::Relaxed);
-            PostMessageW(hwnd as HWND, WM_SCROLL_TICK, 0, 0);
-        }
-    }
-    CallNextHookEx(std::ptr::null_mut(), ncode, iparam, lparam)
-}
-
-unsafe fn scroll_hook(on: bool, hwnd: HWND) {
-    OVERLAY_HWND.store(hwnd as isize, Ordering::Relaxed);
-    if on {
-        SCROLL_ON.store(true, Ordering::Relaxed);
-        if MOUSE_HOOK.load(Ordering::Relaxed) == 0 {
-            let module = GetModuleHandleW(std::ptr::null());
-            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse), module, 0);
-            MOUSE_HOOK.store(hook as isize, Ordering::Relaxed);
-        }
-    } else {
-        SCROLL_ON.store(false, Ordering::Relaxed);
-        TICKS.store(0, Ordering::Relaxed);
-        let hook = MOUSE_HOOK.swap(0, Ordering::Relaxed);
-        if hook != 0 {
-            UnhookWindowsHookEx(hook as *mut std::ffi::c_void);
-        }
-    }
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     /// 拖框选区。
@@ -546,8 +508,7 @@ fn apply_layer_to_app(app: &mut App, before: &UiSnapshot, step: LayerStep, hwnd:
             );
         }
         LayerStep::ExitScroll => {
-            finish_scroll(app, hwnd);
-            app.hint = Some(tr("已退出滚动模式", "Exited scroll capture").to_owned());
+            request_finish_scroll(hwnd);
         }
         LayerStep::Exit => {
             app.snapshot = None;
@@ -1006,6 +967,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             finish_capture(hwnd, finish);
             0
         }
+        WM_START_SCROLL => {
+            exec_start_scroll(hwnd);
+            0
+        }
+        WM_FINISH_SCROLL => {
+            exec_finish_scroll(hwnd);
+            0
+        }
         uia::WM_UIA_READY => {
             if let Some(app) = APP.get() {
                 if let Ok(mut app) = app.lock() {
@@ -1070,6 +1039,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                 }
             } else if iparam == TIMER_SCROLL_POLL {
                 let mut should_finish = false;
+                let mut kill_timer = false;
                 let mut dirty = false;
                 if let Some(app) = APP.get() {
                     if let Ok(mut app) = app.lock() {
@@ -1080,8 +1050,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 .map(|s| s.started_at.elapsed().as_millis())
                                 .unwrap_or(0);
                             if elapsed_ms >= 320 {
-                                let enter_down = (GetAsyncKeyState(KEY_RETURN as i32) as u16 & 0x8000) != 0;
-                                let esc_down = (GetAsyncKeyState(KEY_ESCAPE as i32) as u16 & 0x8000) != 0;
+                                let enter_down =
+                                    (GetAsyncKeyState(KEY_RETURN as i32) as u16 & 0x8000) != 0;
+                                let esc_down =
+                                    (GetAsyncKeyState(KEY_ESCAPE as i32) as u16 & 0x8000) != 0;
                                 if enter_down || esc_down {
                                     should_finish = true;
                                 }
@@ -1090,15 +1062,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                                 dirty = true;
                             }
                         } else {
-                            KillTimer(hwnd, TIMER_SCROLL_POLL);
-                        }
-                        if should_finish {
-                            finish_scroll(&mut app, hwnd);
-                            dirty = true;
+                            kill_timer = true;
                         }
                     }
                 }
-                if dirty {
+                if kill_timer {
+                    KillTimer(hwnd, TIMER_SCROLL_POLL);
+                } else if should_finish {
+                    exec_finish_scroll(hwnd);
+                } else if dirty {
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
             }
@@ -1784,8 +1756,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             );
                         }
                         LayerStep::ExitScroll => {
-                            finish_scroll(&mut app, hwnd);
-                            app.hint = Some(tr("已退出滚动模式", "Exited scroll capture").to_owned());
+                            request_finish_scroll(hwnd);
                         }
                         LayerStep::Exit => {
                             app.snapshot = None;
@@ -2002,14 +1973,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             }
                             ShotAction::Confirm => {
                                 if before.phase == UiPhase::Scrolling {
-                                    finish_scroll(&mut app, hwnd);
-                                    app.hint = Some(
-                                        tr(
-                                            "已结束滚动并生成标注底图",
-                                            "Scroll capture finished — ready to crop & annotate",
-                                        )
-                                        .to_owned(),
-                                    );
+                                    request_finish_scroll(hwnd);
                                 } else if before.phase == UiPhase::Selecting {
                                     app.sel = Some((0, 0, app.width, app.height));
                                     app.phase = Phase::Annotating;
@@ -2026,7 +1990,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             ShotAction::Pin => finish = Some(FinishAction::Pin),
                             ShotAction::Ocr => finish = Some(FinishAction::Ocr),
                             ShotAction::ScrollCapture => {
-                                if !start_scroll(&mut app, hwnd) {
+                                if !request_start_scroll(&mut app, hwnd) {
                                     app.hint = Some(
                                         tr(
                                             "长截图需要先框选一块区域",
@@ -2378,7 +2342,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
                             }
                         }
                         ShotAction::ScrollStep => {
-                            // 滚动模式下覆盖层是「可穿透」的，滚轮由钩子计数（见 ll_mouse）
+                            // 滚动模式下覆盖层完全鼠标穿透（WS_EX_TRANSPARENT + HTTRANSPARENT），滚轮直接进入目标窗口
                         }
                         _ => {}
                     }
@@ -2387,21 +2351,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             InvalidateRect(hwnd, std::ptr::null(), 0);
             0
         }
-        WM_SCROLL_TICK => {
-            // 钩子检测到滚轮后仅清空计数，由 TIMER_SCROLL_POLL 统一等动画落稳再无阻塞抓帧拼接。
-            TICKS.store(0, Ordering::Relaxed);
-            0
-        }
         WM_NCHITTEST => {
-            // 滚动模式下把整个覆盖层报成「透明」：系统的鼠标路由（含滚轮的悬停路由）
-            // 会跳过我们，直接落到下面的窗口上，滚动完全是那个窗口的原生行为。
-            // 注意 WS_EX_TRANSPARENT 不够用 —— WindowFromPoint / 悬停路由看的是 NCHITTEST。
-            if let Some(app) = APP.get() {
-                if let Ok(app) = app.lock() {
-                    if app.phase == Phase::Scrolling {
-                        return HTTRANSPARENT as isize;
-                    }
-                }
+            // 滚动模式下无锁返回 HTTRANSPARENT：系统鼠标路由（含滚轮与滚动条拖动）直接落到下方窗口，
+            // 且完全不碰 APP 互斥锁，杜绝窗口样式切换期间的任何重入死锁。
+            if SCROLL_ON.load(Ordering::Relaxed) {
+                return HTTRANSPARENT as isize;
             }
             DefWindowProcW(hwnd, msg, iparam, lparam)
         }
@@ -2425,6 +2379,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, iparam: WPARAM, lparam: 
             1
         }
         WM_DESTROY => {
+            SCROLL_ON.store(false, Ordering::SeqCst);
+            KillTimer(hwnd, TIMER_SCROLL_POLL);
+            KillTimer(hwnd, TIMER_HOVER);
+            KillTimer(hwnd, TIMER_CARET);
             PostQuitMessage(0);
             0
         }
@@ -3715,9 +3673,9 @@ fn apply_btn(app: &mut App, btn: Btn) {
             app.tool = Tool::Move;
             let hwnd = OVERLAY_HWND.load(Ordering::SeqCst) as HWND;
             if app.phase == Phase::Scrolling {
-                finish_scroll(app, hwnd);
+                request_finish_scroll(hwnd);
             } else {
-                let _ = start_scroll(app, hwnd);
+                let _ = request_start_scroll(app, hwnd);
             }
         }
         Btn::Close => {
@@ -3759,54 +3717,105 @@ unsafe fn grab_region(rect: (i32, i32, i32, i32), origin: (i32, i32)) -> Option<
     Some(dib)
 }
 
-/// 进入滚动模式：全屏色键透明（绝不黑屏），仅保留捕获框蓝边 + 侧边实时预览 + 提示胶囊，
-/// 并启动 60ms 连续帧拼接轮询（兼容滚轮/触控板/PageDown/拖滚动条与 Enter/Esc 结束）。
-fn start_scroll(app: &mut App, hwnd: HWND) -> bool {
-    let Some(rect) = app.sel else {
+/// 校验选区并异步投递 `WM_START_SCROLL`：严禁在持有 `APP` 锁期间调用 `ShowWindow`/`UpdateWindow`，
+/// 否则 `UpdateWindow` 同步派发 `WM_PAINT` 再次争抢同一非重入互斥锁会瞬间卡死主线程。
+fn request_start_scroll(app: &mut App, hwnd: HWND) -> bool {
+    let Some((x0, y0, x1, y1)) = app.sel else {
         return false;
     };
-    let (x0, y0, x1, y1) = rect;
     if x1 - x0 < 24 || y1 - y0 < 24 {
         app.hint = Some(
             tr("选区太小，无法进行长截图", "Selection too small for scroll capture").to_owned(),
         );
         return false;
     }
+    if !hwnd.is_null() {
+        unsafe {
+            PostMessageW(hwnd, WM_START_SCROLL, 0, 0);
+        }
+    }
+    true
+}
 
-    // 目标窗口应按「选区中心」查找（而不是工具栏按钮光标位置），确保把焦点交给真正要滚的窗口
-    let center_pt = POINT {
-        x: (x0 + x1) / 2 + app.origin.0,
-        y: (y0 + y1) / 2 + app.origin.1,
+/// 异步投递 `WM_FINISH_SCROLL`，确保在释放 `APP` 锁后安全恢复窗口样式与同步重绘。
+fn request_finish_scroll(hwnd: HWND) {
+    if !hwnd.is_null() {
+        unsafe {
+            PostMessageW(hwnd, WM_FINISH_SCROLL, 0, 0);
+        }
+    }
+}
+
+/// 进入滚动模式（必须在未持有 `APP` 锁时由消息循环调用）：
+/// 全屏色键透明（绝不黑屏），仅保留捕获框蓝边 + 侧边实时预览 + 提示胶囊，
+/// 并启动 60ms 连续帧拼接轮询（兼容滚轮/触控板/PageDown/拖滚动条与 Enter/Esc 结束）。
+fn exec_start_scroll(hwnd: HWND) {
+    let setup = {
+        let Some(holder) = APP.get() else {
+            return;
+        };
+        let Ok(mut app) = holder.lock() else {
+            return;
+        };
+        if app.phase == Phase::Scrolling {
+            return;
+        }
+        let Some(rect) = app.sel else {
+            return;
+        };
+        let (x0, y0, x1, y1) = rect;
+        if x1 - x0 < 24 || y1 - y0 < 24 {
+            app.hint = Some(
+                tr("选区太小，无法进行长截图", "Selection too small for scroll capture")
+                    .to_owned(),
+            );
+            return;
+        }
+        // 目标窗口应按「选区中心」查找（而不是工具栏按钮光标位置），确保把焦点交给真正要滚的窗口
+        let center_pt = POINT {
+            x: (x0 + x1) / 2 + app.origin.0,
+            y: (y0 + y1) / 2 + app.origin.1,
+        };
+        let origin = app.origin;
+
+        app.scroll = Some(Scroll {
+            rect,
+            first: None,
+            buf: None,
+            axis: 0,
+            used: y1 - y0,
+            cap: 0,
+            last: None,
+            trimmed: false,
+            footer_px: 0,
+            pending_probe: None,
+            stable_ticks: 0,
+            started_at: std::time::Instant::now(),
+            steps: 0,
+            missed_ticks: 0,
+        });
+        app.scroll_result = None;
+        app.scroll_view = None;
+        app.phase = Phase::Scrolling;
+        app.shapes.clear();
+        app.redo.clear();
+        app.selected = None;
+        app.shape_drag = None;
+        app.text_edit = None;
+        app.dragging = false;
+        app.hint = None;
+        Some((center_pt, origin))
     };
 
-    app.scroll = Some(Scroll {
-        rect,
-        first: None,
-        buf: None,
-        axis: 0,
-        used: y1 - y0,
-        cap: 0,
-        last: None,
-        trimmed: false,
-        footer_px: 0,
-        pending_probe: None,
-        stable_ticks: 0,
-        started_at: std::time::Instant::now(),
-        steps: 0,
-        missed_ticks: 0,
-    });
-    app.scroll_result = None;
-    app.scroll_view = None;
-    app.phase = Phase::Scrolling;
-    app.shapes.clear();
-    app.redo.clear();
-    app.selected = None;
-    app.shape_drag = None;
-    app.text_edit = None;
-    app.hint = None;
+    let Some((center_pt, origin)) = setup else {
+        return;
+    };
 
+    // 此时 APP 锁已彻底释放，所有可能同步触发 WM_PAINT/WM_NCHITTEST/WM_SETCURSOR 的 Win32 调用均 100% 安全
+    SCROLL_ON.store(true, Ordering::SeqCst);
     unsafe {
-        let target = top_window_at_point(hwnd, center_pt, app.origin).map(|h| h.hwnd);
+        ReleaseCapture();
+        let target = top_window_at_point(hwnd, center_pt, origin).map(|h| h.hwnd);
         // 先隐藏再切换分层色键风格，彻底杜绝进入长截图瞬间闪屏
         ShowWindow(hwnd, SW_HIDE);
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -3832,10 +3841,8 @@ fn start_scroll(app: &mut App, hwnd: HWND) -> bool {
         if let Some(t) = target {
             bring_target(t);
         }
-        scroll_hook(true, hwnd);
         SetTimer(hwnd, TIMER_SCROLL_POLL, 60, None);
     }
-    true
 }
 
 /// 把前台焦点交给另一个窗口，使滚动操作无需先点一下就能直接生效。
@@ -3943,7 +3950,7 @@ fn poll_scroll_frame(app: &mut App) -> bool {
         }
         StitchResult::NoMatch(frame) => {
             if let Some(sc) = app.scroll.as_mut() {
-                sc.pending_probe = Some(frame);
+                sc.pending_probe = frame;
                 sc.missed_ticks = sc.missed_ticks.saturating_add(1);
                 return sc.missed_ticks == 10;
             }
@@ -3955,20 +3962,20 @@ fn poll_scroll_frame(app: &mut App) -> bool {
 enum StitchResult {
     Appended,
     Defer(Dib),
-    NoMatch(Dib),
+    NoMatch(Option<Dib>),
 }
 
 /// 用活跃行加权 SAD 模板匹配把新帧无缝拼进长图缓冲（自动跳过粘性顶栏与底栏）。
 fn scroll_stitch_frame(app: &mut App, fresh: Dib, allow_small: bool) -> StitchResult {
     let Some(sc) = app.scroll.as_mut() else {
-        return StitchResult::NoMatch(fresh);
+        return StitchResult::NoMatch(Some(fresh));
     };
     let fw = fresh.width as i32;
     let fh = fresh.height as i32;
     let stride = fresh.stride;
     let Some(prev) = sc.last.as_ref() else {
         sc.last = Some(fresh);
-        return StitchResult::NoMatch(Dib::new(1, 1).unwrap());
+        return StitchResult::NoMatch(None);
     };
 
     let header = scroll::leading_equal_rows(prev.bits(), fresh.bits(), fw as usize, fh as usize, stride);
@@ -4001,7 +4008,7 @@ fn scroll_stitch_frame(app: &mut App, fresh: Dib, allow_small: bool) -> StitchRe
             "probe dy={dy} dx={dx} hdr={header} ftr={footer} right={right}"
         ));
         if dy == 0 && dx == 0 {
-            return StitchResult::NoMatch(fresh);
+            return StitchResult::NoMatch(Some(fresh));
         }
         if dx > dy {
             (2u8, dx)
@@ -4032,7 +4039,7 @@ fn scroll_stitch_frame(app: &mut App, fresh: Dib, allow_small: bool) -> StitchRe
     };
 
     if shift == 0 {
-        return StitchResult::NoMatch(fresh);
+        return StitchResult::NoMatch(Some(fresh));
     }
     if shift < 12 && !allow_small {
         return StitchResult::Defer(fresh);
@@ -4044,13 +4051,13 @@ fn scroll_stitch_frame(app: &mut App, fresh: Dib, allow_small: bool) -> StitchRe
             let cap = scroll::scroll_capacity(fw as u32, fh as u32);
             match Dib::new(fw as u32, cap as u32) {
                 Ok(b) => (cap, b),
-                Err(_) => return StitchResult::NoMatch(fresh),
+                Err(_) => return StitchResult::NoMatch(Some(fresh)),
             }
         } else {
             let cap = scroll::scroll_capacity(fh as u32, fw as u32);
             match Dib::new(cap as u32, fh as u32) {
                 Ok(b) => (cap, b),
-                Err(_) => return StitchResult::NoMatch(fresh),
+                Err(_) => return StitchResult::NoMatch(Some(fresh)),
             }
         };
         if let Some(first) = sc.first.as_ref() {
@@ -4066,7 +4073,7 @@ fn scroll_stitch_frame(app: &mut App, fresh: Dib, allow_small: bool) -> StitchRe
 
     let cap = sc.cap;
     let Some(buf) = sc.buf.as_ref() else {
-        return StitchResult::NoMatch(fresh);
+        return StitchResult::NoMatch(Some(fresh));
     };
 
     let mut appended = false;
@@ -4152,15 +4159,30 @@ fn scroll_stitch_frame(app: &mut App, fresh: Dib, allow_small: bool) -> StitchRe
     if appended {
         StitchResult::Appended
     } else {
-        StitchResult::NoMatch(Dib::new(1, 1).unwrap())
+        StitchResult::NoMatch(None)
     }
 }
 
-/// 结束滚动：先隐藏再剥离分层色键（彻底杜绝闪红/闪黑），拼回唯一底栏并进入剪裁标注态。
-fn finish_scroll(app: &mut App, hwnd: HWND) {
+/// 结束滚动（必须在未持有 `APP` 锁时调用）：
+/// 先隐藏再剥离分层色键（彻底杜绝闪红/闪黑），拼回唯一底栏并进入剪裁标注态。
+fn exec_finish_scroll(hwnd: HWND) {
+    // 幂等守卫：若早已退出滚动态，避免重复触发窗口显隐闪烁
+    let active = APP
+        .get()
+        .and_then(|h| h.lock().ok())
+        .is_some_and(|a| a.phase == Phase::Scrolling || a.scroll.is_some());
+    if !active {
+        SCROLL_ON.store(false, Ordering::SeqCst);
+        unsafe {
+            KillTimer(hwnd, TIMER_SCROLL_POLL);
+        }
+        return;
+    }
+
+    // 阶段 1（无锁）：停定时器并隐藏窗口剥离分层色键
+    SCROLL_ON.store(false, Ordering::SeqCst);
     unsafe {
         KillTimer(hwnd, TIMER_SCROLL_POLL);
-        scroll_hook(false, hwnd);
         // 关键：必须先隐藏窗口再去掉 WS_EX_LAYERED，否则 DWM 会把尚未重绘的色键底色整屏闪出来！
         ShowWindow(hwnd, SW_HIDE);
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -4179,99 +4201,133 @@ fn finish_scroll(app: &mut App, hwnd: HWND) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
     }
-    let Some(scroll) = app.scroll.take() else {
-        app.phase = Phase::Annotating;
-        app.scroll_finished_at = Some(std::time::Instant::now());
-        unsafe {
-            ShowWindow(hwnd, SW_SHOW);
-            InvalidateRect(hwnd, std::ptr::null(), 0);
-            UpdateWindow(hwnd);
-            force_foreground(hwnd);
-            SetFocus(hwnd);
-        }
-        return;
-    };
-    let final_dib = if let Some(buf) = scroll.buf.as_ref() {
-        let footer = scroll.footer_px.max(0);
-        let total_used = (scroll.used.max(1) + footer).min(scroll.cap.max(scroll.used));
-        let (out_w, out_h) = if scroll.axis == 2 {
-            (total_used as u32, buf.height)
-        } else {
-            (buf.width, total_used as u32)
-        };
-        if let Ok(cropped) = Dib::new(out_w, out_h) {
-            unsafe {
-                if scroll.axis == 2 {
-                    BitBlt(cropped.dc, 0, 0, scroll.used, buf.height as i32, buf.dc, 0, 0, SRCCOPY);
-                    if footer > 0 {
-                        if let Some(last) = scroll.last.as_ref() {
-                            let sx = (last.width as i32 - footer).max(0);
-                            BitBlt(
-                                cropped.dc,
-                                scroll.used,
-                                0,
-                                footer.min(out_w as i32 - scroll.used),
-                                buf.height as i32,
-                                last.dc,
-                                sx,
-                                0,
-                                SRCCOPY,
-                            );
-                        }
-                    }
-                } else {
-                    BitBlt(cropped.dc, 0, 0, buf.width as i32, scroll.used, buf.dc, 0, 0, SRCCOPY);
-                    if footer > 0 {
-                        if let Some(last) = scroll.last.as_ref() {
-                            let sy = (last.height as i32 - footer).max(0);
-                            BitBlt(
-                                cropped.dc,
-                                0,
-                                scroll.used,
-                                buf.width as i32,
-                                footer.min(out_h as i32 - scroll.used),
-                                last.dc,
-                                0,
-                                sy,
-                                SRCCOPY,
-                            );
-                        }
-                    }
-                }
-            }
-            Some(cropped)
-        } else {
-            scroll.first
-        }
-    } else {
-        scroll.first
-    };
 
-    if let Some(img) = final_dib {
-        let center = (
-            (scroll.rect.0 + scroll.rect.2) / 2,
-            (scroll.rect.1 + scroll.rect.3) / 2,
-        );
-        let mon = current_monitor_rect(app, center);
-        let (view, _scale) = scroll::compute_scroll_view(img.width, img.height, mon);
-        let (rw, rh) = (img.width, img.height);
-        app.scroll_view = Some(view);
-        app.sel = Some(view);
-        app.scroll_result = Some(img);
-        app.phase = Phase::Annotating;
-        app.tool = Tool::Move;
-        app.toolbar_visible = true;
-        app.bar_offset = (0, 0);
-        app.hint = Some(if is_en() {
-            format!("Scroll capture ready ({rw} × {rh} px): drag handles to crop, then annotate/copy/save/pin")
-        } else {
-            format!("长截图已生成（{rw} × {rh} px）：拖动蓝框 8 个控制点可自由剪裁，支持标注后复制/保存/贴图")
-        });
-    } else {
-        app.phase = Phase::Annotating;
+    // 阶段 2（持锁仅更新内存数据，严禁在此块内调用任何同步 Win32 窗口 API）
+    if let Some(holder) = APP.get() {
+        if let Ok(mut app) = holder.lock() {
+            let Some(scroll) = app.scroll.take() else {
+                app.phase = Phase::Annotating;
+                app.scroll_finished_at = Some(std::time::Instant::now());
+                app.hint = Some(tr("已退出滚动模式", "Exited scroll capture").to_owned());
+                drop(app);
+                unsafe {
+                    ShowWindow(hwnd, SW_SHOW);
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    UpdateWindow(hwnd);
+                    force_foreground(hwnd);
+                    SetFocus(hwnd);
+                }
+                return;
+            };
+            let final_dib = if let Some(buf) = scroll.buf.as_ref() {
+                let footer = scroll.footer_px.max(0);
+                let total_used = (scroll.used.max(1) + footer).min(scroll.cap.max(scroll.used));
+                let (out_w, out_h) = if scroll.axis == 2 {
+                    (total_used as u32, buf.height)
+                } else {
+                    (buf.width, total_used as u32)
+                };
+                if let Ok(cropped) = Dib::new(out_w, out_h) {
+                    unsafe {
+                        if scroll.axis == 2 {
+                            BitBlt(
+                                cropped.dc,
+                                0,
+                                0,
+                                scroll.used,
+                                buf.height as i32,
+                                buf.dc,
+                                0,
+                                0,
+                                SRCCOPY,
+                            );
+                            if footer > 0 {
+                                if let Some(last) = scroll.last.as_ref() {
+                                    let sx = (last.width as i32 - footer).max(0);
+                                    BitBlt(
+                                        cropped.dc,
+                                        scroll.used,
+                                        0,
+                                        footer.min(out_w as i32 - scroll.used),
+                                        buf.height as i32,
+                                        last.dc,
+                                        sx,
+                                        0,
+                                        SRCCOPY,
+                                    );
+                                }
+                            }
+                        } else {
+                            BitBlt(
+                                cropped.dc,
+                                0,
+                                0,
+                                buf.width as i32,
+                                scroll.used,
+                                buf.dc,
+                                0,
+                                0,
+                                SRCCOPY,
+                            );
+                            if footer > 0 {
+                                if let Some(last) = scroll.last.as_ref() {
+                                    let sy = (last.height as i32 - footer).max(0);
+                                    BitBlt(
+                                        cropped.dc,
+                                        0,
+                                        scroll.used,
+                                        buf.width as i32,
+                                        footer.min(out_h as i32 - scroll.used),
+                                        last.dc,
+                                        0,
+                                        sy,
+                                        SRCCOPY,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Some(cropped)
+                } else {
+                    scroll.first
+                }
+            } else {
+                scroll.first
+            };
+
+            if let Some(img) = final_dib {
+                let center = (
+                    (scroll.rect.0 + scroll.rect.2) / 2,
+                    (scroll.rect.1 + scroll.rect.3) / 2,
+                );
+                let mon = current_monitor_rect(&app, center);
+                let (view, _scale) = scroll::compute_scroll_view(img.width, img.height, mon);
+                let (rw, rh) = (img.width, img.height);
+                app.scroll_view = Some(view);
+                app.sel = Some(view);
+                app.scroll_result = Some(img);
+                app.phase = Phase::Annotating;
+                app.tool = Tool::Move;
+                app.toolbar_visible = true;
+                app.bar_offset = (0, 0);
+                app.hint = Some(if is_en() {
+                    format!(
+                        "Scroll capture ready ({rw} × {rh} px): drag handles to crop, then annotate/copy/save/pin"
+                    )
+                } else {
+                    format!(
+                        "长截图已生成（{rw} × {rh} px）：拖动蓝框 8 个控制点可自由剪裁，支持标注后复制/保存/贴图"
+                    )
+                });
+            } else {
+                app.phase = Phase::Annotating;
+                app.hint = Some(tr("已退出滚动模式", "Exited scroll capture").to_owned());
+            }
+            app.scroll_finished_at = Some(std::time::Instant::now());
+        }
     }
-    app.scroll_finished_at = Some(std::time::Instant::now());
-    // 先把最新标注界面画到窗口再显示，实现零闪屏过渡
+
+    // 阶段 3（无锁）：同步把最新标注界面画到窗口再显示并取回焦点，零闪屏且零死锁
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
         InvalidateRect(hwnd, std::ptr::null(), 0);
