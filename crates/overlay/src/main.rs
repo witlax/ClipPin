@@ -102,35 +102,23 @@ enum Phase {
 
 use toolbar::{Btn, Group};
 
-/// 滚动长截图的累积状态。
+/// 滚动长截图的累积状态（支持上下左右滚动、触控板、拖滚动条与任意 2D 拖动）。
 struct Scroll {
     /// 抓取区域（覆盖层本地坐标）。
     rect: (i32, i32, i32, i32),
-    /// 首帧。方向（纵向/横向）要等真正滚动一下才判得出来，先把它存着当底图。
+    /// 首帧备份（用户极速跳回起始位置时用于自动重定位恢复）。
     first: Option<Dib>,
-    /// 拼接缓冲。纵向拉伸时宽固定、高增长；横向拉伸时高固定、宽增长。
-    buf: Option<Dib>,
-    /// 拼接方向：0 = 未判定，1 = 纵向（上下滚），2 = 横向（左右滚）。
-    axis: u8,
-    /// 已用像素：纵向是行数，横向是列数。
-    used: i32,
-    /// 缓冲容量（像素）：纵向是最大行数，横向是最大列数。
-    cap: i32,
-    /// 最近一帧，用于 SAD 位移对齐及结束时补回底栏。
+    /// 动态四向扩展拼接画布（BGRA 32bpp，实时跟踪视口位置，支持向上/下/左/右及斜向扩展）。
+    canvas: Option<scroll::ScrollCanvas>,
+    /// 侧边预览卡片的紧凑缩略图（仅在画布扩展时更新，避免大图 GDI StretchBlt 掉帧）。
+    preview: Option<Dib>,
+    /// 最近一帧，用于与新帧计算位移。
     last: Option<Dib>,
-    /// 首帧的静态尾部是否已经从画布上裁掉。
-    trimmed: bool,
-    /// 检测到的稳定底栏高度（纵向）或右栏宽度（横向），结束拼接时补回一次。
-    footer_px: i32,
-    /// 正在等待动画落稳的候选帧。
-    pending_probe: Option<Dib>,
-    /// 连续未变化的轮询计数（达到 2 即确认画面落稳，开始拼接）。
-    stable_ticks: u8,
-    /// 进入滚动模式的时间（前 300ms 忽略按键防误触结束）。
+    /// 进入滚动模式的时间（前 320ms 忽略按键防误触结束）。
     started_at: std::time::Instant,
     /// 已成功拼接的步数（用于预览提示）。
     steps: u32,
-    /// 连续未匹配计数（用于提示“滚动过快”）。
+    /// 连续未匹配计数（仅连续失配约 600ms 后才提示“滚动过快”）。
     missed_ticks: u16,
 }
 
@@ -3781,15 +3769,9 @@ fn exec_start_scroll(hwnd: HWND) {
         app.scroll = Some(Scroll {
             rect,
             first: None,
-            buf: None,
-            axis: 0,
-            used: y1 - y0,
-            cap: 0,
+            canvas: None,
+            preview: None,
             last: None,
-            trimmed: false,
-            footer_px: 0,
-            pending_probe: None,
-            stable_ticks: 0,
             started_at: std::time::Instant::now(),
             steps: 0,
             missed_ticks: 0,
@@ -3841,7 +3823,7 @@ fn exec_start_scroll(hwnd: HWND) {
         if let Some(t) = target {
             bring_target(t);
         }
-        SetTimer(hwnd, TIMER_SCROLL_POLL, 60, None);
+        SetTimer(hwnd, TIMER_SCROLL_POLL, 25, None);
     }
 }
 
@@ -3876,8 +3858,21 @@ fn scroll_dbg(line: String) {
         });
 }
 
-/// 60ms 连续无阻塞轮询：不强制要求整帧零字节变化（免疫闪烁光标/平滑动画），
-/// 只要内容发生真实滚动位移（>= 12px 立即拼，小步位移等 1 帧落稳再拼）便实时无缝拼接。
+/// 更新侧边预览缩略图缓存（最多 320×960，保证侧边栏绘制恒定 <1ms）。
+fn refresh_scroll_preview(sc: &mut Scroll) {
+    let Some(canvas) = sc.canvas.as_ref() else {
+        return;
+    };
+    let (pw, ph, bgra) = canvas.build_preview_bgra(320, 960);
+    if let Ok(dib) = Dib::new(pw, ph) {
+        dib.copy_from(&bgra);
+        sc.preview = Some(dib);
+    }
+}
+
+/// 25ms 高频无阻塞轮询（~40fps）：
+/// 支持高速滚轮、向上/向下/向左/向右滚动以及地图/画布任意 2D 拖动；
+/// 自动跟踪当前视口坐标，支持随时回滚重定位，失配时可借助首帧锚点自动恢复。
 fn poll_scroll_frame(app: &mut App) -> bool {
     let origin = app.origin;
     let rect = match app.scroll.as_ref() {
@@ -3890,281 +3885,89 @@ fn poll_scroll_frame(app: &mut App) -> bool {
     let Some(sc) = app.scroll.as_mut() else {
         return false;
     };
-    // 首拍：初始化首帧与参照帧
-    if sc.first.is_none() {
-        let copy = Dib::new(probe.width, probe.height).ok();
-        if let Some(c) = &copy {
-            unsafe {
-                BitBlt(
-                    c.dc,
-                    0,
-                    0,
-                    probe.width as i32,
-                    probe.height as i32,
-                    probe.dc,
-                    0,
-                    0,
-                    SRCCOPY,
-                );
-            }
+
+    // 首拍：初始化动态四向画布、首帧锚点与实时预览
+    if sc.canvas.is_none() {
+        let canvas = scroll::ScrollCanvas::new(probe.bits(), probe.width, probe.height, probe.stride);
+        let first_copy = Dib::new(probe.width, probe.height).ok();
+        if let Some(c) = &first_copy {
+            c.copy_from(probe.bits());
         }
-        sc.used = probe.height as i32;
-        sc.first = copy;
+        sc.canvas = Some(canvas);
+        sc.first = first_copy;
         sc.last = Some(probe);
+        refresh_scroll_preview(sc);
         return true;
     }
 
     let fw = probe.width as usize;
     let fh = probe.height as usize;
+    let stride = probe.stride;
     let diff = sc
         .last
         .as_ref()
-        .map(|l| scroll::frame_diff_ratio(l.bits(), probe.bits(), fw, fh, probe.stride))
+        .map(|l| scroll::frame_diff_ratio(l.bits(), probe.bits(), fw, fh, stride))
         .unwrap_or(0.0);
     if diff < 0.0012 {
-        sc.pending_probe = None;
-        sc.stable_ticks = 0;
+        let cleared_warn = sc.missed_ticks >= 24;
         sc.missed_ticks = 0;
-        return false;
+        return cleared_warn;
     }
 
-    // 检查 probe 相对上一个等待帧是否趋于稳定（用于小于 12px 的细微滚幅）
-    let settled = sc
-        .pending_probe
+    // 优先与最近一帧对齐（单帧覆盖最高 88% 视口位移，支持上下左右及 2D 拖动）
+    let matched_last = sc
+        .last
         .as_ref()
-        .is_some_and(|p| scroll::frame_diff_ratio(p.bits(), probe.bits(), fw, fh, probe.stride) < 0.0012);
-    if settled {
-        sc.stable_ticks = sc.stable_ticks.saturating_add(1);
-    } else {
-        sc.stable_ticks = 0;
-    }
-    let allow_small = sc.stable_ticks >= 1;
+        .and_then(|prev| scroll::find_scroll_shift(prev.bits(), probe.bits(), fw, fh, stride));
 
-    match scroll_stitch_frame(app, probe, allow_small) {
-        StitchResult::Appended => true,
-        StitchResult::Defer(frame) => {
-            if let Some(sc) = app.scroll.as_mut() {
-                sc.pending_probe = Some(frame);
-            }
-            false
-        }
-        StitchResult::NoMatch(frame) => {
-            if let Some(sc) = app.scroll.as_mut() {
-                sc.pending_probe = frame;
-                sc.missed_ticks = sc.missed_ticks.saturating_add(1);
-                return sc.missed_ticks == 10;
-            }
-            false
-        }
-    }
-}
-
-enum StitchResult {
-    Appended,
-    Defer(Dib),
-    NoMatch(Option<Dib>),
-}
-
-/// 用活跃行加权 SAD 模板匹配把新帧无缝拼进长图缓冲（自动跳过粘性顶栏与底栏）。
-fn scroll_stitch_frame(app: &mut App, fresh: Dib, allow_small: bool) -> StitchResult {
-    let Some(sc) = app.scroll.as_mut() else {
-        return StitchResult::NoMatch(Some(fresh));
-    };
-    let fw = fresh.width as i32;
-    let fh = fresh.height as i32;
-    let stride = fresh.stride;
-    let Some(prev) = sc.last.as_ref() else {
-        sc.last = Some(fresh);
-        return StitchResult::NoMatch(None);
-    };
-
-    let header = scroll::leading_equal_rows(prev.bits(), fresh.bits(), fw as usize, fh as usize, stride);
-    let footer = scroll::trailing_equal_rows(prev.bits(), fresh.bits(), fw as usize, fh as usize, stride);
-    let right = scroll::trailing_equal_cols(prev.bits(), fresh.bits(), fw as usize, fh as usize, stride);
-
-    let (axis, shift) = if sc.axis == 0 {
-        let dy = scroll::find_vertical_shift(
-            prev.bits(),
-            fresh.bits(),
-            fw as usize,
-            fh as usize,
-            stride,
-            header,
-            footer,
-        );
-        let dx = if dy == 0 {
-            scroll::find_horizontal_shift(
-                prev.bits(),
-                fresh.bits(),
-                fw as usize,
-                fh as usize,
-                stride,
-                right,
-            )
-        } else {
-            0
-        };
+    if let Some(m) = matched_last {
         scroll_dbg(format!(
-            "probe dy={dy} dx={dx} hdr={header} ftr={footer} right={right}"
+            "match last dx={} dy={} hdr={} ftr={} l={} r={}",
+            m.dx, m.dy, m.header, m.footer, m.left, m.right
         ));
-        if dy == 0 && dx == 0 {
-            return StitchResult::NoMatch(Some(fresh));
-        }
-        if dx > dy {
-            (2u8, dx)
-        } else {
-            (1u8, dy)
-        }
-    } else if sc.axis == 1 {
-        let dy = scroll::find_vertical_shift(
-            prev.bits(),
-            fresh.bits(),
-            fw as usize,
-            fh as usize,
-            stride,
-            header,
-            footer,
-        );
-        (1u8, dy)
-    } else {
-        let dx = scroll::find_horizontal_shift(
-            prev.bits(),
-            fresh.bits(),
-            fw as usize,
-            fh as usize,
-            stride,
-            right,
-        );
-        (2u8, dx)
-    };
-
-    if shift == 0 {
-        return StitchResult::NoMatch(Some(fresh));
-    }
-    if shift < 12 && !allow_small {
-        return StitchResult::Defer(fresh);
-    }
-
-    // 首次确认有效滚动时分配拼接缓冲并铺入首帧
-    if sc.axis == 0 {
-        let (cap, buf) = if axis == 1 {
-            let cap = scroll::scroll_capacity(fw as u32, fh as u32);
-            match Dib::new(fw as u32, cap as u32) {
-                Ok(b) => (cap, b),
-                Err(_) => return StitchResult::NoMatch(Some(fresh)),
-            }
-        } else {
-            let cap = scroll::scroll_capacity(fh as u32, fw as u32);
-            match Dib::new(cap as u32, fh as u32) {
-                Ok(b) => (cap, b),
-                Err(_) => return StitchResult::NoMatch(Some(fresh)),
-            }
-        };
-        if let Some(first) = sc.first.as_ref() {
-            unsafe {
-                BitBlt(buf.dc, 0, 0, fw, fh, first.dc, 0, 0, SRCCOPY);
-            }
-        }
-        sc.axis = axis;
-        sc.cap = cap;
-        sc.buf = Some(buf);
-        sc.used = if axis == 1 { fh } else { fw };
-    }
-
-    let cap = sc.cap;
-    let Some(buf) = sc.buf.as_ref() else {
-        return StitchResult::NoMatch(Some(fresh));
-    };
-
-    let mut appended = false;
-    if sc.axis == 1 {
-        scroll_dbg(format!(
-            "v fh={fh} used={} hdr={header} ftr={footer} shift={shift}",
-            sc.used
-        ));
-        let eff_footer = if sc.trimmed {
-            sc.footer_px.min(footer as i32)
-        } else {
-            footer as i32
-        };
-        if !sc.trimmed && eff_footer > 0 {
-            sc.used = (sc.used - eff_footer).max(1);
-            sc.footer_px = eff_footer;
-            sc.trimmed = true;
-        }
-        let content_h = (fh - sc.footer_px).max(1);
-        let new_rows = (shift as i32).min(content_h);
-        let src_y = (content_h - new_rows).max(0);
-        let append = new_rows.min(cap - sc.used);
-        if append > 0 {
-            unsafe {
-                BitBlt(
-                    buf.dc,
-                    0,
-                    sc.used,
-                    fw,
-                    append,
-                    fresh.dc,
-                    0,
-                    src_y,
-                    SRCCOPY,
-                );
-            }
-            sc.used += append;
+        let had_warn = sc.missed_ticks >= 24;
+        sc.missed_ticks = 0;
+        let grew = sc
+            .canvas
+            .as_mut()
+            .is_some_and(|c| c.apply_frame(probe.bits(), stride, m));
+        sc.last = Some(probe);
+        if grew {
             sc.steps += 1;
-            appended = true;
+            refresh_scroll_preview(sc);
+            return true;
         }
-    } else {
-        scroll_dbg(format!(
-            "h fw={fw} used={} right={right} shift={shift}",
-            sc.used
-        ));
-        let eff_right = if sc.trimmed {
-            sc.footer_px.min(right as i32)
-        } else {
-            right as i32
-        };
-        if !sc.trimmed && eff_right > 0 {
-            sc.used = (sc.used - eff_right).max(1);
-            sc.footer_px = eff_right;
-            sc.trimmed = true;
-        }
-        let content_w = (fw - sc.footer_px).max(1);
-        let new_cols = (shift as i32).min(content_w);
-        let src_x = (content_w - new_cols).max(0);
-        let append = new_cols.min(cap - sc.used);
-        if append > 0 {
-            unsafe {
-                BitBlt(
-                    buf.dc,
-                    sc.used,
-                    0,
-                    append,
-                    fh,
-                    fresh.dc,
-                    src_x,
-                    0,
-                    SRCCOPY,
-                );
+        return had_warn;
+    }
+
+    // 若用户快速跳回起点导致与 last 失配，尝试直接与首帧重定位恢复
+    if sc.missed_ticks >= 2 {
+        let matched_first = sc
+            .first
+            .as_ref()
+            .and_then(|first| scroll::find_scroll_shift(first.bits(), probe.bits(), fw, fh, stride));
+        if let Some(m) = matched_first {
+            scroll_dbg(format!("reanchor first dx={} dy={}", m.dx, m.dy));
+            sc.missed_ticks = 0;
+            let grew = sc.canvas.as_mut().is_some_and(|c| {
+                c.reanchor_to_first();
+                c.apply_frame(probe.bits(), stride, m)
+            });
+            sc.last = Some(probe);
+            if grew {
+                sc.steps += 1;
+                refresh_scroll_preview(sc);
             }
-            sc.used += append;
-            sc.steps += 1;
-            appended = true;
+            return true;
         }
     }
-    sc.last = Some(fresh);
-    sc.pending_probe = None;
-    sc.stable_ticks = 0;
-    sc.missed_ticks = 0;
-    if appended {
-        StitchResult::Appended
-    } else {
-        StitchResult::NoMatch(None)
-    }
+
+    sc.missed_ticks = sc.missed_ticks.saturating_add(1);
+    sc.missed_ticks == 24
 }
 
 /// 结束滚动（必须在未持有 `APP` 锁时调用）：
-/// 先隐藏再剥离分层色键（彻底杜绝闪红/闪黑），拼回唯一底栏并进入剪裁标注态。
+/// 先隐藏再剥离分层色键（彻底杜绝闪红/闪黑），导出完整长图并进入剪裁标注态。
 fn exec_finish_scroll(hwnd: HWND) {
     // 幂等守卫：若早已退出滚动态，避免重复触发窗口显隐闪烁
     let active = APP
@@ -4219,75 +4022,10 @@ fn exec_finish_scroll(hwnd: HWND) {
                 }
                 return;
             };
-            let final_dib = if let Some(buf) = scroll.buf.as_ref() {
-                let footer = scroll.footer_px.max(0);
-                let total_used = (scroll.used.max(1) + footer).min(scroll.cap.max(scroll.used));
-                let (out_w, out_h) = if scroll.axis == 2 {
-                    (total_used as u32, buf.height)
-                } else {
-                    (buf.width, total_used as u32)
-                };
-                if let Ok(cropped) = Dib::new(out_w, out_h) {
-                    unsafe {
-                        if scroll.axis == 2 {
-                            BitBlt(
-                                cropped.dc,
-                                0,
-                                0,
-                                scroll.used,
-                                buf.height as i32,
-                                buf.dc,
-                                0,
-                                0,
-                                SRCCOPY,
-                            );
-                            if footer > 0 {
-                                if let Some(last) = scroll.last.as_ref() {
-                                    let sx = (last.width as i32 - footer).max(0);
-                                    BitBlt(
-                                        cropped.dc,
-                                        scroll.used,
-                                        0,
-                                        footer.min(out_w as i32 - scroll.used),
-                                        buf.height as i32,
-                                        last.dc,
-                                        sx,
-                                        0,
-                                        SRCCOPY,
-                                    );
-                                }
-                            }
-                        } else {
-                            BitBlt(
-                                cropped.dc,
-                                0,
-                                0,
-                                buf.width as i32,
-                                scroll.used,
-                                buf.dc,
-                                0,
-                                0,
-                                SRCCOPY,
-                            );
-                            if footer > 0 {
-                                if let Some(last) = scroll.last.as_ref() {
-                                    let sy = (last.height as i32 - footer).max(0);
-                                    BitBlt(
-                                        cropped.dc,
-                                        0,
-                                        scroll.used,
-                                        buf.width as i32,
-                                        footer.min(out_h as i32 - scroll.used),
-                                        last.dc,
-                                        0,
-                                        sy,
-                                        SRCCOPY,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    Some(cropped)
+            let final_dib = if let Some(canvas) = scroll.canvas.as_ref() {
+                if let Ok(dib) = Dib::new(canvas.width.max(1) as u32, canvas.height.max(1) as u32) {
+                    dib.copy_from(&canvas.pixels);
+                    Some(dib)
                 } else {
                     scroll.first
                 }
@@ -4800,19 +4538,14 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
             let (x0, y0, x1, y1) = sc.rect;
             // 紧贴选区外沿画 3px 亮蓝指示框（在捕获框外，不被抓进长图）
             outline(hdc, (x0 - 3, y0 - 3, x1 + 3, y1 + 3), [0x26, 0x7A, 0xFF], 3);
-            let total_w = if sc.axis == 2 {
-                sc.used + sc.footer_px
-            } else {
-                x1 - x0
-            };
-            let total_h = if sc.axis == 2 {
-                y1 - y0
-            } else {
-                sc.used + sc.footer_px
-            };
-            (sc.rect, sc.axis, sc.used, total_w, total_h, sc.steps, sc.missed_ticks)
+            let (total_w, total_h) = sc
+                .canvas
+                .as_ref()
+                .map(|c| (c.width, c.height))
+                .unwrap_or((x1 - x0, y1 - y0));
+            (sc.rect, total_w, total_h, sc.steps, sc.missed_ticks)
         });
-        if let Some(((x0, y0, x1, y1), axis, used, total_w, total_h, steps, missed)) = scroll_meta {
+        if let Some(((x0, y0, x1, y1), total_w, total_h, steps, missed)) = scroll_meta {
             // 侧边实时长截图预览卡片（右侧空间够放右侧，否则放左侧）
             let right_space = w - x1 - 24;
             let left_space = x0 - 24;
@@ -4846,44 +4579,43 @@ unsafe fn paint_into(hdc: HDC, app: &mut App) {
                     [226, 232, 240],
                 );
                 if let Some(sc) = app.scroll.as_ref() {
-                    let (src_dc, sw, sh) = if let Some(buf) = sc.buf.as_ref() {
-                        if axis == 2 {
-                            (buf.dc, used.max(1), buf.height as i32)
-                        } else {
-                            (buf.dc, buf.width as i32, used.max(1))
+                    let src_dib = sc.preview.as_ref().or(sc.first.as_ref());
+                    if let Some(dib) = src_dib {
+                        let sw = dib.width as i32;
+                        let sh = dib.height as i32;
+                        if sw > 0 && sh > 0 {
+                            let inner_w = (pv_w - 12).max(16) as f32;
+                            let inner_h = (pv_max_h - header_h - 10).max(16) as f32;
+                            let s = (inner_w / sw as f32).min(inner_h / sh as f32).min(1.0);
+                            let dw = ((sw as f32 * s).round() as i32).max(1);
+                            let dh = ((sh as f32 * s).round() as i32).max(1);
+                            let dx = pv_x + (pv_w - dw) / 2;
+                            let dy = pv_y + header_h + 4;
+                            SetStretchBltMode(hdc, HALFTONE);
+                            StretchBlt(hdc, dx, dy, dw, dh, dib.dc, 0, 0, sw, sh, SRCCOPY);
+                            outline(
+                                hdc,
+                                (dx - 1, dy - 1, dx + dw + 1, dy + dh + 1),
+                                [0x58, 0x67, 0x7E],
+                                1,
+                            );
                         }
-                    } else if let Some(first) = sc.first.as_ref() {
-                        (first.dc, first.width as i32, first.height as i32)
-                    } else {
-                        (std::ptr::null_mut(), 0, 0)
-                    };
-                    if !src_dc.is_null() && sw > 0 && sh > 0 {
-                        let inner_w = (pv_w - 12).max(16) as f32;
-                        let inner_h = (pv_max_h - header_h - 10).max(16) as f32;
-                        let s = (inner_w / sw as f32).min(inner_h / sh as f32).min(1.0);
-                        let dw = ((sw as f32 * s).round() as i32).max(1);
-                        let dh = ((sh as f32 * s).round() as i32).max(1);
-                        let dx = pv_x + (pv_w - dw) / 2;
-                        let dy = pv_y + header_h + 4;
-                        SetStretchBltMode(hdc, HALFTONE);
-                        StretchBlt(hdc, dx, dy, dw, dh, src_dc, 0, 0, sw, sh, SRCCOPY);
-                        outline(hdc, (dx - 1, dy - 1, dx + dw + 1, dy + dh + 1), [0x58, 0x67, 0x7E], 1);
                     }
                 }
             }
 
             // 不透明深色底部状态胶囊（无色键彩边）
-            let tip = if missed >= 10 {
+            let tip = if missed >= 24 {
                 if is_en() {
-                    format!("Scrolling too fast — slow down slightly · {total_w}×{total_h} px · Enter Finish · Esc Exit")
+                    format!("Moved too fast to align — scroll back slightly · {total_w}×{total_h} px · Enter Finish · Esc Exit")
                 } else {
-                    format!("滚动过快未能对齐，请稍回滚或放慢速度 · 当前 {total_w}×{total_h} px · Enter 完成 · Esc 退出")
+                    format!("滚动或拖动过快未能对齐，请稍回退一点即可续拼 · 当前 {total_w}×{total_h} px · Enter 完成 · Esc 退出")
                 }
             } else if is_en() {
-                format!("Scroll Capturing · {total_w} × {total_h} px ({steps} stitched) · Scroll down · Enter Finish · Esc Exit")
+                format!("Scroll Capturing · {total_w} × {total_h} px ({steps} stitched) · Scroll or drag in any direction · Enter Finish · Esc Exit")
             } else {
                 format!(
-                    "长截图捕获中 · {total_w} × {total_h} px（已拼 {steps} 次）· 滚轮向下滚动 · Enter 完成并剪裁 · Esc 退出"
+                    "长截图捕获中 · {total_w} × {total_h} px（已拼 {steps} 次）· 支持上下左右滚动或拖动 · Enter 完成并剪裁 · Esc 退出"
                 )
             };
             let pill_w = (tip.chars().count() as i32 * 11 + 26).min(w - 24).max(320);
